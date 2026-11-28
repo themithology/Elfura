@@ -29,8 +29,63 @@ function workerCount() {
   return raw;
 }
 
+const TYPE_SCRIPT_RUNNER_REF = /(?:^|[\\/])(?:ts-node|tsx)(?:[\\/]|$)/i;
+const NODE_HOOK_FLAGS = new Set(['--require', '-r', '--import', '--loader', '--experimental-loader']);
+
+function isTypeScriptRunnerRef(value) {
+  return TYPE_SCRIPT_RUNNER_REF.test(String(value || ''));
+}
+
+function cleanTypeScriptRunnerArgs(source) {
+  const args = [];
+  let removedRunnerHook = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const arg = source[i];
+    const inlineHook = /^(--require|--import|--loader|--experimental-loader)=(.*)$/.exec(arg);
+    if (inlineHook && isTypeScriptRunnerRef(inlineHook[2])) {
+      removedRunnerHook = true;
+      continue;
+    }
+    if (NODE_HOOK_FLAGS.has(arg) && isTypeScriptRunnerRef(source[i + 1])) {
+      removedRunnerHook = true;
+      i += 1;
+      continue;
+    }
+    // Some wrappers expose the loader module directly in execArgv.
+    if (isTypeScriptRunnerRef(arg)) {
+      removedRunnerHook = true;
+      continue;
+    }
+    args.push(arg);
+  }
+  return { args, removedRunnerHook };
+}
+
+function cleanNodeOptions(raw = '') {
+  let removedRunnerHook = false;
+  const value = String(raw).replace(
+    /(^|\s)(--require|-r|--import|--loader|--experimental-loader)(?:=|\s+)(?:"([^"]*)"|'([^']*)'|([^\s]+))/g,
+    (whole, lead, _flag, doubleQuoted, singleQuoted, bare) => {
+      const target = doubleQuoted ?? singleQuoted ?? bare ?? '';
+      if (!isTypeScriptRunnerRef(target)) return whole;
+      removedRunnerHook = true;
+      return lead;
+    },
+  ).trim();
+  return { value, removedRunnerHook };
+}
+
 function nodeExecArgv() {
-  const args = process.execArgv.filter((arg) => !arg.startsWith('--inspect') && !arg.startsWith('--debug'));
+  // The panel may start this ESM launcher through ts-node. The primary can run
+  // that way, but cluster workers and the managed resolver load compiled .js
+  // files and must not inherit ts-node's ESM loader/preload hooks. Forwarding
+  // those hooks makes ts-node bootstrap again inside each worker and can cause
+  // MODULE_NOT_FOUND failures before the compiled entrypoint runs.
+  const cleaned = cleanTypeScriptRunnerArgs(process.execArgv);
+  const args = cleaned.args.filter((arg) => !arg.startsWith('--inspect') && !arg.startsWith('--debug'));
+  if (cleaned.removedRunnerHook) {
+    console.warn('[elfura-cluster] removed an inherited ts-node/tsx hook from compiled child startup');
+  }
   if (!args.some((arg) => arg.startsWith('--max-semi-space-size='))) {
     args.push('--max-semi-space-size=64');
   }
@@ -39,6 +94,14 @@ function nodeExecArgv() {
     if (Number.isFinite(value) && value >= 128) args.push(`--max-old-space-size=${Math.round(value)}`);
   }
   return args;
+}
+
+function childNodeOptions() {
+  const cleaned = cleanNodeOptions(process.env.NODE_OPTIONS);
+  if (cleaned.removedRunnerHook) {
+    console.warn('[elfura-cluster] removed an inherited ts-node/tsx hook from NODE_OPTIONS for compiled children');
+  }
+  return cleaned.value;
 }
 
 function internalResolverAddress(host, port) {
@@ -123,6 +186,7 @@ async function main() {
     resolverStartedAt = Date.now();
     const env = {
       ...process.env,
+      NODE_OPTIONS: childNodeOptions(),
       ELFURA_MEMORY_FLAGS_APPLIED: '1',
       ELFURA_RESOLVER_MODE: '1',
       ELFURA_RESOLVER_CHILD: '1',
@@ -173,6 +237,7 @@ async function main() {
   const forkSlot = (slot) => {
     if (stopping) return;
     const workerEnv = {
+      NODE_OPTIONS: childNodeOptions(),
       ELFURA_CLUSTER_WORKER: '1',
       ELFURA_CLUSTER_WORKER_SLOT: String(slot),
       ELFURA_MEMORY_FLAGS_APPLIED: '1',

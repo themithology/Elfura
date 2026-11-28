@@ -29,7 +29,12 @@ ES-module launcher starts two HTTP workers by default; both use the same
 `SERVER_PORT` allocation (for example, port `3001`) through Node's round-robin
 cluster listener. Set `ELFURA_CLUSTER_WORKERS` to change the count. Crashed
 workers are replaced with a short backoff, and panel stop signals drain the
-workers rather than respawning them.
+workers rather than respawning them. Some Pterodactyl eggs wrap the main file in
+`ts-node --esm` even when it is already JavaScript. The launcher strips inherited
+`ts-node`/`tsx` hooks before starting compiled workers and the resolver, so those
+children run with plain Node. Starting the launcher directly with `node cluster.js`
+remains the preferred setup; if the egg's `ts-node` command fails before the
+launcher starts, switch the egg command to `node cluster.js`.
 
 The primary process owns shared Roxy analytics/settings and rate-limit state,
 so workers do not race on the same JSON files or reset security counters.

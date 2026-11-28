@@ -6,7 +6,7 @@ import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const dataDir = mkdtempSync(path.join(os.tmpdir(), 'elfura-cluster-test-'));
@@ -48,8 +48,10 @@ const port = await freePort();
 let resolverPort = await freePort();
 while (resolverPort === port) resolverPort = await freePort();
 const base = `http://127.0.0.1:${port}`;
+const runnerHook = pathToFileURL(path.join(root, 'backend/test/fixtures/ts-node/child-loader.mjs')).href;
 const env = {
   ...process.env,
+  NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${runnerHook}`].filter(Boolean).join(' '),
   NODE_ENV: 'production',
   HOST: '127.0.0.1',
   SERVER_PORT: String(port),
@@ -63,7 +65,7 @@ const env = {
 };
 delete env.ELFURA_CLUSTER_EPHEMERAL_SECRET;
 
-const child = spawn(process.execPath, ['cluster.js'], {
+const child = spawn(process.execPath, ['--max-old-space-size=384', '--import', runnerHook, 'cluster.js'], {
   cwd: root,
   env,
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -87,6 +89,8 @@ try {
     () => output.includes('worker slot 1 listening') && output.includes('worker slot 2 listening'),
     'both cluster workers to listen',
   );
+  assert.match(output, /removed an inherited ts-node\/tsx hook from compiled child startup/);
+  assert.match(output, /removed an inherited ts-node\/tsx hook from NODE_OPTIONS for compiled children/);
   const health = await request(port, '/api/v1/health');
   assert.equal(health.status, 200, health.body);
   assert.equal(JSON.parse(health.body).sourceCount, 5);
