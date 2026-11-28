@@ -9,6 +9,8 @@ on:
       - 'backend/src/**'
       - 'backend/test/animesalt-source-contract.mjs'
       - 'backend/test/animesalt-live-browser.mjs'
+      - 'backend/test/ram-policy.mjs'
+      - 'backend/test/fixture-anime-priority.mjs'
       - 'package.json'
       - 'package-lock.json'
       - 'src/**'
@@ -19,7 +21,7 @@ permissions:
 
 jobs:
   contract:
-    name: build, full suite, and Source 5 safety contract
+    name: build, liveness metadata, and Source 5 safety contract
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -30,8 +32,11 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - name: Run the complete five-source regression suite
-        run: npm test
+      # The offline regression workflow runs the full npm test suite on this
+      # same push. Keep this gate focused so concurrent full-suite runs do not
+      # contend for test ports; these two tests pin down the liveness fix below.
+      - name: Verify partial HLS evidence stays unverified but retains languages
+        run: node backend/test/ram-policy.mjs && node backend/test/fixture-anime-priority.mjs
       - name: Verify the registered Source 5 adapter fails closed and seals output
         run: node backend/test/animesalt-source-contract.mjs
 
