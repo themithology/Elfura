@@ -15,7 +15,10 @@ try {
  command('systemctl','exit 0'); command('useradd','exit 0');command('chown','exit 0');
  command('install','args=(); while (($#)); do if [[ "$1" = -o || "$1" = -g ]]; then shift 2; else args+=("$1"); shift; fi; done; exec /usr/bin/install "${args[@]}"');
  command('curl','out=""; while (($#)); do if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi; done; if [ -n "$out" ]; then /bin/cp "$MOCK_ZIP" "$out"; else echo \'{"ok":true,"service":"elfura-resolver"}\'; fi');
- const script=readFileSync(path.join(root,'scripts/install-ubuntu-resolver.sh'),'utf8')
+ const originalScript=readFileSync(path.join(root,'scripts/install-ubuntu-resolver.sh'),'utf8');
+ assert.match(originalScript,/ZIP_URL='https:\/\/github\.com\/themithology\/Elfura\/blob\/arena\/46d1e7b8-elfura\/elfura-pterodactyl\.zip\?raw=1'/,
+  'the installer must fetch the published GitHub package, not a stale branch archive');
+ const script=originalScript
   .replace('DEST=/opt/elfura-resolver',`DEST=${dest}`).replace('UNIT=/etc/systemd/system/elfura-resolver.service',`UNIT=${unit}`)
   .replaceAll('/usr/bin/node',process.execPath);
  const installer=path.join(tmp,'install.sh');writeFileSync(installer,script);
@@ -28,7 +31,7 @@ try {
  assert(!r.stdout.includes(secret) && !r.stderr.includes(secret),'installer leaked secret');
  assert.equal(readFileSync(path.join(dest,'.env'),'utf8'),original);
  const sourceManifest=readFileSync(path.join(dest,'dist/backend/sources/index.js'),'utf8');
- assert.deepEqual([...sourceManifest.matchAll(/id: 'source-(\d+)'/g)].map(match=>`source-${match[1]}`),['source-1','source-2','source-3','source-4']);
+ assert.deepEqual([...sourceManifest.matchAll(/id: 'source-(\d+)'/g)].map(match=>`source-${match[1]}`),['source-1','source-2','source-3','source-4','source-5']);
  const service=readFileSync(unit,'utf8');
  for(const required of ['ELFURA_RESOLVER_LISTEN=127.0.0.1','ELFURA_RESOLVER_PORT=3002','ELFURA_RESOLVER_OPEN=0','--resolver','Restart=on-failure']) assert(service.includes(required),required);
  writeFileSync(path.join(dest,'data','keep.json'),'persistent');

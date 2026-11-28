@@ -21,6 +21,6 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Run source and operator fixtures
-        run: npm run test:four-sources
+        run: npm run test:five-sources
       - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
       - run: node backend/test/roxy-browser.mjs

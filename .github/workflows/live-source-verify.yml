@@ -1,4 +1,4 @@
-name: Live verification of the four approved sources
+name: Live verification of the five approved sources
 
 # Real-network acceptance runs on GitHub Actions, never in the restricted agent
 # sandbox. Each job uses a title measured for the adapters under test and verifies
@@ -53,6 +53,26 @@ jobs:
             episode: '1'
             title: 'Naruto S1E1'
             sources: 'source-3,combined'
+          - name: naruto-s1e1-source-5
+            type: tv
+            tmdb: '46260'
+            season: '1'
+            episode: '1'
+            title: 'Naruto S1E1'
+            sources: 'source-5'
+            resolveBudget: '12000'
+            resolveTimeout: '10000'
+            maxResolve: '12000'
+          - name: jujutsu-kaisen-s1e1-source-5
+            type: tv
+            tmdb: '95479'
+            season: '1'
+            episode: '1'
+            title: 'Jujutsu Kaisen S1E1'
+            sources: 'source-5'
+            resolveBudget: '12000'
+            resolveTimeout: '10000'
+            maxResolve: '12000'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -67,14 +87,16 @@ jobs:
           NODE_ENV: production
           ELFURA_SECRET: live-audit-only-not-a-production-secret
           RELAY_MODE: hybrid
-          RESOLVE_TIMEOUT_MS: '9000'
+          ELFURA_RESOLVE_BUDGET_MS: ${{ matrix.resolveBudget || '5000' }}
+          RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '9000' }}
           TMDB_TIMEOUT_MS: '8000'
+          ELFURA_ANIMESALT_ENABLED: '1'
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}
           AUDIT_SEASON: ${{ matrix.season }}
           AUDIT_EPISODE: ${{ matrix.episode }}
           AUDIT_TITLE: ${{ matrix.title }}
           AUDIT_SOURCES: ${{ matrix.sources }}
-          AUDIT_MAX_RESOLVE_MS: '9000'
+          AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '9000' }}
           AUDIT_REQUIRE_MULTI_LANG: '0'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'

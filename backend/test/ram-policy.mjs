@@ -126,6 +126,43 @@ try {
   assert.equal(evidenceFromCandidate?.alive, true, 'evidence is readable with no cache');
   assert.deepEqual(evidenceFromCandidate?.discoveredAudioLangs, ['hi', 'en']);
 
+  // A readable multi-audio master keeps its language evidence when a child
+  // playlist only times out or is throttled. It remains unverified and ranks
+  // behind known-live lanes, but the registry can still expose the real tracks.
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/partial/master.m3u8') {
+      return new Response([
+        '#EXTM3U',
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",DEFAULT=YES,URI="audio-hi.m3u8"',
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="en",NAME="English",URI="audio-en.m3u8"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="aud"',
+        'video.m3u8',
+      ].join('\n'));
+    }
+    return new Response('', { status: 503 });
+  };
+  const partialLane = {
+    key: 'partial-master',
+    url: 'https://ram-test.example/partial/master.m3u8',
+    type: 'hls',
+    quality: 'auto',
+    rank: 0,
+  };
+  const partialRun = await verifyAndFilterCandidatesDetailed([partialLane]);
+  assert.equal(partialRun.verifiedAliveCount, 0, 'unknown child playlists do not promote the master as playable');
+  assert.equal(partialRun.candidates.length, 1, 'an inconclusive probe keeps its fallback candidate');
+  const partialCandidate = partialRun.candidates[0];
+  const partialEvidence = candidateEvidence(partialCandidate);
+  assert.equal(partialEvidence?.alive, false);
+  assert.equal(partialEvidence?.confirmedDead, false, 'a transient child failure is not a dead verdict');
+  assert.deepEqual(partialEvidence?.discoveredAudioLangs, ['hi', 'en']);
+  assert.equal(partialEvidence?.manifestAudioRenditions, 2);
+  const partialSelection = selectPlaybackCandidates([{ adapter, candidate: partialCandidate }]);
+  assert.equal(partialSelection.length, 1);
+  assert.equal(partialSelection[0].candidate.multiAudio, true, 'parsed tracks remain available on the unverified fallback');
+  assert.deepEqual(partialSelection[0].candidate.availableAudioLangs, ['hi', 'en']);
+
   // A lane the probe rejected reports itself as dead, not merely unknown.
   globalThis.fetch = async (input) =>
     String(input).includes('/dead.m3u8')
