@@ -5,7 +5,7 @@ set -Eeuo pipefail
 
 DEST=/opt/elfura-resolver
 UNIT=/etc/systemd/system/elfura-resolver.service
-ZIP_URL='https://github.com/themithology/Elfura/releases/latest/download/elfura-pterodactyl.zip'
+ZIP_URL='https://github.com/themithology/Elfura/blob/arena/46d1e7b8-elfura/elfura-pterodactyl.zip?raw=1'
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fail() { printf '\nError: %s\n' "$*" >&2; exit 1; }

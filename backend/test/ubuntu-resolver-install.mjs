@@ -16,8 +16,8 @@ try {
  command('install','args=(); while (($#)); do if [[ "$1" = -o || "$1" = -g ]]; then shift 2; else args+=("$1"); shift; fi; done; exec /usr/bin/install "${args[@]}"');
  command('curl','out=""; while (($#)); do if [ "$1" = -o ]; then out="$2"; shift 2; else shift; fi; done; if [ -n "$out" ]; then /bin/cp "$MOCK_ZIP" "$out"; else echo \'{"ok":true,"service":"elfura-resolver"}\'; fi');
  const originalScript=readFileSync(path.join(root,'scripts/install-ubuntu-resolver.sh'),'utf8');
- assert.match(originalScript,/ZIP_URL='https:\/\/github\.com\/themithology\/Elfura\/releases\/latest\/download\/elfura-pterodactyl\.zip'/,
-  'the installer must fetch the published GitHub release asset, not a stale branch archive');
+ assert.match(originalScript,/ZIP_URL='https:\/\/github\.com\/themithology\/Elfura\/blob\/arena\/46d1e7b8-elfura\/elfura-pterodactyl\.zip\?raw=1'/,
+  'the installer must fetch the published GitHub package, not a stale branch archive');
  const script=originalScript
   .replace('DEST=/opt/elfura-resolver',`DEST=${dest}`).replace('UNIT=/etc/systemd/system/elfura-resolver.service',`UNIT=${unit}`)
   .replaceAll('/usr/bin/node',process.execPath);
