@@ -33,7 +33,7 @@ const MIN_JOIN_MS = 350;
 const PROBE_MIN_WINDOW_MS = 1000;
 /** Upper bound for the first answer when no adapter has produced candidates yet. */
 const ADAPTER_RACE_MS = 1800;
-/** Window for a focused single-source recovery call. */
+/** Minimum fallback window for a focused single-source recovery call. */
 const SINGLE_SOURCE_BUDGET_MS = 6500;
 /** End-to-end budget for one playback resolve (operator tunable, 3 s floor). */
 /** Diagnostics only: the environment variable that can switch each source off. */
@@ -440,8 +440,18 @@ export class SourceRegistry {
         // meant slow-but-working adapters (a 2.6 s catalogue fetch plus a lane fetch)
         // never appeared in the list at all.
         const singleSource = typeof params.sourceId === 'string' && params.sourceId.length > 0;
+        const requestedAdapter = singleSource ? this.adapters.find(adapter => adapter.id === params.sourceId) : null;
+        const requestedDiscoveryMs = Number(requestedAdapter?.discoveryTimeoutMs ?? 0);
+        const singleSourceFloorMs = params.anilistId ? 7_000 : SINGLE_SOURCE_BUDGET_MS;
+        // A focused recovery request must honor a provider's declared cold-discovery
+        // window. Source 2 measured 7.4s on a cold title, longer than the old 6.5s
+        // focused deadline, so a cold response could be cut off before it arrived.
+        const singleSourceBudgetMs = Math.max(
+            singleSourceFloorMs,
+            Number.isFinite(requestedDiscoveryMs) ? Math.min(20_000, requestedDiscoveryMs) : 0,
+        );
         const deadline = resolveStartedAt +
-            (lateOnly ? 2_200 : params.anilistId ? 7_000 : singleSource ? SINGLE_SOURCE_BUDGET_MS : resolveBudgetMs());
+            (lateOnly ? 2_200 : singleSource ? singleSourceBudgetMs : params.anilistId ? 7_000 : resolveBudgetMs());
         // Fairness window for the adapter race (see EARLY_GRACE_MS / MIN_JOIN_MS).
         const remaining = () => Math.max(0, deadline - Date.now());
         const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
@@ -503,8 +513,8 @@ export class SourceRegistry {
         };
         // A lane that aggregates several upstreams before it can answer asks for a
         // longer, bounded discovery signal (see SourceAdapter.discoveryTimeoutMs).
-        // This never extends the first-list or focused-request deadline and never
-        // detaches a caller-supplied cancellation signal inside the adapter.
+        // The shared first-list keeps its own deadline; focused recovery aligns its
+        // deadline with this window. Never detach caller cancellation inside adapters.
         const queryFor = (adapter) => {
             const budget = adapter.discoveryTimeoutMs;
             if (!budget || budget <= this.cfg.resolveTimeoutMs)

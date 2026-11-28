@@ -56,6 +56,25 @@ try {
     'recovery call must return the slow adapter lanes',
   );
   assert.ok(ms < 9500, `recovery window took ${ms}ms`);
+
+  // Source 2 has a declared 12 s cold-discovery window and a measured cold
+  // response near 7.4 s. A focused request must not return an empty result at
+  // the generic 6.5 s recovery floor while that adapter is still working.
+  const coldRegistry = new SourceRegistry(cfg);
+  coldRegistry.adapters = [{
+    ...fake('fixture-cold-aggregator', async () => {
+      await new Promise((r) => setTimeout(r, 7400));
+      return { candidates: [{ ...cand, key: 'cold-aggregator', url: 'https://cold-cdn.example.org/show/master.m3u8' }] };
+    }),
+    discoveryTimeoutMs: 12_000,
+  }];
+  const coldStarted = Date.now();
+  const cold = await coldRegistry.resolvePlayback({ type: 'movie', tmdbId: '999302', sourceId: 'fixture-cold-aggregator' });
+  const coldMs = Date.now() - coldStarted;
+  assert(cold?.sources.some((s) => s.sourceId === 'fixture-cold-aggregator'),
+    'a slow adapter must still be returned inside its declared discovery window');
+  assert(coldMs >= 7000 && coldMs < 12_000, `declared cold discovery window took ${coldMs}ms`);
+  console.log('✓ focused single-source recovery honors declared cold-discovery windows');
   console.log('✓ single-source recovery waits long enough for slow two-step adapters');
 } finally {
   globalThis.fetch = original;
