@@ -1,0 +1,61 @@
+name: AnimeSalt research-only qualification
+
+# This is an eligibility gate, not source registration. The candidate stays out
+# of backend/src/sources and the production manifest remains exactly four lanes.
+# Every real-origin probe runs on GitHub Actions, never in the agent sandbox.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/src/**'
+      - 'backend/test/animesalt-research-*.mjs'
+      - 'backend/test/animesalt-live-browser.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'src/**'
+      - '.github/workflows/animesalt-qualification.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: build, full suite, and candidate safety contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Run the complete four-source regression suite
+        run: npm test
+      - name: Verify the research candidate stays unregistered and fails closed
+        run: node backend/test/animesalt-research-contract.mjs
+
+  live-browser:
+    name: live TMDB, manifest, relay, and real-browser playback
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Install research-only TLS and Chromium clients
+        run: npm install --no-save --no-package-lock wreq-js@3.2.0 playwright-core @sparticuz/chromium
+      - name: Test real AnimeSalt episodes through the full relay and Chromium
+        run: node backend/test/animesalt-live-browser.mjs
+        env:
+          ELFURA_RESOLVE_BUDGET_MS: '12000'
+          RELAY_MODE: full
+          RESOLVE_TIMEOUT_MS: '10000'
+          TMDB_TIMEOUT_MS: '7000'
+          OPENSUBTITLES_ENABLED: '0'

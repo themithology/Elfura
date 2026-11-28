@@ -1,0 +1,273 @@
+// Real-origin AnimeSalt qualification. This file is invoked only by the
+// GitHub Actions workflow, never from the sandbox or normal npm test suite.
+// It injects an unapproved adapter into an isolated in-memory registry and
+// verifies the current backend relay plus a real Chromium playback session.
+import assert from 'node:assert/strict';
+import { appendFile, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { createBackendServer } from '../../dist/backend/index.js';
+import { loadBackendConfig } from '../../dist/backend/config.js';
+import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
+import { approvedSourceIds } from '../../dist/backend/sources/index.js';
+import { createAnimesaltResearchAdapter } from './animesalt-research-candidate.mjs';
+import { chromium } from 'playwright-core';
+import chromiumBinary from '@sparticuz/chromium';
+
+const samples = [
+  { id: '46260', title: 'Naruto', episodes: [1, 2] },
+  { id: '95479', title: 'Jujutsu Kaisen', episodes: [1, 2] },
+];
+const safeError = (error) => String(error instanceof Error ? error.message : error)
+  .replace(/https?:\/\/\S+/g, '[url]')
+  .replace(/[\r\n]+/g, ' ')
+  .slice(0, 240);
+const relay = { requests: 0, successful: 0, playlists: 0, media: 0, failed: 0 };
+const rows = [];
+let tmpDir;
+let browser;
+let page;
+let stage = 'setup';
+let sampleInfo = '';
+let server;
+
+try {
+  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4']);
+  tmpDir = await mkdtemp(path.join(os.tmpdir(), 'elfura-animesalt-research-'));
+  process.env.ROXY_DATA_DIR = tmpDir;
+  process.env.ELFURA_RESOLVE_BUDGET_MS = '12000';
+
+  const cfg = loadBackendConfig({
+    ELFURA_SECRET: 'animesalt-research-only-not-a-production-secret',
+    OPENSUBTITLES_ENABLED: '0',
+    REQUIRE_PLAYBACK_TOKEN: '0',
+    RATE_LIMIT_PER_MIN: '1000',
+    RELAY_MODE: 'full',
+    RESOLVE_TIMEOUT_MS: '10000',
+    TMDB_TIMEOUT_MS: '7000',
+  });
+  const app = createBackendServer({
+    ...cfg,
+    isProd: false,
+    requireToken: false,
+    bindTokenIp: false,
+    rateLimitPerMin: 1000,
+    relayMode: 'full',
+  });
+  server = app.server;
+  const { registry } = app;
+  const candidate = createAnimesaltResearchAdapter();
+  // This mutation exists only in this test process. The production manifest and
+  // all normal application entry points continue to expose exactly four sources.
+  registry.adapters = [candidate];
+
+  server.on('request', (request, response) => {
+    if (request.url?.split('?')[0] !== '/api/v1/stream') return;
+    relay.requests++;
+    response.on('finish', () => {
+      const status = response.statusCode || 0;
+      const type = String(response.getHeader('content-type') || '').split(';')[0].toLowerCase();
+      if (status >= 200 && status < 300) {
+        relay.successful++;
+        if (/mpegurl|x-mpegurl|vnd\.apple\.mpegurl/.test(type)) relay.playlists++;
+        else if (!/(?:text\/html|application\/json|application\/xml|text\/xml)/.test(type)) relay.media++;
+      } else {
+        relay.failed++;
+      }
+    });
+  });
+
+  stage = 'backend-listen';
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}`;
+
+  stage = 'chromium-launch';
+  browser = await chromium.launch({
+    executablePath: await chromiumBinary.executablePath(),
+    args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
+  });
+  page = await browser.newPage();
+  page.setDefaultTimeout(30_000);
+
+  for (const sample of samples) {
+    for (const episode of sample.episodes) {
+      sampleInfo = `${sample.title} S1E${episode}`;
+      stage = 'live-tmdb-metadata';
+      const query = { type: 'tv', tmdbId: sample.id, season: 1, episode };
+      const meta = await fetchTmdbMetadata(cfg.tmdb, query);
+      assert(meta.rawTitle, 'live TMDB response did not provide a series title');
+      assert(meta.episodeName, 'live TMDB response did not provide an episode title');
+      assert.equal(meta.originalLanguage, 'ja', 'sample must be identified as Japanese animation');
+      assert(meta.genres?.some((genre) => genre.toLowerCase() === 'animation'), 'TMDB did not identify animation');
+
+      stage = 'registry-resolve-and-manifest-probe';
+      const result = await registry.resolvePlayback(query);
+      assert(result?.sources?.length, 'candidate returned no stream through the production registry');
+      const option = result.sources.find((item) => item.sourceId === candidate.id);
+      assert(option, 'candidate option did not survive registry verification and sealing');
+      const sealedUrl = new URL(option.url, 'https://elfura-research.invalid');
+      assert.equal(sealedUrl.pathname, '/api/v1/stream', 'candidate must be sealed behind Elfura’s stream relay');
+      assert(sealedUrl.searchParams.has('t'), 'candidate stream URL must carry an opaque relay ticket');
+      const languages = (option.availableAudioLangs || []).map((lang) => String(lang).toLowerCase());
+      assert(option.multiAudio, 'registry did not confirm a multi-audio manifest');
+      assert(languages.some((lang) => lang === 'hi' || lang.startsWith('hi-')), 'Hindi track absent from the live manifest');
+      assert(languages.some((lang) => lang === 'en' || lang.startsWith('en-')), 'English track absent from the live manifest');
+
+      const beforeMedia = relay.media;
+      stage = 'browser-playback';
+      await page.route('**/api/v1/playback**', (route) => route.fulfill({
+        json: {
+          ...result,
+          primary: option,
+          sources: [option],
+          sourceGroups: [],
+          pendingSources: [],
+        },
+      }));
+      await page.goto(`${base}/embed/tv/${sample.id}/1/${episode}?autoplay=1`, {
+        waitUntil: 'domcontentloaded',
+        timeout: 30_000,
+      });
+      await page.waitForFunction(() => {
+        const video = window.__elfura?.player?.video;
+        return video?.videoWidth > 0 && video.currentTime > 1 && video.getVideoPlaybackQuality().totalVideoFrames > 0;
+      }, null, { timeout: 50_000 });
+
+      const before = await page.evaluate(() => {
+        const player = window.__elfura.player;
+        const video = player.video;
+        return {
+          width: video.videoWidth,
+          height: video.videoHeight,
+          time: video.currentTime,
+          duration: video.duration,
+          frames: video.getVideoPlaybackQuality().totalVideoFrames,
+          tracks: player.getAudioTracks().map((track) => track.lang || null),
+        };
+      });
+      assert(before.width > 0 && before.height > 0, 'no decoded video dimensions');
+      assert(before.duration > 1100 && before.duration < 1900, `unexpected episode duration ${before.duration}`);
+      assert(before.frames > 0, 'no decoded video frames');
+
+      const measuredAudio = [];
+      for (const language of ['hi', 'en', 'hi']) {
+        stage = `audio-switch-${language}`;
+        assert.equal(await page.evaluate((lang) => window.__elfura.player.setAudio(lang), language), true);
+        await page.waitForFunction((lang) => {
+          const player = window.__elfura?.player;
+          const hls = player?.hls;
+          const current = hls?.audioTracks?.[hls.audioTrack]?.lang;
+          return current === lang;
+        }, language, { timeout: 15_000 });
+        const rms = await page.evaluate(async () => {
+          const video = window.__elfura.player.video;
+          const stream = video.captureStream();
+          const context = new AudioContext();
+          await context.resume();
+          const input = context.createMediaStreamSource(stream);
+          const analyser = context.createAnalyser();
+          input.connect(analyser);
+          const data = new Float32Array(analyser.fftSize);
+          let maximum = 0;
+          const end = Date.now() + 3_500;
+          while (Date.now() < end) {
+            analyser.getFloatTimeDomainData(data);
+            let energy = 0;
+            for (const value of data) energy += value * value;
+            maximum = Math.max(maximum, Math.sqrt(energy / data.length));
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          input.disconnect();
+          await context.close();
+          return maximum;
+        });
+        assert(rms > 0.0001, `no decoded audio observed for ${language}`);
+        measuredAudio.push({ language, rms: Math.round(rms * 10_000) / 10_000 });
+      }
+
+      stage = 'seek-and-distinct-frame';
+      await page.evaluate(() => { window.__elfura.player.video.currentTime = 300; });
+      await page.waitForFunction(() => {
+        const video = window.__elfura.player.video;
+        return !video.seeking && video.currentTime > 300 && video.currentTime < 330 && video.readyState >= 2;
+      }, null, { timeout: 25_000 });
+      const pixels = await page.evaluate(() => {
+        const video = window.__elfura.player.video;
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 36;
+        const context = canvas.getContext('2d');
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        return [...context.getImageData(0, 0, canvas.width, canvas.height).data];
+      });
+      const frameHash = createHash('sha256').update(Buffer.from(pixels)).digest('hex').slice(0, 12);
+      assert(relay.media > beforeMedia, 'no successful media bytes passed through the backend relay');
+      rows.push({
+        title: sample.title,
+        episode,
+        width: before.width,
+        height: before.height,
+        durationSec: Math.round(before.duration),
+        audio: measuredAudio,
+        frameHash,
+      });
+      await page.unroute('**/api/v1/playback**');
+    }
+  }
+
+  for (const sample of samples) {
+    const episodes = rows.filter((row) => row.title === sample.title);
+    assert.equal(episodes.length, 2);
+    assert.notEqual(episodes[0].frameHash, episodes[1].frameHash, `${sample.title} episodes rendered the same sampled frame`);
+  }
+  assert(relay.requests > 0, 'browser made no backend stream requests');
+  assert(relay.successful > 0, 'backend relay returned no successful stream response');
+  assert(relay.media > 0, 'backend relay returned no recognizable media response');
+
+  const summary = { ok: true, rows, relay };
+  console.log(`[animesalt-live-qualification] ${JSON.stringify(summary)}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, [
+      '## AnimeSalt research-only qualification',
+      '',
+      '- Production manifest: still exactly four sources; candidate injected only into an isolated test registry.',
+      '- Live TMDB identity, exact episode matching, manifest-proven Hindi/English, real Chromium audio switching, seek/frame checks, and full backend-relay playback: passed.',
+      `- Samples: ${rows.map((row) => `${row.title} S1E${row.episode}`).join(', ')}`,
+      `- Relay: ${relay.successful}/${relay.requests} successful response(s), ${relay.media} media response(s), ${relay.playlists} playlist response(s).`,
+      '',
+      '| Sample | Decoded video | Duration | Hindi RMS | English RMS | Frame hash |',
+      '|---|---:|---:|---:|---:|---|',
+      ...rows.map((row) => `| ${row.title} S1E${row.episode} | ${row.width}×${row.height} | ${row.durationSec}s | ${row.audio[0].rms} | ${row.audio[1].rms} | ${row.frameHash} |`),
+      '',
+      '**A green run makes this candidate eligible for review only; it does not register or deploy it.**',
+      '',
+    ].join('\n'), 'utf8');
+  }
+} catch (error) {
+  const failure = { ok: false, sample: sampleInfo, stage, error: safeError(error), relay };
+  console.error(`[animesalt-live-qualification-failed] ${JSON.stringify(failure)}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, [
+      '## AnimeSalt research-only qualification — failed',
+      '',
+      `- Sample: ${sampleInfo || 'setup'}`,
+      `- Stage: ${stage}`,
+      `- Error: ${safeError(error)}`,
+      `- Relay: ${JSON.stringify(relay)}`,
+      '',
+      '**The candidate remains unapproved and was not added to the production manifest.**',
+      '',
+    ].join('\n'), 'utf8').catch(() => {});
+  }
+  process.exitCode = 1;
+} finally {
+  await browser?.close().catch(() => {});
+  await new Promise((resolve) => server?.close(() => resolve()) ?? resolve());
+  if (tmpDir) await rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+}
