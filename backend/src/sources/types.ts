@@ -109,7 +109,17 @@ export interface RawStreamCandidate {
    * measured latency ordering. Carrying it here keeps correctness independent
    * of whether any cache is switched on.
    */
-  measuredThisRequest?: { alive: boolean; rttMs?: number; discoveredAudioLangs?: string[]; durationSec?: number };
+  measuredThisRequest?: {
+    alive: boolean;
+    /** False distinguishes a transient/partial probe from a definitive dead verdict. */
+    confirmedDead?: boolean;
+    rttMs?: number;
+    discoveredAudioLangs?: string[];
+    manifestKind?: 'hls-master' | 'hls-media' | 'dash';
+    manifestAudioRenditions?: number;
+    manifestVideoVariants?: number;
+    durationSec?: number;
+  };
   /** Direct non-manifest external audio files (m4a/mp3/aac) for ExternalAudioSync. */
   audioTracks?: RawTrackRef[];
   /** Subtitle files (VTT / SRT / ASS). */
