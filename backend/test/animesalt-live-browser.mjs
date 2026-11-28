@@ -245,9 +245,19 @@ try {
           const current = hls?.audioTracks?.[hls.audioTrack]?.lang;
           return current === lang;
         }, language, { timeout: 15_000 });
-        const rms = await page.evaluate(async () => {
+        const audioMeasurement = await page.evaluate(async () => {
           const video = window.__elfura.player.video;
           const stream = video.captureStream();
+          // A live HLS track switch can update hls.audioTrack before Chromium
+          // has appended the first audio segment to the media element. Wait for
+          // captureStream's audio track rather than treating that small gap as
+          // a silent stream or throwing from createMediaStreamSource().
+          const trackDeadline = Date.now() + 8_000;
+          while (!stream.getAudioTracks().length && Date.now() < trackDeadline) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          const audioTrackCount = stream.getAudioTracks().length;
+          if (!audioTrackCount) return { audioTrackCount, rms: 0 };
           const context = new AudioContext();
           await context.resume();
           const input = context.createMediaStreamSource(stream);
@@ -265,10 +275,15 @@ try {
           }
           input.disconnect();
           await context.close();
-          return maximum;
+          return { audioTrackCount, rms: maximum };
         });
-        assert(rms > 0.0001, `no decoded audio observed for ${language}`);
-        measuredAudio.push({ language, rms: Math.round(rms * 10_000) / 10_000 });
+        assert(audioMeasurement.audioTrackCount > 0, `no browser audio track appeared for ${language}`);
+        assert(audioMeasurement.rms > 0.0001, `no decoded audio observed for ${language}`);
+        measuredAudio.push({
+          language,
+          rms: Math.round(audioMeasurement.rms * 10_000) / 10_000,
+          audioTracks: audioMeasurement.audioTrackCount,
+        });
       }
 
       stage = 'seek-and-distinct-frame';
