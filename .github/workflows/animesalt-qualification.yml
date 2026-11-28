@@ -32,9 +32,9 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      # The offline regression workflow runs the full npm test suite on this
-      # same push. Keep this gate focused so concurrent full-suite runs do not
-      # contend for test ports; these two tests pin down the liveness fix below.
+      # The resolver-balance workflow already runs the full npm test suite for
+      # these source changes. Keep this gate focused: these tests pin down the
+      # partial-HLS liveness fix and Source 5 contract without duplicating it.
       - name: Verify partial HLS evidence stays unverified but retains languages
         run: node backend/test/ram-policy.mjs && node backend/test/fixture-anime-priority.mjs
       - name: Verify the registered Source 5 adapter fails closed and seals output
