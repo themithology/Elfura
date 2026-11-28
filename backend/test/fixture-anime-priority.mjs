@@ -94,7 +94,37 @@ try {
   assert.equal(partialResult.primary.sourceId,'fixture-standard-1');
   assert(partialOption?.multiAudio,'parsed tracks survive in an unverified registry option');
   assert.deepEqual(partialOption.availableAudioLangs,['hi','en']);
-  assert(partialOption.animeUnverified&&!partialOption.animePriority,'partial evidence does not promote playback confidence');
+  assert(partialOption.livenessUnverified&&partialOption.animeUnverified&&!partialOption.animePriority,
+    'partial evidence stays marked unverified and does not promote playback confidence');
+
+  const partialPreferredReg=new SourceRegistry(cfg);
+  const knownGoodSources=['source-1','source-2','source-3','source-4'];
+  const knownGoodLanguages=['en','ta','te','bn'];
+  partialPreferredReg.adapters=[
+    ...knownGoodSources.map((id,index)=>adapter(id,async()=>({candidates:[cand(`known-good-${id}`,{audioLang:knownGoodLanguages[index]})]}))),
+    adapter('source-5',async()=>({candidates:[animePlaylist('partial-preferred',{url:'https://fixture-media.example/partial/master.m3u8'})]}),['animeEpisode']),
+  ];
+  const partialPreferred=await partialPreferredReg.resolvePlayback({type:'tv',tmdbId:'13579',season:1,episode:1,preferredLang:'hi'});
+  assert(knownGoodSources.includes(partialPreferred.primary.sourceId),
+    'an unverified Source 5 language claim must never displace any verified Source 1–4 stream');
+  for(const id of knownGoodSources)assert(partialPreferred.sources.some(option=>option.sourceId===id),`${id} must remain available beside Source 5`);
+  const partialPreferredOption=partialPreferred.sources.find(option=>option.sourceId==='source-5');
+  assert(partialPreferredOption?.animeUnverified,'Source 5 is still listed as an explicitly unverified fallback');
+
+  // The confidence boundary is shared by ordinary sources too: a Source 2
+  // provider label must not outrank a verified Source 1 stream merely because
+  // the caller requested that label's language.
+  const claimedReg=new SourceRegistry(cfg);
+  claimedReg.adapters=[
+    adapter('source-1',async()=>({candidates:[cand('verified-english',{audioLang:'en'})]})),
+    adapter('source-2',async()=>({candidates:[cand('unverified-hindi',{type:'hls',url:'https://fixture-media.example/unknown/hindi.m3u8',claimedAudioLang:'hi'})]})),
+  ];
+  const claimedResult=await claimedReg.resolvePlayback({type:'tv',tmdbId:'13580',season:1,episode:1,preferredLang:'hi'});
+  assert.equal(claimedResult.primary.sourceId,'source-1',
+    'an unverified provider language claim must not displace verified playback across Sources 1–4');
+  const claimedFallback=claimedResult.sources.find(option=>option.sourceId==='source-2');
+  assert(claimedFallback?.livenessUnverified,
+    'the unknown Source 2 lane remains available with an explicit fallback marker');
 
   // Anime candidates that finish after the bounded window remain recoverable.
   const lateReg=new SourceRegistry(cfg);let release;
@@ -126,10 +156,19 @@ try {
   p.sortSourcesForDisplay('en');assert.equal(p.sources[0].id,'fallback');
   p.sources=[opt('fallback',{audioLang:'en'}),opt('preferred',{animePriority:true,audioLang:'ja'})];
   p.reorderSourcesHierarchy();assert.equal(p.sources[0].id,'preferred');
-  const prior=opt('fixture-anime-variants',{animeUnverified:true});
+  p.sources=[opt('verified-fallback',{audioLang:'en'}),opt('claimed-hindi',{livenessUnverified:true,claimedAudioLang:'hi'})];
+  p.sortSourcesForDisplay('hi');assert.equal(p.sources[0].id,'verified-fallback');
+  p.reorderSourcesHierarchy('hi');assert.equal(p.sources[0].id,'verified-fallback');
+  assert.equal(p.findLivenessVerifiedLanguageMatch('hi'),null,'an unverified label is not opened without probing');
+  p.sources=[opt('verified-fallback',{audioLang:'en'}),opt('source5-partial',{livenessUnverified:true,animeUnverified:true,multiAudio:true,availableAudioLangs:['hi','en']})];
+  p.sortSourcesForDisplay('hi');assert.equal(p.sources[0].id,'verified-fallback');
+  p.reorderSourcesHierarchy('hi');assert.equal(p.sources[0].id,'verified-fallback');
+  assert.equal(p.findLivenessVerifiedLanguageMatch('hi'),null,'Source 5 audio labels remain selectable only through the bounded probe');
+  const prior=opt('fixture-anime-variants',{livenessUnverified:true,animeUnverified:true});
   assert(p.mergeSourceEvidence(prior,opt('fixture-anime-variants',{animePriority:true})));
-  assert(prior.animePriority&&!prior.animeUnverified);
+  assert(prior.animePriority&&!prior.animeUnverified&&!prior.livenessUnverified);
   assert(!p.mergeSourceEvidence(opt('fixture-standard-1'),opt('fixture-anime-variants',{animePriority:true})));
+  p.sources=[opt('fallback',{audioLang:'en'}),opt('preferred',{animePriority:true,audioLang:'ja'})];
   p.currentSource=p.sources.find(s=>s.id==='fallback');p.desiredAudioLang='en';
   p.sortSourcesForDisplay('en');assert.equal(p.sources[0].id,'fallback','current language stays selected on refresh');
   p.currentSource=null;p.desiredAudioLang=null;

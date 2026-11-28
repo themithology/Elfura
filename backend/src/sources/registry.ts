@@ -749,7 +749,6 @@ export class SourceRegistry {
             console.warn(`[elfura-sources] ${Date.now() - resolveStartedAt}ms ${params.type}/${params.tmdbId} ${perSource.join(' ')}`);
         }
         const uniformOptions = [];
-        const unverifiedManifestMultiAudio = new Set();
         let mergedSegments;
         for (const segments of segmentResults)
             if (!mergedSegments && segments)
@@ -903,13 +902,13 @@ export class SourceRegistry {
             const option = this.sealCandidate(adapter, candidate, seq, counts.get(adapter.id), streamBase);
             const evidence = candidateEvidence(candidate);
             const duration = evidence?.durationSec ?? null;
+            if (!evidence?.alive)
+                option.livenessUnverified = true;
             if (isPriorityAnime() && !evidence?.alive)
                 option.animeUnverified = true;
             if (isPriorityAnime() && priorityIds.has(adapter.id) && evidence?.alive &&
                 durationFits(duration, expectedRuntimeSec, runtimeToleranceSec))
                 option.animePriority = true;
-            if (!evidence?.alive && new Set(evidence?.discoveredAudioLangs ?? []).size > 1)
-                unverifiedManifestMultiAudio.add(option);
             uniformOptions.push(option);
         }
         if (droppedByRuntime.length) {
@@ -983,8 +982,7 @@ export class SourceRegistry {
             return o.audioVariant === preferred ? 0 : 1;
         };
         if (!params.preferredLang) {
-            uniformOptions.sort((a, b) => Number(unverifiedManifestMultiAudio.has(a)) - Number(unverifiedManifestMultiAudio.has(b)) ||
-                Number(!!a.animeUnverified) - Number(!!b.animeUnverified) ||
+            uniformOptions.sort((a, b) => Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
                 Number(!!b.animePriority) - Number(!!a.animePriority) ||
                 Number(!!b.multiAudio) - Number(!!a.multiAudio) ||
                 qualityTierOf(a) - qualityTierOf(b) ||
@@ -1039,9 +1037,12 @@ export class SourceRegistry {
                 // is how a 400MB stream became primary over a 1376MB one in the same
                 // language. A stream with no measurement sorts below a measured one.
                 const sizeDesc = (opt) => typeof opt.measuredBytes === 'number' && opt.measuredBytes > 0 ? opt.measuredBytes : -1;
-                uniformOptions.sort((a, b) => scoreOpt(a) - scoreOpt(b) ||
-                    Number(unverifiedManifestMultiAudio.has(a)) - Number(unverifiedManifestMultiAudio.has(b)) ||
-                    Number(!!a.animeUnverified) - Number(!!b.animeUnverified) ||
+                // Confidence must precede language preference: provider labels and a
+                // readable HLS master (including Source 5) can expose Hindi before a
+                // stream is known to work. Keep unknown candidates as fallbacks, but
+                // never let an unverified claim displace a stream verified this request.
+                uniformOptions.sort((a, b) => Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
+                    scoreOpt(a) - scoreOpt(b) ||
                     Number(!!b.animePriority) - Number(!!a.animePriority) ||
                     animeVariantTier(a, prefCode) - animeVariantTier(b, prefCode) ||
                     sizeDesc(b) - sizeDesc(a) ||

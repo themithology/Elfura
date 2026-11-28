@@ -100,6 +100,8 @@ export interface SourceOption {
   qualityLabelsUnreliable?: boolean;
   fingerprint?: string;
   latencyHintMs?: number;
+  /** Backend has not confirmed this candidate reachable; it remains a fallback. */
+  livenessUnverified?: boolean;
   /** Backend-confirmed anime lane, with reachable manifest. */
   animePriority?: boolean;
   /** Anime lane not confirmed reachable by the liveness probe. */
@@ -590,11 +592,13 @@ export class ElfuraPlayer {
           (s.claimedAudioLang && matchScore(lang, s.claimedAudioLang) >= 0) ||
           (s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0) ||
           (s.audioTracks ?? []).some((a) => matchScore(lang, a.lang) >= 0);
-        // Keep Multi-Audio streams whose internal tracks haven't been ruled out right in Tier 0
-        // so fast Multi-Audio servers rank by true speed alongside direct language servers!
-        if (hasConfirmedMatch || s.multiAudio) return 0;
-        return 2;
+        const unverified = Boolean(s.livenessUnverified || s.animeUnverified);
+        // Keep confidence ahead of language labels: matching unknown lanes remain
+        // selectable, but behind confirmed lanes (including a known-language fallback).
+        if (hasConfirmedMatch || s.multiAudio) return unverified ? 4 : 0;
+        return unverified ? 6 : 2;
       }
+      if (s.livenessUnverified || s.animeUnverified) return 4;
       if (s.multiAudio || s.animePriority) return 0;
       const c = canonLang(sourceSingleAudioLang(s));
       if (c === 'und' || c === 'en') return 0;
@@ -604,7 +608,8 @@ export class ElfuraPlayer {
     this.sources.sort((a, b) => {
       const tDiff = tierFor(a) - tierFor(b);
       if (tDiff !== 0) return tDiff;
-      const unverifiedDiff = Number(Boolean(a.animeUnverified)) - Number(Boolean(b.animeUnverified));
+      const unverifiedDiff = Number(Boolean(a.livenessUnverified || a.animeUnverified)) -
+        Number(Boolean(b.livenessUnverified || b.animeUnverified));
       if (unverifiedDiff !== 0) return unverifiedDiff;
       const animeDiff = Number(Boolean(b.animePriority)) - Number(Boolean(a.animePriority));
       if (animeDiff !== 0) return animeDiff;
@@ -634,9 +639,11 @@ export class ElfuraPlayer {
           (s.claimedAudioLang && matchScore(lang, s.claimedAudioLang) >= 0) ||
           (s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0) ||
           (s.audioTracks ?? []).some((a) => matchScore(lang, a.lang) >= 0);
-        if (hasConfirmedMatch || s.multiAudio) return 0;
-        return 2;
+        const unverified = Boolean(s.livenessUnverified || s.animeUnverified);
+        if (hasConfirmedMatch || s.multiAudio) return unverified ? 4 : 0;
+        return unverified ? 6 : 2;
       }
+      if (s.livenessUnverified || s.animeUnverified) return 4;
       if (s.multiAudio || s.animePriority) return 0;
       const c = canonLang(sourceSingleAudioLang(s));
       if (c === 'und' || c === 'en') return 0;
@@ -645,7 +652,8 @@ export class ElfuraPlayer {
     this.sources.sort((a, b) => {
       const tDiff = tierFor(a) - tierFor(b);
       if (tDiff !== 0) return tDiff;
-      const unverifiedDiff = Number(Boolean(a.animeUnverified)) - Number(Boolean(b.animeUnverified));
+      const unverifiedDiff = Number(Boolean(a.livenessUnverified || a.animeUnverified)) -
+        Number(Boolean(b.livenessUnverified || b.animeUnverified));
       if (unverifiedDiff !== 0) return unverifiedDiff;
       const animeDiff = Number(Boolean(b.animePriority)) - Number(Boolean(a.animePriority));
       if (animeDiff !== 0) return animeDiff;
@@ -659,10 +667,29 @@ export class ElfuraPlayer {
     });
   }
 
+  /** Find a language-matching option safe to open without another probe. */
+  private findLivenessVerifiedLanguageMatch(preferredLang: string): SourceOption | null {
+    return this.sources.find(s =>
+      !s.livenessUnverified && !s.animeUnverified &&
+      ((s.audioLang && matchScore(preferredLang, s.audioLang) >= 0) ||
+        (s.claimedAudioLang && matchScore(preferredLang, s.claimedAudioLang) >= 0) ||
+        (s.availableAudioLangs ?? []).some(lang => matchScore(preferredLang, lang) >= 0) ||
+        (s.audioTracks ?? []).some(track => matchScore(preferredLang, track.lang) >= 0)),
+    ) ?? null;
+  }
+
   /** Merge later verified evidence for the same provider and fingerprint. */
   private mergeSourceEvidence(existing: SourceOption, candidate: SourceOption): boolean {
     if (existing.sourceId !== candidate.sourceId) return false;
     let changed = false;
+    if (existing.livenessUnverified && !candidate.livenessUnverified) {
+      delete existing.livenessUnverified;
+      changed = true;
+    }
+    if (existing.animeUnverified && !candidate.animeUnverified) {
+      delete existing.animeUnverified;
+      changed = true;
+    }
     if (candidate.animePriority && !existing.animePriority) {
       existing.animePriority = true;
       delete existing.animeUnverified;
@@ -1679,12 +1706,10 @@ export class ElfuraPlayer {
         // and DASH select the desired rendition when their tracks arrive.
         this.initialAudioApplied = true;
         this.desiredAudioLang = canonLang(effectiveBootLang);
-        const matches = (s: SourceOption) =>
-          (s.audioLang && matchScore(effectiveBootLang, s.audioLang) >= 0) ||
-          (s.claimedAudioLang && matchScore(effectiveBootLang, s.claimedAudioLang) >= 0) ||
-          (s.availableAudioLangs ?? []).some((lang) => matchScore(effectiveBootLang, lang) >= 0) ||
-          (s.audioTracks ?? []).some((track) => matchScore(effectiveBootLang, track.lang) >= 0);
-        const languageMatch = this.sources.find(matches) ?? null;
+        // A language claim on an unverified lane is not enough to displace the
+        // backend's confirmed fallback. It stays available for the bounded
+        // setAudio probe below rather than being opened blindly here.
+        const languageMatch = this.findLivenessVerifiedLanguageMatch(effectiveBootLang);
         const initial = languageMatch ?? data.primary ?? this.sources[0];
         await this.activateSourceOption(initial, false);
         // An explicit/stored language request may have no row-level label in the
