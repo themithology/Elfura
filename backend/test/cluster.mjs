@@ -91,6 +91,7 @@ try {
   );
   assert.match(output, /removed an inherited ts-node\/tsx hook from compiled child startup/);
   assert.match(output, /removed an inherited ts-node\/tsx hook from NODE_OPTIONS for compiled children/);
+  assert.match(output, /omitted inherited --brotli-base64-config from compiled child startup/);
   const health = await request(port, '/api/v1/health');
   assert.equal(health.status, 200, health.body);
   assert.equal(JSON.parse(health.body).sourceCount, 5);

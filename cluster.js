@@ -31,6 +31,8 @@ function workerCount() {
 
 const TYPE_SCRIPT_RUNNER_REF = /(?:^|[\\/])(?:ts-node|tsx)(?:[\\/]|$)/i;
 const NODE_HOOK_FLAGS = new Set(['--require', '-r', '--import', '--loader', '--experimental-loader']);
+const RUNNER_ARG_PREFIXES = ['--require', '-r', '--loader', '--import', '--experimental-loader'];
+const RUNNER_PATH_MARKERS = ['ts-node', 'tsx', 'tsimp', '/node_modules/.bin/'];
 
 function isTypeScriptRunnerRef(value) {
   return TYPE_SCRIPT_RUNNER_REF.test(String(value || ''));
@@ -61,6 +63,28 @@ function cleanTypeScriptRunnerArgs(source) {
   return { args, removedRunnerHook };
 }
 
+function filterNodeChildArgs(source) {
+  const args = [];
+  let droppedOpaqueRunnerConfig = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const arg = source[i];
+    if (arg === '--brotli-base64-config') {
+      droppedOpaqueRunnerConfig = true;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--brotli-base64-config=')) {
+      droppedOpaqueRunnerConfig = true;
+      continue;
+    }
+    if (RUNNER_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))) continue;
+    if (RUNNER_PATH_MARKERS.some((marker) => arg.includes(marker))) continue;
+    if (!arg.startsWith('--') || arg.startsWith('--inspect') || arg.startsWith('--debug')) continue;
+    args.push(arg);
+  }
+  return { args, droppedOpaqueRunnerConfig };
+}
+
 function cleanNodeOptions(raw = '') {
   let removedRunnerHook = false;
   const value = String(raw).replace(
@@ -78,13 +102,17 @@ function cleanNodeOptions(raw = '') {
 function nodeExecArgv() {
   // The panel may start this ESM launcher through ts-node. The primary can run
   // that way, but cluster workers and the managed resolver load compiled .js
-  // files and must not inherit ts-node's ESM loader/preload hooks. Forwarding
-  // those hooks makes ts-node bootstrap again inside each worker and can cause
-  // MODULE_NOT_FOUND failures before the compiled entrypoint runs.
+  // files and must not inherit ts-node's loader/preload hooks or opaque runner
+  // arguments (such as --brotli-base64-config). Forwarding those to plain Node
+  // can make each worker bootstrap ts-node again or fail on an unknown option.
   const cleaned = cleanTypeScriptRunnerArgs(process.execArgv);
-  const args = cleaned.args.filter((arg) => !arg.startsWith('--inspect') && !arg.startsWith('--debug'));
+  const filtered = filterNodeChildArgs(cleaned.args);
+  const args = filtered.args;
   if (cleaned.removedRunnerHook) {
     console.warn('[elfura-cluster] removed an inherited ts-node/tsx hook from compiled child startup');
+  }
+  if (filtered.droppedOpaqueRunnerConfig) {
+    console.warn('[elfura-cluster] omitted inherited --brotli-base64-config from compiled child startup');
   }
   if (!args.some((arg) => arg.startsWith('--max-semi-space-size='))) {
     args.push('--max-semi-space-size=64');
