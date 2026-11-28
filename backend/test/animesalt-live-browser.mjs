@@ -150,9 +150,9 @@ try {
       assert(meta.genres?.some((genre) => genre.toLowerCase() === 'animation'), 'TMDB did not identify animation');
 
       stage = 'registry-resolve-and-manifest-probe';
-      const result = await registry.resolvePlayback(query);
+      let result = await registry.resolvePlayback(query);
       assert(result?.sources?.length, 'Source 5 returned no stream through the production registry');
-      const option = result.sources.find((item) => item.sourceId === sourceFive.id);
+      let option = result.sources.find((item) => item.sourceId === sourceFive.id);
       assert(option, 'Source 5 option did not survive registry verification and sealing');
       assert.equal(option.sourceId, 'source-5');
       assert.match(option.label, /^Source 5(?:$| ·)/);
@@ -169,7 +169,12 @@ try {
       });
       const masterText = await readBoundedText(masterResponse, 512 * 1024);
       const manifestEvidence = manifestAudioEvidence(masterText || '');
-      const languages = (option.availableAudioLangs || []).map((lang) => String(lang).toLowerCase());
+      const registryLanguages = (option.availableAudioLangs || []).map((lang) => String(lang).toLowerCase());
+      const hasLanguage = (languages, code) => languages.some((lang) => lang === code || lang.startsWith(`${code}-`));
+      const registryAudioEvidence = !!option.multiAudio && hasLanguage(registryLanguages, 'hi') && hasLanguage(registryLanguages, 'en');
+      const manifestHasHindi = hasLanguage(manifestEvidence.audioLanguages, 'hi');
+      const manifestHasEnglish = hasLanguage(manifestEvidence.audioLanguages, 'en');
+      const unverifiedManifestFallback = !!option.animeUnverified && manifestEvidence.audioRenditions > 1 && manifestHasHindi && manifestHasEnglish;
       console.log(`::notice title=AnimeSaltManifest::${JSON.stringify({
         sample: sampleInfo,
         status: masterResponse.status,
@@ -177,15 +182,22 @@ try {
         relayedLocally: new URL(masterResponse.url).origin === new URL(base).origin,
         validHls: !!masterText?.trimStart().startsWith('#EXTM3U'),
         registryMultiAudio: !!option.multiAudio,
-        registryLanguages: languages,
+        registryLanguages,
+        registryUnverified: !!option.animeUnverified,
+        registryAudioEvidence,
         ...manifestEvidence,
       })}`);
       assert(masterResponse.ok, `sealed manifest relay returned HTTP ${masterResponse.status}`);
       assert.equal(new URL(masterResponse.url).origin, new URL(base).origin, 'manifest escaped the full backend relay');
       assert(masterText?.trimStart().startsWith('#EXTM3U'), 'sealed relay did not return an HLS master playlist');
-      assert(option.multiAudio, 'registry did not confirm a multi-audio manifest');
-      assert(languages.some((lang) => lang === 'hi' || lang.startsWith('hi-')), 'Hindi track absent from the live manifest');
-      assert(languages.some((lang) => lang === 'en' || lang.startsWith('en-')), 'English track absent from the live manifest');
+      assert(manifestEvidence.audioRenditions > 1, 'live master did not contain multiple audio renditions');
+      assert(manifestHasHindi, 'Hindi track absent from the relayed live manifest');
+      assert(manifestHasEnglish, 'English track absent from the relayed live manifest');
+      assert(registryAudioEvidence || unverifiedManifestFallback,
+        'registry omitted multi-audio metadata without marking the source unverified or the relayed master proving Hindi and English');
+      if (!registryAudioEvidence) {
+        console.log(`::warning title=AnimeSaltRegistryAudioEvidence::${sampleInfo} remained unverified during its liveness probe; audio labels are taken from the fresh relayed master and must still pass Chromium switching.`);
+      }
 
       const beforeMedia = relay.media;
       stage = 'browser-playback';
@@ -282,6 +294,8 @@ try {
         width: before.width,
         height: before.height,
         durationSec: Math.round(before.duration),
+        registryAudioEvidence,
+        registryUnverified: !!option.animeUnverified,
         audio: measuredAudio,
         frameHash,
       });
@@ -307,11 +321,12 @@ try {
       '- Production manifest: five generic source IDs; Source 5 exercised from the registered production adapter without replacing the registry.',
       '- Live TMDB identity, exact episode matching, manifest-proven Hindi/English, real Chromium audio switching, seek/frame checks, and full backend-relay playback: passed.',
       `- Samples: ${rows.map((row) => `${row.title} S1E${row.episode}`).join(', ')}`,
+      `- Registry audio metadata confirmed: ${rows.filter((row) => row.registryAudioEvidence).length}/${rows.length}; any unverified option was checked against its fresh relayed master and real browser audio switching.`,
       `- Relay: ${relay.successful}/${relay.requests} successful response(s), ${relay.media} media response(s), ${relay.playlists} playlist response(s).`,
       '',
-      '| Sample | Decoded video | Duration | Hindi RMS | English RMS | Frame hash |',
-      '|---|---:|---:|---:|---:|---|',
-      ...rows.map((row) => `| ${row.title} S1E${row.episode} | ${row.width}×${row.height} | ${row.durationSec}s | ${row.audio[0].rms} | ${row.audio[1].rms} | ${row.frameHash} |`),
+      '| Sample | Registry audio evidence | Decoded video | Duration | Hindi RMS | English RMS | Frame hash |',
+      '|---|---|---:|---:|---:|---:|---|',
+      ...rows.map((row) => `| ${row.title} S1E${row.episode} | ${row.registryAudioEvidence ? 'confirmed' : row.registryUnverified ? 'unverified' : 'not reported'} | ${row.width}×${row.height} | ${row.durationSec}s | ${row.audio[0].rms} | ${row.audio[1].rms} | ${row.frameHash} |`),
       '',
       '**This verifies the registered Source 5 adapter. A green run is not a production deployment and does not claim stability beyond the tested samples.**',
       '',
