@@ -7,7 +7,7 @@ import {chromium} from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 const id=process.env.AUDIT_SOURCE;
 const index=Number(process.env.AUDIT_INDEX??'0');
-if(!['source-1','source-2','source-3','source-4','source-5'].includes(id)||!Number.isInteger(index)||index<0||index>3)throw Error('unknown audit configuration');
+if(!['source-1','source-2','source-3','source-4'].includes(id)||!Number.isInteger(index)||index<0||index>3)throw Error('unknown audit configuration');
 const samples=[
  {label:'Fight Club',type:'movie',id:'550',title:'Fight Club',year:'1999',runtime:139},
  {label:'Dune Part Two',type:'movie',id:'693134',title:'Dune: Part Two',year:'2024',runtime:166},
@@ -51,9 +51,7 @@ try {
  await page.addInitScript(()=>{window.__auditHlsErrors=[];let last=null;const timer=setInterval(()=>{const h=window.__elfura?.player?.hls;if(h&&h!==last){last=h;h.on('hlsError',(_event,d)=>window.__auditHlsErrors.push({type:d.type,details:d.details,fatal:d.fatal}));}if(window.__auditHlsErrors.length>30)clearInterval(timer)},25);});
  const deadline=(p,ms)=>Promise.race([p,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error('audit-deadline')),ms);t.unref();})]);
  const rows=[];
- const selectedSamples=id==='source-5'
-  ?(process.env.AUDIT_SHORT==='1'?samples.filter(s=>s.label==='Naruto E1'):samples.filter(s=>s.label.startsWith('Naruto')))
-  :(process.env.AUDIT_SHORT==='1'?samples.filter(s=>['Fight Club','Game of Thrones E1','Naruto E1'].includes(s.label)):samples);
+ const selectedSamples=process.env.AUDIT_SHORT==='1'?samples.filter(s=>['Fight Club','Game of Thrones E1','Naruto E1'].includes(s.label)):samples;
  for(const s of selectedSamples){
   const row={source:id,sample:s.label,index};let step='resolve';counts={};playlists=[];
   try{

@@ -173,7 +173,7 @@ export const PARAM_SCHEMA: readonly ParamSpec[] = [
     aliases: ['anilistid'],
     type: 'string',
     group: 'source',
-    desc: 'Optional caller-supplied anime identity retained for episode navigation; playback still uses the five approved sources through TMDB.',
+    desc: 'Optional caller-supplied anime identity retained for episode navigation; playback still uses the four approved sources through TMDB.',
     example: '16498',
   },
   {

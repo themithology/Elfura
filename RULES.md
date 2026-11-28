@@ -67,7 +67,7 @@ Our production environment runs on a **Pterodactyl Panel container** (heavy CPU/
 4. **Pterodactyl `.zip` Packaging (`npm run build:pterodactyl` -> `elfura-pterodactyl.zip`):**
    - Archives must ALWAYS be **flat-root** (files extract directly into `/home/container/`, never inside a wrapper folder).
    - **Never bundle a root `.env` inside `elfura-pterodactyl.zip`** (ship `.env.example` only) so unarchiving on Pterodactyl never overwrites an operator's configured `/home/container/.env`; if `ELFURA_SECRET` is unset or still holds a template placeholder (`replace-with-...`), generate a fresh cryptographic ephemeral secret per boot.
-   - Ship pre-built `dist/` with **zero `devDependencies`** in the archive's `package.json`. Required runtime files are local; the only optional npm dependency is pinned `wreq-js@3.2.0` for Source 5's catalogue-page TLS fingerprint. If it cannot install/load, startup and Sources 1–4 must still work, and Source 5 falls back to Node fetch.
+   - Ship pre-built `dist/` with **zero `devDependencies`** in the archive's `package.json` so ParkerCP's startup `npm install` downloads 0 MB from npm.
    - Include entrypoint shims calling `startBackendServer()` across common Pterodactyl `MAIN_FILE` defaults (`index.js`/`index.ts`, `server.js`/`server.ts`, `app.js`/`app.ts`, `main.js`/`main.ts`, `bot.js`/`bot.ts`, `start.js`, `src/index.js`/`src/index.ts`) plus the lightweight local `vendor/ts-shim` compiler shim so ParkerCP's `/usr/local/bin/ts-node --esm` Egg boots cleanly on Node 22/24 even when global `typescript@7+` (TSGo) is installed.
 
 ---
@@ -77,10 +77,10 @@ Our production environment runs on a **Pterodactyl Panel container** (heavy CPU/
 1. **Self-Hosted TMDB Primary Identity & Zero-Outage Fallback:**
    - Titles are addressed by TMDB ID (`movie` or `tv` with `season` & `episode`), resolved first through our self-hosted TMDB API (`TMDB_API_BASE`) and automatically falling back across `api.themoviedb.org/3` / `api.tmdb.org/3` in both `fetchTmdbMetadata` and `fetchTmdbSeasonEpisodes` if `TMDB_API_BASE` is unset or unreachable.
 2. **Approved Source Manifest & Isolation:**
-   - Production adapters are registered only in `backend/src/sources/index.ts`: `source-1` (Citadel/RiveStream), `source-2` (Greybox), `source-3` (Nxsha), `source-4` (Vidly), and `source-5` (qualified anime episodes). An adapter outside that manifest cannot serve traffic; do not restore historical numbered IDs.
+   - Production adapters are registered only in `backend/src/sources/index.ts`: `source-1` (Citadel/RiveStream), `source-2` (Greybox), `source-3` (Nxsha), and `source-4` (Vidly). A module or research fixture outside that manifest cannot serve traffic; do not restore numbered legacy adapters.
    - Each registered adapter implements the shared `SourceAdapter` contract. Keep provider-specific parsing and network calls in its backend module, and keep the Part 1 player source-agnostic.
    - Public-facing source identifiers and labels stay generic (`source-1` / `Source 1`, etc.); internal provider names and raw upstream URLs never enter player output.
-   - Prefer Node's built-in fetch and direct guarded transport. The qualified Source 5 contract requires an optional `wreq-js@3.2.0` browser-TLS client for its catalogue page; scope it to that request, keep the player API on Node fetch, and fall back to Node fetch if it is missing. Do not add global egress interceptors, DNS rescue, external discovery relays, or proxy pools.
+   - Prefer Node's built-in fetch and direct guarded transport. Do not add global egress interceptors, DNS rescue, external discovery relays, proxy pools, or provider-specific networking packages unless the active source contract demonstrably requires one.
 
 ---
 
@@ -92,7 +92,7 @@ Our production environment runs on a **Pterodactyl Panel container** (heavy CPU/
    - Language tag canonicalization (ISO 639-1 / ISO 639-2 / BCP-47) and human display labels must rely on runtime `Intl.Locale` + `Intl.DisplayNames` rather than hardcoded language dictionaries.
    - **Separate per-language streams are the one explicit exception:** when an upstream returns one distinct stream URL per language, expose one candidate per language and preserve its normalized row-level language claim. The live manifest remains authoritative if it declares a conflicting track.
 2. **Dynamic Language-Aware Server Hierarchy & Multi-Audio Speed Priority:**
-   - Each of the five registered adapters may return only candidates it has actually parsed from its measured upstream shape. Source 5 is limited to exact, TMDB-confirmed season-one Japanese-animation episodes. Do not reintroduce inactive discovery inventories or publish upstream server names/domains.
+   - Each of the four registered adapters may return only candidates it has actually parsed from its measured upstream shape. Do not reintroduce inactive discovery inventories or publish upstream server names/domains.
    - **Never neglect Multi-Audio streams when ranking or racing a language (e.g., Hindi):** Multi-Audio streams (`multiAudio: true`, carrying `#EXT-X-MEDIA:TYPE=AUDIO` tracks or untagged Multi-Audio masters) must enter the **top race wave alongside direct language streams**, always ranked ahead of single-language sources when compatible, and locked onto the target audio track synchronously (`hls.audioTrack`) before downloading initial segments.
    - Whenever an audio language is selected or persisted, `ElfuraPlayer` (`reorderSourcesHierarchy`) and `/api/v1/playback?lang=...` **dynamically re-order the server hierarchy** so whichever server responds fastest for that language (including Multi-Audio servers) sits at **`#1` on top**, with non-matching servers cleanly below.
 3. **Exhaustive Raw-Source Search per Selected Language:**

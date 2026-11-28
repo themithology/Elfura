@@ -21,14 +21,6 @@ globalThis.fetch=async input=>{
     return Response.json({name:'Fixture',original_language:anime?'ja':'en',genres:[{name:anime?'Animation':'Drama'}],images:{logos:[]},external_ids:{},episode_run_time:[24]});
   }
   requests.push(u.pathname);
-  if(u.pathname==='/partial/master.m3u8')return new Response([
-    '#EXTM3U',
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",DEFAULT=YES,URI="audio-hi.m3u8"',
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="en",NAME="English",URI="audio-en.m3u8"',
-    '#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="aud"',
-    'video.m3u8',
-  ].join('\n'));
-  if(u.pathname.startsWith('/partial/'))return new Response('',{status:503});
   if(u.pathname.includes('dead'))return new Response('',{status:404});
   if(u.pathname.includes('unknown'))throw Error('network unavailable');
   if(u.pathname.endsWith('.m3u8'))return new Response('#EXTM3U\n#EXTINF:1440,\nsegment.ts\n#EXT-X-ENDLIST\n',{headers:{'content-type':'application/vnd.apple.mpegurl'}});
@@ -81,20 +73,6 @@ try {
   const fallback=await failedReg.resolvePlayback({type:'tv',tmdbId:'13576',season:1,episode:1});
   assert.equal(fallback.primary.sourceId,'fixture-standard-1');
   assert(!fallback.sources.some(x=>x.sourceId==='fixture-anime-slow'));
-
-  // Master audio labels remain visible when a child probe is inconclusive, but
-  // the unverified multi-audio stream stays behind a known-live source.
-  const partialReg=new SourceRegistry(cfg);
-  partialReg.adapters=[
-    adapter('fixture-standard-1',async()=>({candidates:[cand('confirmed-single')]})),
-    adapter('fixture-anime-multi',async()=>({candidates:[animePlaylist('partial',{url:'https://fixture-media.example/partial/master.m3u8'})]}),['animeEpisode']),
-  ];
-  const partialResult=await partialReg.resolvePlayback({type:'tv',tmdbId:'13578',season:1,episode:1});
-  const partialOption=partialResult.sources.find(x=>x.sourceId==='fixture-anime-multi');
-  assert.equal(partialResult.primary.sourceId,'fixture-standard-1');
-  assert(partialOption?.multiAudio,'parsed tracks survive in an unverified registry option');
-  assert.deepEqual(partialOption.availableAudioLangs,['hi','en']);
-  assert(partialOption.animeUnverified&&!partialOption.animePriority,'partial evidence does not promote playback confidence');
 
   // Anime candidates that finish after the bounded window remain recoverable.
   const lateReg=new SourceRegistry(cfg);let release;

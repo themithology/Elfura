@@ -22,15 +22,6 @@
  */
 import assert from 'node:assert/strict';
 
-// Resolver-boundary and HTTP-status checks need no real provider traffic.
-for (const flag of [
-  'ELFURA_CITADEL_ENABLED',
-  'ELFURA_GREYBOX_ENABLED',
-  'ELFURA_NXSHA_ENABLED',
-  'ELFURA_VIDLY_ENABLED',
-  'ELFURA_ANIMESALT_ENABLED',
-]) process.env[flag] = '0';
-
 const { createBackendServer } = await import('../../dist/backend/index.js');
 
 const ENV_KEYS = [

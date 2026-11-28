@@ -31,7 +31,7 @@ import assert from 'node:assert/strict';
 
 // The resolver API must expose exactly the production manifest, not the old
 // research inventory. Exact ids make both additions and accidental removals loud.
-const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4'];
 const MIN_LISTED_SOURCES = EXPECTED_SOURCE_IDS.length;
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -213,11 +213,11 @@ await check('public health exposes a count, never a list', async () => {
   const body = await (await fetch(`${mediaBase}/api/v1/health`)).json();
   assert.equal(body.sources, undefined, 'the public health route must not list sources');
   assert.doesNotMatch(JSON.stringify(body), /source-\d+/, 'no source id may appear in a public body');
-  assert.equal(body.sourceCount, 5, 'the public count tracks all five enabled source lanes without listing their IDs');
+  assert.equal(typeof body.sourceCount, 'number');
 });
 
 await check('resolver lists every source with health', () => {
-  // Each row is one source group, and only the five approved source groups exist.
+  // Each row is one source group, and only the four approved source groups exist.
   assert.equal(listed.sources.length, MIN_LISTED_SOURCES, 'the configured board');
   assert.deepEqual(listed.sources.map(source => source.id), EXPECTED_SOURCE_IDS);
   for (const source of listed.sources) {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Builds /home/user/Elfura/elfura-pterodactyl.zip as a flat-root Pterodactyl
-deployment bundle (zero wrapper directory, pre-built dist/, no required npm
-registry downloads, compatible with both plain `node` and ParkerCP's `ts-node --esm`
+deployment bundle (zero wrapper directory, pre-built dist/, zero npm registry
+downloads, compatible with both plain `node` and ParkerCP's `ts-node --esm`
 Node 22/24 Egg even when global typescript@7+ TSGo is installed).
 """
 
@@ -63,13 +63,9 @@ RUNTIME_PACKAGE_JSON = json.dumps(
         },
         "dependencies": {
             # Compatibility shim for eggs that invoke ts-node instead of the
-            # compiled `node index.js` entrypoint.
+            # compiled `node index.js` entrypoint. No provider-specific network
+            # package is required by the four-source runtime.
             "typescript": "file:./vendor/ts-shim",
-        },
-        # Optional native TLS client used only for Source 5's catalogue page.
-        # Its failure must not stop the server or the other four source adapters.
-        "optionalDependencies": {
-            "wreq-js": "3.2.0",
         },
     },
     indent=2,
@@ -276,7 +272,7 @@ def main() -> None:
         write_entry(zf, "README.md", (ROOT / "README.md").read_bytes())
         write_entry(zf, "RULES.md", (ROOT / "RULES.md").read_bytes())
 
-        # Small operator tools that use the five-source runtime.
+        # Small operator tools that use the four-source runtime.
         for helper in ("env-audit.mjs", "source-selftest.mjs"):
             helper_path = ROOT / "scripts" / helper
             if helper_path.is_file():

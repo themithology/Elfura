@@ -24,16 +24,6 @@
  */
 import assert from 'node:assert/strict';
 
-// This tests resolver routing and status codes only; no provider should be
-// contacted by its local playback request.
-for (const flag of [
-  'ELFURA_CITADEL_ENABLED',
-  'ELFURA_GREYBOX_ENABLED',
-  'ELFURA_NXSHA_ENABLED',
-  'ELFURA_VIDLY_ENABLED',
-  'ELFURA_ANIMESALT_ENABLED',
-]) process.env[flag] = '0';
-
 const { resolverConfig, resolverFallbackReason, resolverIntended } = await import(
   '../../dist/backend/playback-resolver.js'
 );

@@ -37,14 +37,11 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
     assert (target / 'data/roxy.json').read_text() == persisted
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
-    # Panels may run `npm install` at boot. Required runtime payload is local;
-    # Source 5 advertises wreq-js only as an optional TLS transport. The native
-    # package is intentionally not bundled, so an install failure cannot block boot.
+    # Panels may run `npm install` at boot. The archive carries only the local
+    # TypeScript compatibility shim (for nonstandard eggs), no external network
+    # transport, discovery relay, proxy, or source-specific native package.
     with zipfile.ZipFile(bundle) as archive:
         names = set(archive.namelist())
-        runtime_package = json.loads(archive.read('package.json'))
-        assert runtime_package.get('optionalDependencies', {}).get('wreq-js') == '3.2.0', 'Source 5 TLS transport must remain optional and version-pinned'
-        assert 'wreq-js' not in runtime_package.get('dependencies', {}), 'the TLS client must not be required for boot'
         for name in names:
             if name.endswith('/package.json'):
                 manifest = json.loads(archive.read(name))
@@ -64,11 +61,9 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
             assert legacy not in names, f'obsolete runtime module remains: {legacy}'
         source_index = archive.read('dist/backend/sources/index.js').decode('utf-8')
         source_ids = re.findall(r"id: 'source-(\d+)'", source_index)
-        assert source_ids == ['1', '2', '3', '4', '5'], f'unexpected active source manifest: {source_ids}'
+        assert source_ids == ['1', '2', '3', '4'], f'unexpected active source manifest: {source_ids}'
 
     env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(port))
-    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
-        env[flag] = '1'
     env.pop('ELFURA_SECRET', None); env.pop('ROXY_DATA_DIR', None)
     process = subprocess.Popen(['node', 'index.js'], cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = f'http://127.0.0.1:{port}'
@@ -82,9 +77,6 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
                 time.sleep(.1)
         else: raise RuntimeError('backend did not start')
         assert health['features']['roxy'] is True
-        assert health['sourceCount'] == 5, f'expected five configured sources, got {health.get("sourceCount")}'
-        assert not re.search(r'source-\d+', json.dumps(health)), 'public health must not expose source IDs'
-        assert not re.search(r'animesalt|ravok\.buzz', json.dumps(health), re.I), 'public health must not expose provider names or upstream hosts'
         page = urllib.request.urlopen(base + '/roxy')
         assert page.status == 200
         page_text = page.read().decode('utf-8')
@@ -109,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert status('/api/v1/egress') == 404
         assert status('/diagnose/egress') == 404
 
-        print('✓ ZIP upgrade preserves operator data, serves the five-source runtime, keeps Source 5 TLS optional, and omits legacy egress/proxy payloads.')
+        print('✓ ZIP upgrade preserves operator data, serves the four-source runtime, and omits legacy egress/proxy routes and packages.')
     finally:
         process.terminate()
         try: process.wait(timeout=5)

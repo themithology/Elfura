@@ -153,7 +153,7 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
   if (!measured) return remembered;
   return {
     alive: measured.alive,
-    confirmedDead: measured.confirmedDead ?? !measured.alive,
+    confirmedDead: !measured.alive,
     ...(measured.rttMs !== undefined ? { rttMs: measured.rttMs } : {}),
     ...(measured.durationSec !== undefined ? { durationSec: measured.durationSec } : {}),
     ...(measured.discoveredAudioLangs !== undefined
@@ -161,21 +161,7 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
       : remembered?.discoveredAudioLangs !== undefined
         ? { discoveredAudioLangs: remembered.discoveredAudioLangs }
         : {}),
-    ...(measured.manifestKind !== undefined
-      ? { manifestKind: measured.manifestKind }
-      : remembered?.manifestKind !== undefined
-        ? { manifestKind: remembered.manifestKind }
-        : {}),
-    ...(measured.manifestAudioRenditions !== undefined
-      ? { manifestAudioRenditions: measured.manifestAudioRenditions }
-      : remembered?.manifestAudioRenditions !== undefined
-        ? { manifestAudioRenditions: remembered.manifestAudioRenditions }
-        : {}),
-    ...(measured.manifestVideoVariants !== undefined
-      ? { manifestVideoVariants: measured.manifestVideoVariants }
-      : remembered?.manifestVideoVariants !== undefined
-        ? { manifestVideoVariants: remembered.manifestVideoVariants }
-        : {}),
+    ...(remembered?.manifestKind !== undefined ? { manifestKind: remembered.manifestKind } : {}),
     ...(remembered?.qualityLadder !== undefined ? { qualityLadder: remembered.qualityLadder } : {}),
   };
 }
@@ -545,9 +531,6 @@ async function runSingleProbe(
 
       // If this is a media playlist directly (not a master playlist), ensure it actually lists segments
       const isMaster = /#EXT-X-STREAM-INF\b/i.test(bodyText);
-      const hlsLangs = extractManifestAudioLangs(bodyText);
-      const manifestAudioRenditions = (bodyText.match(/^#EXT-X-MEDIA:.*\bTYPE=AUDIO\b/gim) ?? []).length;
-      const manifestVideoVariants = (bodyText.match(/^#EXT-X-STREAM-INF\b/gim) ?? []).length;
       if (!isMaster && !/#EXTINF\b|#EXT-X-MAP\b/i.test(bodyText)) {
         const dead = { alive: false, confirmedDead: true };
         setCachedLiveness(key, dead);
@@ -586,19 +569,8 @@ async function runSingleProbe(
             return dead;
           }
           if (childStates.includes('unknown')) {
-            // A slow child is not a dead child; do not poison the cache. Keep
-            // independently parsed master-manifest audio metadata on the
-            // unverified candidate: the child probe decides playability, not
-            // whether LANGUAGE/NAME was present in the master we just read.
-            return {
-              alive: false,
-              confirmedDead: false,
-              rttMs: elapsed(),
-              manifestKind: 'hls-master',
-              manifestAudioRenditions,
-              manifestVideoVariants,
-              ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
-            };
+            // A slow child is not a dead child; do not poison the cache.
+            return { alive: false, confirmedDead: false };
           }
         }
       }
@@ -611,6 +583,7 @@ async function runSingleProbe(
         });
       }
 
+      const hlsLangs = extractManifestAudioLangs(bodyText);
       const hlsLadder = isMaster
         ? extractQualityLadder(bodyText, false)
         : { ladder: [] as number[], options: 1 };
@@ -619,8 +592,8 @@ async function runSingleProbe(
         confirmedDead: false,
         rttMs: elapsed(),
         manifestKind: isMaster ? 'hls-master' : 'hls-media',
-        manifestAudioRenditions,
-        manifestVideoVariants,
+        manifestAudioRenditions: (bodyText.match(/^#EXT-X-MEDIA:.*\bTYPE=AUDIO\b/gim) ?? []).length,
+        manifestVideoVariants: (bodyText.match(/^#EXT-X-STREAM-INF\b/gim) ?? []).length,
         qualityOptions: hlsLadder.options,
         ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
         ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
@@ -724,25 +697,7 @@ export async function verifyAndFilterCandidatesDetailed(
     base: RawStreamCandidate,
     outcome: LivenessProbeOutcome | undefined,
   ): RawStreamCandidate => {
-    if (!outcome) return base;
-    if (!outcome.alive) {
-      // A readable master can prove its audio layout even when a child request
-      // timed out. Preserve that measurement without promoting the stream to
-      // alive; playback and source ranking still treat it as an unverified lane.
-      if (outcome.confirmedDead || !outcome.manifestKind) return base;
-      return {
-        ...base,
-        measuredThisRequest: {
-          alive: false,
-          confirmedDead: false,
-          ...(outcome.rttMs !== undefined ? { rttMs: outcome.rttMs } : {}),
-          ...(outcome.discoveredAudioLangs !== undefined ? { discoveredAudioLangs: outcome.discoveredAudioLangs } : {}),
-          ...(outcome.manifestKind !== undefined ? { manifestKind: outcome.manifestKind } : {}),
-          ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
-          ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),
-        },
-      };
-    }
+    if (!outcome || !outcome.alive) return base;
     let updated: RawStreamCandidate = { ...base };
 
     if (outcome.discoveredAudioLangs && outcome.discoveredAudioLangs.length > 0) {
@@ -813,12 +768,8 @@ export async function verifyAndFilterCandidatesDetailed(
       ...updated,
       measuredThisRequest: {
         alive: true,
-        confirmedDead: false,
         ...(outcome.rttMs !== undefined ? { rttMs: outcome.rttMs } : {}),
         ...(outcome.discoveredAudioLangs?.length ? { discoveredAudioLangs: outcome.discoveredAudioLangs } : {}),
-        ...(outcome.manifestKind !== undefined ? { manifestKind: outcome.manifestKind } : {}),
-        ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
-        ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),
         ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
       },
     };

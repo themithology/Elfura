@@ -50,7 +50,6 @@ export function selectPlaybackCandidates(
 ): CandidateEntry[] {
   const unique = new Set<string>();
   const multi: CandidateEntry[] = [];
-  const unverifiedMulti: CandidateEntry[] = [];
   const single: (CandidateEntry & { alive: boolean; latency: number; host: string; order: number; tier: number })[] = [];
   for (const entry of entries) {
     const c = entry.candidate;
@@ -64,20 +63,15 @@ export function selectPlaybackCandidates(
     // Manifest truth about the audio layout beats provider metadata: a measured
     // single-language probe means single-language, however the source labelled
     // itself. Only when nothing was measured may the provider claim stand.
-    const measuredLangs = evidence?.discoveredAudioLangs;
+    const measuredLangs = evidence?.alive ? evidence.discoveredAudioLangs : undefined;
     const providerLangs = c.availableAudioLangs ?? [];
     const langs = measuredLangs !== undefined
       ? [...new Set(measuredLangs)]
       : evidence?.alive
         ? []
         : [...new Set(providerLangs)];
-    if (measuredLangs !== undefined && langs.length > 1) {
-      const measuredMulti = {
-        adapter: entry.adapter,
-        candidate: { ...c, multiAudio: true, availableAudioLangs: langs, audioLang: undefined, audioLabel: undefined },
-      };
-      if (evidence?.alive) multi.push(measuredMulti);
-      else unverifiedMulti.push(measuredMulti);
+    if (evidence?.alive && langs.length > 1) {
+      multi.push({ adapter:entry.adapter, candidate:{...c,multiAudio:true,availableAudioLangs:langs,audioLang:undefined,audioLabel:undefined} });
       continue;
     }
     // Never promote upstream metadata, a timed-out probe, or multiple copies of
@@ -143,8 +137,5 @@ export function selectPlaybackCandidates(
       animeVariants.push(item);
     }
   }
-  // A parsed HLS master is enough to describe its tracks, even if a child
-  // playlist timed out. Keep those options after verified lanes and never let
-  // them displace a playable source; the registry marks them animeUnverified.
-  return [...multi,...selected,...unverifiedMulti,...animeVariants].map(({adapter,candidate})=>({adapter,candidate}));
+  return [...multi,...selected,...animeVariants].map(({adapter,candidate})=>({adapter,candidate}));
 }
