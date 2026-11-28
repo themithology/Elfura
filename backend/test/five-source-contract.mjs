@@ -4,7 +4,7 @@ import { SourceRegistry } from '../../dist/backend/sources/registry.js';
 import { APPROVED_SOURCES, approvedSourceIds } from '../../dist/backend/sources/index.js';
 import { citadelCandidates } from '../../dist/backend/sources/citadel.js';
 import { createGreyboxAdapter, greyboxCandidates } from '../../dist/backend/sources/greybox.js';
-import { nxCandidates } from '../../dist/backend/sources/nxsha.js';
+import { createNxshaAdapter, nxCandidates, openAny, ownLanes, seal } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates, createVidlyAdapter } from '../../dist/backend/sources/vidly.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
@@ -36,10 +36,10 @@ const source2 = greyboxCandidates({ sources: [
 assert.equal(source2.candidates.length, 1);
 assert.equal(source2.candidates[0].claimedAudioLang, 'hi');
 
-// One in-call retry handles a transient 429. If the provider still refuses
-// the title, suppress only that title briefly; other titles remain usable and
-// the expired title is tried again after the cooldown.
+// A 429 is final for that request. Respect Retry-After and apply a shared
+// source cooldown so concurrent titles cannot amplify the provider's refusal.
 const greyboxAdapter = createGreyboxAdapter({ origin: 'https://greybox.fixture' });
+assert.equal(greyboxAdapter.discoveryTimeoutMs, 12_000, 'the measured cold aggregator response gets a bounded longer window');
 const originalFetch = globalThis.fetch;
 const originalNow = Date.now;
 let fakeNow = originalNow();
@@ -47,7 +47,9 @@ let greyboxFetches = 0;
 Date.now = () => fakeNow;
 globalThis.fetch = async () => {
   greyboxFetches += 1;
-  if (greyboxFetches <= 2) return new Response('throttled', { status: 429 });
+  if (greyboxFetches === 1) {
+    return new Response('throttled', { status: 429, headers: { 'retry-after': '5' } });
+  }
   return new Response(JSON.stringify({ sources: [
     { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
   ] }), { headers: { 'content-type': 'application/json' } });
@@ -55,31 +57,116 @@ globalThis.fetch = async () => {
 try {
   const title = { type: 'movie', tmdbId: '550' };
   const firstGreyboxResolve = await greyboxAdapter.resolve(title);
-  assert.equal(firstGreyboxResolve.candidates.length, 0, 'a repeated 429 is not offered as a stream');
-  assert.equal(greyboxFetches, 2, 'Source 2 retries one 429 once inside the call');
+  assert.equal(firstGreyboxResolve.candidates.length, 0, 'a 429 is not offered as an empty-title result');
+  assert.equal(greyboxFetches, 1, 'Source 2 does not retry a 429 inside the same call');
 
   const cooledTitleResolve = await greyboxAdapter.resolve(title);
-  assert.equal(cooledTitleResolve.candidates.length, 0, 'a throttled title stays empty during cooldown');
-  assert.equal(greyboxFetches, 2, 'the cooldown prevents repeat requests for the same title');
-
+  assert.equal(cooledTitleResolve.candidates.length, 0, 'Retry-After is observed for the throttled title');
   const otherTitleResolve = await greyboxAdapter.resolve({ type: 'movie', tmdbId: '551' });
-  assert.equal(otherTitleResolve.candidates.length, 1, 'the cooldown is per-title, not source-wide');
-  assert.equal(greyboxFetches, 3);
+  assert.equal(otherTitleResolve.candidates.length, 0, 'the provider cooldown also covers other titles');
+  assert.equal(greyboxFetches, 1, 'no title re-asks Greybox during its shared cooldown');
 
-  fakeNow += 45_001;
+  fakeNow += 5_001;
   const recoveredTitleResolve = await greyboxAdapter.resolve(title);
-  assert.equal(recoveredTitleResolve.candidates.length, 1, 'Source 2 is retried after the title cooldown expires');
-  assert.equal(greyboxFetches, 4);
+  assert.equal(recoveredTitleResolve.candidates.length, 1, 'Source 2 resumes after Retry-After');
+  assert.equal(greyboxFetches, 2);
+
+  const fallbackAdapter = createGreyboxAdapter({ origin: 'https://greybox.fallback-fixture' });
+  let fallbackFetches = 0;
+  globalThis.fetch = async () => {
+    fallbackFetches += 1;
+    return fallbackFetches === 1
+      ? new Response('throttled', { status: 429 })
+      : new Response(JSON.stringify({ sources: [
+        { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
+      ] }), { headers: { 'content-type': 'application/json' } });
+  };
+  await fallbackAdapter.resolve(title);
+  fakeNow += 44_999;
+  await fallbackAdapter.resolve({ type: 'movie', tmdbId: '552' });
+  assert.equal(fallbackFetches, 1, 'a missing Retry-After falls back to the bounded default cooldown');
+  fakeNow += 2;
+  const fallbackRecovered = await fallbackAdapter.resolve(title);
+  assert.equal(fallbackRecovered.candidates.length, 1);
+  assert.equal(fallbackFetches, 2, 'the source is usable again after the fallback cooldown');
 } finally {
   globalThis.fetch = originalFetch;
   Date.now = originalNow;
 }
 
-const source3 = nxCandidates({ sources: [
-  { url: 'https://catflix.nxstreamhub.workers.dev/hls/fixture/master.m3u8', type: 'hls', label: '1080p | Hindi' },
-] });
+const nxRow = {
+  url: 'https://catflix.nxstreamhub.workers.dev/hls/fixture/master.m3u8',
+  type: 'hls',
+  label: '1080p | Hindi',
+};
+const source3 = nxCandidates({ sources: [nxRow] });
 assert.equal(source3.length, 1);
 assert.equal(source3[0].claimedAudioLang, 'hi');
+assert.equal(source3[0].headers.Referer, 'https://nxsha.space/');
+const customOriginSource3 = nxCandidates({ sources: [nxRow] }, 'https://nxsha.fixture');
+assert.equal(customOriginSource3[0].headers.Referer, 'https://nxsha.fixture/', 'source-3 forwards its configured origin, not a hard-coded production origin');
+assert.deepEqual(ownLanes(['rive-citadel', 'nitro', 'RIVE-shadow']), ['nitro']);
+
+const nxAdapter = createNxshaAdapter({
+  origin: 'https://nxsha.fixture',
+  requestTimeoutMs: 500,
+  fetchImpl: async (input, init) => {
+    const requestUrl = new URL(String(input));
+    assert.equal(requestUrl.origin, 'https://nxsha.fixture');
+    assert.equal(init.headers.Referer, 'https://nxsha.fixture/');
+    const encoded = requestUrl.searchParams.get('q');
+    const opened = openAny(encoded);
+    assert(opened, 'the adapter seals request bodies with a supported envelope');
+    if (requestUrl.pathname === '/api/servers') {
+      assert.equal(opened.payload.tmdbId, '550');
+      return Response.json({ _hash: seal({ servers: [
+        { scraper: 'rive-citadel' },
+        { scraper: 'nitro' },
+        { scraper: 'castle' },
+        { scraper: 'not-allowlisted' },
+      ] }) });
+    }
+    assert.equal(requestUrl.pathname, '/api/sources');
+    const provider = opened.payload.provider;
+    assert(['nitro', 'castle'].includes(provider));
+    nxRequested.push(provider);
+    const row = provider === 'castle'
+      ? nxRow
+      : { url: 'https://cdn.nitro.example/master.m3u8', type: 'hls', label: '1080p | Hindi' };
+    return Response.json({ _hash: seal({ sources: [row] }) });
+  },
+});
+const nxRequested = [];
+assert.deepEqual(nxAdapter.traits, ['aggregator']);
+assert.equal(nxAdapter.discoveryTimeoutMs, 12_000);
+const nxResolved = await nxAdapter.resolve({ type: 'movie', tmdbId: '550', signal: AbortSignal.timeout(1000) });
+assert.deepEqual(nxRequested, ['nitro', 'castle'], 'Nxsha asks only available, allowlisted lanes and never its duplicate Rive lanes');
+assert.equal(nxResolved.candidates.length, 2);
+assert.equal(nxResolved.candidates.find(candidate => candidate.url === nxRow.url).headers.Referer, 'https://nxsha.fixture/');
+
+let nxTimeoutSignalSeen = false;
+let nxTimeoutAbortObserved = false;
+const nxTimeoutAdapter = createNxshaAdapter({
+  origin: 'https://nxsha.timeout-fixture',
+  requestTimeoutMs: 25,
+  fetchImpl: async (_input, init) => {
+    nxTimeoutSignalSeen = init.signal instanceof AbortSignal;
+    // Hold the event loop briefly because AbortSignal.timeout uses an unref'ed
+    // timer; a real fetch socket would otherwise be the referenced handle.
+    await new Promise(resolve => setTimeout(resolve, 60));
+    nxTimeoutAbortObserved = init.signal.aborted;
+    if (init.signal.aborted) throw init.signal.reason;
+    return Response.json({ _hash: seal({ servers: [] }) });
+  },
+});
+const nxTimeoutStarted = Date.now();
+const nxTimedOut = await nxTimeoutAdapter.resolve({
+  type: 'movie', tmdbId: '550', signal: AbortSignal.timeout(1000),
+});
+assert.deepEqual(nxTimedOut.candidates, []);
+assert(nxTimeoutSignalSeen, 'Nxsha composes the provider timeout with the caller signal');
+assert(nxTimeoutAbortObserved, 'the shorter provider deadline aborts even when the caller signal is longer');
+assert(Date.now() - nxTimeoutStarted < 500, 'a supplied caller signal does not disable Nxsha’s per-request timeout');
 
 const pageUrl = 'https://vidly.pro/watch/movie/550';
 const page = [

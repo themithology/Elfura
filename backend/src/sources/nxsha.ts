@@ -312,7 +312,7 @@ export function qualityOf(raw) {
  * Exported because the refusal rules are the interesting part and deserve a test
  * that does not need a network.
  */
-export function nxCandidates(payload) {
+export function nxCandidates(payload, origin = DEFAULT_ORIGIN) {
     const rows = Array.isArray(payload?.sources) ? payload.sources : [];
     const out = [];
     const seen = new Set();
@@ -374,7 +374,7 @@ export function nxCandidates(payload) {
         seen.add(url.href);
         const type = /\.mpd(?:[?#]|$)/i.test(url.href) || /^(?:dash|mpd)$/i.test(String(row.type ?? '')) ? 'dash' : 'hls';
         const quality = qualityOf(row.quality ?? row.label);
-        const headers = candidateHeaders(row, DEFAULT_ORIGIN);
+        const headers = candidateHeaders(row, origin);
         out.push({
             key: url.href,
             type,
@@ -472,10 +472,13 @@ export function claimsMultiAudio(row) {
     return true;
 }
 /** One sealed API call, bounded in size and time. */
-async function ask(origin, endpoint, body, signal, fetchImpl) {
+async function ask(origin, endpoint, body, signal, fetchImpl, timeoutMs = PROVIDER_TIMEOUT_MS) {
     const url = `${origin}/api/${endpoint}?q=${encodeURIComponent(seal(body))}`;
-    const local = new AbortController();
-    const timer = setTimeout(() => local.abort(), PROVIDER_TIMEOUT_MS);
+    const requestTimeout = AbortSignal.timeout(timeoutMs);
+    // Both limits matter: the caller may cancel the whole resolve early, while
+    // this adapter also caps each individual provider request when diagnostics or
+    // another caller supplies a longer-lived signal.
+    const requestSignal = signal ? AbortSignal.any([signal, requestTimeout]) : requestTimeout;
     try {
         const response = await fetchImpl(url, {
             headers: {
@@ -484,9 +487,7 @@ async function ask(origin, endpoint, body, signal, fetchImpl) {
                 Referer: `${origin}/`,
                 Origin: origin,
             },
-            // `query.signal ?? local` — `AbortSignal.any` would make the caller's
-            // deadline irrelevant the moment this lane'own timer fired.
-            signal: signal ?? local.signal,
+            signal: requestSignal,
         });
         if (!response.ok) {
             await response.body?.cancel().catch(() => { });
@@ -516,17 +517,19 @@ async function ask(origin, endpoint, body, signal, fetchImpl) {
     catch (error) {
         return { payload: null, reason: error instanceof Error ? error.name : 'failed' };
     }
-    finally {
-        clearTimeout(timer);
-    }
 }
 export function createNxshaAdapter(options = {}) {
     const env = sourceEnv();
     const origin = (options.origin ?? env.ELFURA_NXSHA_ORIGIN?.trim() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
     const fetchImpl = options.fetchImpl ?? fetch;
+    const requestTimeoutMs = Number.isSafeInteger(options.requestTimeoutMs) && options.requestTimeoutMs > 0
+        ? Math.min(options.requestTimeoutMs, 60_000)
+        : PROVIDER_TIMEOUT_MS;
     return {
         id: 'source-3',
         label: 'Source 3',
+        traits: ['aggregator'],
+        discoveryTimeoutMs: 12_000,
         enabled: () => (env.ELFURA_NXSHA_ENABLED ?? '1') !== '0',
         async resolve(query) {
             if (!/^\d{1,12}$/.test(query.tmdbId))
@@ -538,7 +541,7 @@ export function createNxshaAdapter(options = {}) {
                 return { candidates: [] };
             const body = { tmdbId: query.tmdbId, imdb_id: '', type, season, episode };
             // 1. Which lanes does it currently offer?
-            const listed = await ask(origin, 'servers', body, query.signal, fetchImpl);
+            const listed = await ask(origin, 'servers', body, query.signal, fetchImpl, requestTimeoutMs);
             const available = new Set((listed.payload?.servers ?? []).map((s) => s?.scraper).filter((x) => typeof x === 'string'));
             // The allowlist intersects what is actually on offer, so a renamed lane is
             // simply not requested rather than producing an error per resolve.
@@ -546,7 +549,7 @@ export function createNxshaAdapter(options = {}) {
             if (lanes.length === 0)
                 return { candidates: [] };
             // 2. Ask them concurrently; one lane failing is expected and never fatal.
-            const answers = await Promise.all(lanes.map((lane) => ask(origin, 'sources', { ...body, ex_lang: true, provider: lane }, query.signal, fetchImpl).then((answer) => (answer.payload ? nxCandidates(answer.payload) : []))));
+            const answers = await Promise.all(lanes.map((lane) => ask(origin, 'sources', { ...body, ex_lang: true, provider: lane }, query.signal, fetchImpl, requestTimeoutMs).then((answer) => (answer.payload ? nxCandidates(answer.payload, origin) : []))));
             const candidates = [];
             const seen = new Set();
             for (const rows of answers) {

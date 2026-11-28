@@ -10,28 +10,31 @@ const MAX_ROWS = 40;
  * payload from several upstreams before it answers, which is exactly why it is
  * declared `aggregator`.
  *
- * 8s, not 8s-by-guess: the previous value was 3800 ms, chosen before reading
- * the timings, and it cut the lane off at half its own measured response time —
- * which reads in the log as "TimeoutError", i.e. exactly like a dead source.
- * A timeout that is shorter than the measured answer turns a slow lane into a
- * lie.
+ * The provider returned the cold payload in 7.4s in the measured run. Give this
+ * aggregator a bounded 12s discovery window so normal scheduling variance does
+ * not turn that measured response into a false timeout.
  */
-const PROVIDER_TIMEOUT_MS = 8000;
+const PROVIDER_TIMEOUT_MS = 12_000;
 const MAX_BODY_BYTES = 512_000;
 /**
- * 429 means "ask again", not "no streams" — but how long is the provider's
- * window? Measured: a 6s backoff (the research harness) still answered 429, and
- * so did a 900ms one. The block outlives a single request either way, so the
- * retry is not the fix; the fix is not hammering it.
- *
- * The backoff is still worth one attempt inside the leash (it costs nothing and
- * a shared edge may release sooner), but a second 429 is reported as THROTTLED,
- * distinctly from empty and from failure, so the board does not silently show
- * "this title has no streams" when the truth is "the provider refused us".
+ * A 429 is not an empty title. The last live measurements still returned 429
+ * after both 900ms and 6s, so blindly retrying the same endpoint only adds load
+ * and extends the provider's block. Prefer its Retry-After header; otherwise
+ * pause this source briefly before trying any title again.
  */
-const THROTTLE_BACKOFF_MS = 1200;
-/** How long a title's throttle is remembered, so the next request does not re-ask. */
 const THROTTLE_MEMORY_MS = 45_000;
+const MAX_RETRY_AFTER_MS = 15 * 60_000;
+
+function greyboxRetryAfterMs(response) {
+    const raw = response.headers?.get?.('retry-after')?.trim() ?? '';
+    if (!raw) return 0;
+    const seconds = Number(raw);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+        return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1000));
+    }
+    const date = Date.parse(raw);
+    return Number.isFinite(date) ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, date - Date.now())) : 0;
+}
 /**
  * A relay/proxy front in front of somebody else's media.
  *
@@ -277,11 +280,10 @@ export function greyboxUrl(query, origin = DEFAULT_ORIGIN) {
 export function createGreyboxAdapter(options = {}) {
     const env = sourceEnv();
     const origin = (options.origin ?? env.ELFURA_GREYBOX_ORIGIN?.trim() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
-    // A title that just refused us is not asked again immediately. This is the
-    // only state this adapter keeps, it is per-title, and it expires: it exists so
-    // that a throttled API is not turned into a request storm by the board's own
-    // retries, which would extend the block for everyone.
-    const throttledUntil = new Map();
+    // The API is one endpoint aggregating upstreams, so a 429 applies to the
+    // source, not just the title that happened to trigger it. This shared cooldown
+    // also prevents concurrent viewers from turning one refusal into a request storm.
+    let providerThrottledUntil = 0;
     return {
         id: 'source-2',
         label: 'Source 2',
@@ -294,13 +296,12 @@ export function createGreyboxAdapter(options = {}) {
             const url = greyboxUrl(query, origin);
             if (!url)
                 return { candidates: [] };
-            const titleKey = `${query.type}:${query.tmdbId}:${query.season ?? 0}:${query.episode ?? 0}`;
-            const blockedUntil = throttledUntil.get(titleKey) ?? 0;
-            if (blockedUntil > Date.now()) {
-                console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: throttled ${Math.ceil((blockedUntil - Date.now()) / 1000)}s ago, not re-asking`);
+            const now = Date.now();
+            if (providerThrottledUntil > now) {
+                const waitSeconds = Math.ceil((providerThrottledUntil - now) / 1000);
+                console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: provider throttled; not re-asking for ${waitSeconds}s`);
                 return { candidates: [] };
             }
-            throttledUntil.delete(titleKey);
             // The registry hands a lane that declares `aggregator` a signal sized by
             // `discoveryTimeoutMs`. Composing our own shorter deadline on top of it is
             // what made a measured 7.4s lane report TimeoutError, so the caller's
@@ -326,8 +327,9 @@ export function createGreyboxAdapter(options = {}) {
                     throw error;
                 }
                 if (response.status === 429) {
+                    const retryAfterMs = greyboxRetryAfterMs(response);
                     await response.body?.cancel().catch(() => { });
-                    return { status: 429, body: null };
+                    return { status: 429, retryAfterMs, body: null };
                 }
                 if (!response.ok) {
                     await response.body?.cancel().catch(() => { });
@@ -346,33 +348,21 @@ export function createGreyboxAdapter(options = {}) {
                     answer = await ask();
                 }
                 if (answer?.status === 429) {
-                    // A throttle is not a dead lane. One backoff without the raw 429
-                    // reaching the caller, and say so, because a silent retry hides a
-                    // source that is rate-limiting the whole board.
-                    console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: throttled, retrying once`);
-                    await new Promise((resolve) => setTimeout(resolve, THROTTLE_BACKOFF_MS));
-                    if (signal.aborted)
-                        return { candidates: [] };
-                    answer = await ask();
+                    // A 429 is already a final provider answer; retrying it inside this
+                    // same call amplifies load and commonly extends the rate limit.
+                    // Retry-After wins when supplied, otherwise use a short bounded
+                    // source-wide cooldown.
+                    const cooldownMs = answer.retryAfterMs || THROTTLE_MEMORY_MS;
+                    providerThrottledUntil = Math.max(providerThrottledUntil, Date.now() + cooldownMs);
+                    console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: THROTTLED — cooling down for ${Math.ceil(cooldownMs / 1000)}s`);
+                    return { candidates: [] };
                 }
                 if (!answer) {
                     console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: timed out after two attempts`);
                     return { candidates: [] };
                 }
-                if (answer.status === 429) {
-                    // Remember the refusal per title. Not a source-level ban: other titles
-                    // may well answer, and the provider is the one who decides that.
-                    throttledUntil.set(titleKey, Date.now() + THROTTLE_MEMORY_MS);
-                    console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: THROTTLED — provider refused us, not empty`);
-                    return { candidates: [] };
-                }
                 if (answer.status !== 200) {
-                    if (answer?.status === 429) {
-                        console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: still throttled after one retry`);
-                    }
-                    else if (answer) {
-                        console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: http=${answer.status}`);
-                    }
+                    console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: http=${answer.status}`);
                     return { candidates: [] };
                 }
                 const parsed = greyboxCandidates(answer.body, origin);

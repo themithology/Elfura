@@ -140,7 +140,7 @@ export class SourceRegistry {
                 season: params.season,
                 episode: params.episode,
                 resolveMetaFallback,
-                signal: AbortSignal.timeout(this.cfg.resolveTimeoutMs),
+                signal: AbortSignal.timeout(Math.max(this.cfg.resolveTimeoutMs, adapter.discoveryTimeoutMs ?? 0)),
             };
             try {
                 const tapped = await tapRequests(() => adapter.resolve(query));

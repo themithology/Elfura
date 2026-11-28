@@ -156,6 +156,8 @@ export interface SourceAdapter {
   readonly label: string;
   /** Generic lane behavior that the registry/player may optimize. */
   readonly traits?: SourceTrait[];
+  /** Longer bounded discovery window for sources that aggregate multiple upstream calls. */
+  readonly discoveryTimeoutMs?: number;
   enabled(): boolean;
   resolve(query: SourceQuery): Promise<RawSourceResult>;
   /**

@@ -83,6 +83,7 @@ const adapter = createAnimesaltAdapter({
 assert.equal(adapter.id, 'source-5');
 assert.equal(adapter.label, 'Source 5');
 assert.deepEqual(adapter.traits, ['animeEpisode']);
+assert.equal(adapter.discoveryTimeoutMs, 12_000, 'the metadata → catalogue → player lookup receives a bounded discovery window');
 const valid = await adapter.resolve({
   type: 'tv',
   tmdbId: '46260',

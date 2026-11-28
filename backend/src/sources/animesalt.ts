@@ -10,7 +10,9 @@ const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const MAX_PAGE_BYTES = 1_500_000;
 const MAX_PLAYER_BYTES = 128 * 1024;
-const REQUEST_TIMEOUT_MS = 8_500;
+// Metadata fallback plus the catalogue page and player API are sequential, so
+// this source needs a bounded window slightly above the default resolve budget.
+const REQUEST_TIMEOUT_MS = 11_500;
 const empty = () => ({ candidates: [] });
 
 function htmlUnescape(value) {
@@ -163,6 +165,7 @@ export function createAnimesaltAdapter(options = {}) {
     id: ANIMESALT_SOURCE_ID,
     label: 'Source 5',
     traits: ['animeEpisode'],
+    discoveryTimeoutMs: 12_000,
     enabled,
     async resolve(query) {
       const started = Date.now();
