@@ -23,6 +23,43 @@ const safeError = (error) => String(error instanceof Error ? error.message : err
   .replace(/https?:\/\/\S+/g, '[url]')
   .replace(/[\r\n]+/g, ' ')
   .slice(0, 240);
+async function readBoundedText(response, maxBytes) {
+  const declared = Number(response.headers.get('content-length') || 0);
+  if (declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(Buffer.from(part.value));
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+function manifestAudioEvidence(text) {
+  const tags = text.split(/\r?\n/).filter((line) => /^#EXT-X-MEDIA:/i.test(line.trim()) && /\bTYPE=AUDIO\b/i.test(line));
+  const languages = [...new Set(tags.map((line) => line.match(/\bLANGUAGE="([^"]+)"/i)?.[1]?.trim().toLowerCase()).filter(Boolean))];
+  return {
+    audioRenditions: tags.length,
+    audioLanguages: languages,
+    audioUris: tags.filter((line) => /\bURI="[^"]+"/i.test(line)).length,
+    videoVariants: text.split(/\r?\n/).filter((line) => /^#EXT-X-STREAM-INF:/i.test(line.trim())).length,
+    isMasterPlaylist: /#EXT-X-STREAM-INF:/i.test(text),
+  };
+}
 const relay = { requests: 0, successful: 0, playlists: 0, media: 0, failed: 0 };
 const rows = [];
 let tmpDir;
@@ -114,7 +151,29 @@ try {
       const sealedUrl = new URL(option.url, 'https://elfura-research.invalid');
       assert.equal(sealedUrl.pathname, '/api/v1/stream', 'candidate must be sealed behind Elfura’s stream relay');
       assert(sealedUrl.searchParams.has('t'), 'candidate stream URL must carry an opaque relay ticket');
+
+      stage = 'manifest-evidence';
+      const masterResponse = await fetch(new URL(option.url, base), {
+        redirect: 'error',
+        headers: { Accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, */*' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const masterText = await readBoundedText(masterResponse, 512 * 1024);
+      const manifestEvidence = manifestAudioEvidence(masterText || '');
       const languages = (option.availableAudioLangs || []).map((lang) => String(lang).toLowerCase());
+      console.log(`::notice title=AnimeSaltManifest::${JSON.stringify({
+        sample: sampleInfo,
+        status: masterResponse.status,
+        contentType: (masterResponse.headers.get('content-type') || '').split(';')[0],
+        relayedLocally: new URL(masterResponse.url).origin === new URL(base).origin,
+        validHls: !!masterText?.trimStart().startsWith('#EXTM3U'),
+        registryMultiAudio: !!option.multiAudio,
+        registryLanguages: languages,
+        ...manifestEvidence,
+      })}`);
+      assert(masterResponse.ok, `sealed manifest relay returned HTTP ${masterResponse.status}`);
+      assert.equal(new URL(masterResponse.url).origin, new URL(base).origin, 'manifest escaped the full backend relay');
+      assert(masterText?.trimStart().startsWith('#EXTM3U'), 'sealed relay did not return an HLS master playlist');
       assert(option.multiAudio, 'registry did not confirm a multi-audio manifest');
       assert(languages.some((lang) => lang === 'hi' || lang.startsWith('hi-')), 'Hindi track absent from the live manifest');
       assert(languages.some((lang) => lang === 'en' || lang.startsWith('en-')), 'English track absent from the live manifest');
