@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { SourceRegistry } from '../../dist/backend/sources/registry.js';
 import { APPROVED_SOURCES, approvedSourceIds } from '../../dist/backend/sources/index.js';
 import { citadelCandidates } from '../../dist/backend/sources/citadel.js';
-import { greyboxCandidates } from '../../dist/backend/sources/greybox.js';
+import { createGreyboxAdapter, greyboxCandidates } from '../../dist/backend/sources/greybox.js';
 import { nxCandidates } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates, createVidlyAdapter } from '../../dist/backend/sources/vidly.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
@@ -29,6 +29,28 @@ const source2 = greyboxCandidates({ sources: [
 ] });
 assert.equal(source2.candidates.length, 1);
 assert.equal(source2.candidates[0].claimedAudioLang, 'hi');
+
+// A provider 429 may empty this lookup, but it must not silence Source 2 for
+// the next viewer's lookup of that same title.
+const greyboxAdapter = createGreyboxAdapter({ origin: 'https://greybox.fixture' });
+const originalFetch = globalThis.fetch;
+let greyboxFetches = 0;
+globalThis.fetch = async () => {
+  greyboxFetches += 1;
+  if (greyboxFetches <= 2) return new Response('throttled', { status: 429 });
+  return new Response(JSON.stringify({ sources: [
+    { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
+  ] }), { headers: { 'content-type': 'application/json' } });
+};
+try {
+  const firstGreyboxResolve = await greyboxAdapter.resolve({ type: 'movie', tmdbId: '550' });
+  assert.equal(firstGreyboxResolve.candidates.length, 0, 'a repeated 429 is not offered as a stream');
+  const nextGreyboxResolve = await greyboxAdapter.resolve({ type: 'movie', tmdbId: '550' });
+  assert.equal(greyboxFetches, 3, 'a previous 429 must not suppress the next request');
+  assert.equal(nextGreyboxResolve.candidates.length, 1, 'a later successful Source 2 response is offered');
+} finally {
+  globalThis.fetch = originalFetch;
+}
 
 const source3 = nxCandidates({ sources: [
   { url: 'https://catflix.nxstreamhub.workers.dev/hls/fixture/master.m3u8', type: 'hls', label: '1080p | Hindi' },
