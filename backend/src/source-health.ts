@@ -215,7 +215,7 @@ export class SourceHealthStore {
       const sources: Record<string, SourceState> = {};
       for (const [id, state] of this.states) sources[id] = state;
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.tmp`;
+      const tmp = `${this.file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify({ sources }, null, 0), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
       this.writeFailed = false;

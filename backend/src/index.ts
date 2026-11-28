@@ -23,6 +23,7 @@ import {
   type BackendConfig,
 } from './config.js';
 import { RoxyStore, siteOrigin } from './roxy-store.js';
+import { createClusterStateClient } from './cluster-state.js';
 import { ALWAYS_AD_FREE, AdSettingsStore, decideAds, popunderSrc, popunderTag } from './ads.js';
 import { ROXY_PAGE } from './roxy-page.js';
 import { roxySourceWebsites, requestSourceWebsite } from './roxy-source-requests.js';
@@ -259,7 +260,16 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
   // limiter below is deliberately NOT part of this switch: it guards the
   // operator panel against brute force, where a cap protects you rather than
   // costing you viewers.
-  const rateLimiter = cfg.rateLimitPerMin > 0 ? new SlidingWindowLimiter(cfg.rateLimitPerMin) : null;
+  // Cluster workers share admin state and security counters through the primary
+  // process; in single-process mode these remain the original in-memory stores.
+  const resolverOnly = process.env.ELFURA_RESOLVER_MODE === '1';
+  const clusterState = !resolverOnly && process.env.ELFURA_CLUSTER_WORKER === '1' ? createClusterStateClient() : null;
+  const roxy = clusterState?.roxy ?? new RoxyStore(cfg.secret, undefined, !resolverOnly);
+  const ads = clusterState?.ads ?? new AdSettingsStore();
+  const limiter = (name: string, limit: number) => clusterState
+    ? clusterState.limiter(name, limit)
+    : new SlidingWindowLimiter(limit);
+  const rateLimiter = cfg.rateLimitPerMin > 0 ? limiter('public', cfg.rateLimitPerMin) : null;
   // Artwork and playback are what one page load spends its requests on, and the
   // player reads any non-200 as "this title has no sources". Sharing the 120/min
   // abuse bucket with them meant a viewer who browsed a catalogue — every card
@@ -268,13 +278,11 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
   // windows, unlimited unless an operator sets a number.
   const artCeiling = Number(process.env.ELFURA_ART_RATE_LIMIT || 0);
   const playbackCeiling = Number(process.env.ELFURA_PLAYBACK_RATE_LIMIT || 0);
-  const artLimiter = artCeiling > 0 ? new SlidingWindowLimiter(artCeiling) : null;
-  const playbackLimiter = playbackCeiling > 0 ? new SlidingWindowLimiter(playbackCeiling) : null;
-  const roxy = new RoxyStore(cfg.secret);
+  const artLimiter = artCeiling > 0 ? limiter('art', artCeiling) : null;
+  const playbackLimiter = playbackCeiling > 0 ? limiter('playback', playbackCeiling) : null;
   // Pop-under ads live in the embed player only; this decides per request.
-  const ads = new AdSettingsStore();
-  const loginLimiter = new SlidingWindowLimiter(5);
-  const roxyWebsiteLimiter = new SlidingWindowLimiter(20);
+  const loginLimiter = limiter('roxy-login', 5);
+  const roxyWebsiteLimiter = limiter('roxy-websites', 20);
   const sameOrigin = (req: http.IncomingMessage) => {
     const origin = typeof req.headers.origin === 'string' ? siteOrigin(req.headers.origin) : '';
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
@@ -296,9 +304,9 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
     return `Path=/roxy; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`;
   };
   // Diagnostics perform real upstream requests; keep public research bounded.
-  const diagnosticLimiter = new SlidingWindowLimiter(6);
+  const diagnosticLimiter = limiter('diagnostics', 6);
   /** 4/min: each call samples for two seconds, so it is a real cost. */
-  const diagnoseBundleLimiter = new SlidingWindowLimiter(4);
+  const diagnoseBundleLimiter = limiter('diagnose-bundle', 4);
 
   let cachedEmbedTemplate: string | null = null;
   const getEmbedTemplate = async (): Promise<string | null> => {
@@ -416,7 +424,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       const reply = (status: number, data: unknown) => { const b=Buffer.from(JSON.stringify(data)); res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(b); };
       if (method === 'POST' && !sameOrigin(req)) { reply(403,{error:'Same-origin request required'}); return; }
       if (pathname === '/roxy/api/login' && method === 'POST') {
-        if (!loginLimiter.allow(`roxy-login:${getClientIp(req)}`)) { reply(429,{error:'Too many login attempts'}); return; }
+        if (!(await loginLimiter.allow(`roxy-login:${getClientIp(req)}`))) { reply(429,{error:'Too many login attempts'}); return; }
         let body: Record<string,unknown>; try { body=await readJsonBody(req,4096); } catch { reply(400,{error:'Invalid request'}); return; }
         if (!hasConfiguredSecret() || typeof body.password !== 'string' || body.password.length > 1024) { reply(401,{error:'Invalid credentials or ELFURA_SECRET is not configured'}); return; }
         const hash=crypto.createHash('sha256').update(body.password.trim()).digest();
@@ -425,14 +433,14 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       }
       if (!authenticated(req)) { reply(401,{error:'Sign in required'}); return; }
       if (pathname === '/roxy/api/logout' && method === 'POST') { res.setHeader('Set-Cookie',`roxy_session=; ${cookieFlags(req)}; Max-Age=0`); reply(200,{ok:true}); return; }
-      if (pathname === '/roxy/api/overview' && method === 'GET') { reply(200,roxy.snapshot()); return; }
+      if (pathname === '/roxy/api/overview' && method === 'GET') { reply(200,await roxy.snapshot()); return; }
       if (pathname === '/roxy/api/ads' && method === 'GET') {
         reply(200, {
-          ...ads.get(),
+          ...(await ads.get()),
           src: popunderSrc(),
           alwaysAdFree: ALWAYS_AD_FREE,
           localhostExempt: true,
-          sitesSeen: roxy.snapshot().sites.map((row) => row.key).filter((key) => key && key !== '(direct / unknown)'),
+          sitesSeen: (await roxy.snapshot()).sites.map((row) => row.key).filter((key) => key && key !== '(direct / unknown)'),
         });
         return;
       }
@@ -440,12 +448,12 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         try {
           const body = await readJsonBody(req, 4096);
           if (typeof body.enabled === 'boolean') {
-            ads.setEnabled(body.enabled);
-            reply(200, { ok: true, ...ads.get() });
+            await ads.setEnabled(body.enabled);
+            reply(200, { ok: true, ...(await ads.get()) });
             return;
           }
           if (typeof body.site === 'string' && typeof body.adFree === 'boolean') {
-            const next = ads.setSiteAdFree(body.site, body.adFree);
+            const next = await ads.setSiteAdFree(body.site, body.adFree);
             reply(200, { ok: true, ...next });
             return;
           }
@@ -455,9 +463,9 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         }
         return;
       }
-      if (pathname === '/roxy/api/clear' && method === 'POST') { roxy.clear(); const ok=await roxy.flush(); reply(ok?200:500,ok?{ok:true}:{error:'Could not persist deletion'}); return; }
+      if (pathname === '/roxy/api/clear' && method === 'POST') { await roxy.clear(); const ok=await roxy.flush(); reply(ok?200:500,ok?{ok:true}:{error:'Could not persist deletion'}); return; }
       if (pathname === '/roxy/api/ban' && method === 'POST') {
-        try { const b=await readJsonBody(req,4096);if(typeof b.site!=='string'||typeof b.ban!=='boolean'||!roxy.setBan(b.site,b.ban)){reply(400,{error:'Invalid site or action'});return;}const ok=await roxy.flush();reply(ok?200:500,ok?{ok:true}:{error:'Could not persist ban'}); }catch{reply(400,{error:'Invalid request'});} return;
+        try { const b=await readJsonBody(req,4096);if(typeof b.site!=='string'||typeof b.ban!=='boolean'||!(await roxy.setBan(b.site,b.ban))){reply(400,{error:'Invalid site or action'});return;}const ok=await roxy.flush();reply(ok?200:500,ok?{ok:true}:{error:'Could not persist ban'}); }catch{reply(400,{error:'Invalid request'});} return;
       }
       // ---- Source health & kill switches -------------------------------
       // The control surface the operator asked for: see every source, why it is
@@ -520,7 +528,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
 
       if (pathname === '/roxy/api/source-websites' && method === 'GET') { reply(200, { sites: roxySourceWebsites(cfg) }); return; }
       if (pathname === '/roxy/api/source-websites/request' && method === 'POST') {
-        if (!roxyWebsiteLimiter.allow('global')) { reply(429,{error:'Test limit reached; retry shortly'}); return; }
+        if (!(await roxyWebsiteLimiter.allow('global'))) { reply(429,{error:'Test limit reached; retry shortly'}); return; }
         try {
           const body = await readJsonBody(req, 4096);
           const sites = roxySourceWebsites(cfg);
@@ -533,8 +541,8 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       reply(404,{error:'Not found'}); return;
     }
     if (pathname === '/api/v1/analytics' && method === 'POST') {
-      if (rateLimiter && !rateLimiter.allow(`analytics:${getClientIp(req)}`)) {sendJson(res,429,{ok:false});return;}
-      try {const body=await readJsonBody(req,4096);const ok=roxy.record(body.ticket,body.event,body.title);sendJson(res,ok?200:400,{ok});}catch{sendJson(res,400,{ok:false});}return;
+      if (rateLimiter && !(await rateLimiter.allow(`analytics:${getClientIp(req)}`))) {sendJson(res,429,{ok:false});return;}
+      try {const body=await readJsonBody(req,4096);const ok=await roxy.record(body.ticket,body.event,body.title);sendJson(res,ok?200:400,{ok});}catch{sendJson(res,400,{ok:false});}return;
     }
 
     // 1. CORS preflight
@@ -577,7 +585,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         sendJson(res, 403, { ok: false, error: 'request forbidden' }, allowOrigin);
         return;
       }
-      if (rateLimiter && !rateLimiter.allow(`catalog:${getClientIp(req)}`)) {
+      if (rateLimiter && !(await rateLimiter.allow(`catalog:${getClientIp(req)}`))) {
         sendJson(res, 429, { ok: false, error: 'rate limit exceeded' }, allowOrigin);
         return;
       }
@@ -639,7 +647,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
 
     if (method === 'GET' && pathname === '/api/v1/diagnose-bundle') {
       const allowOrigin = resolveAllowedOrigin(req, cfg.allowedOrigins);
-      if (!diagnoseBundleLimiter.allow(`db:${getClientIp(req)}`)) {
+      if (!(await diagnoseBundleLimiter.allow(`db:${getClientIp(req)}`))) {
         sendJson(res, 429, { ok: false, error: 'diagnose-bundle is rate limited; try again in a minute' }, allowOrigin);
         return;
       }
@@ -660,7 +668,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
 
     if (method === 'GET' && ['/api/v1/diagnostics', '/diagnostic', '/diagnose', '/diagnose/'].includes(pathname)) {
       // Global limit avoids title/query variations bypassing the report cache.
-      if (!diagnosticLimiter.allow('global')) {
+      if (!(await diagnosticLimiter.allow('global')))  {
         sendJson(res, 429, { ok: false, error: 'diagnostics rate limit exceeded; try again later' });
         return;
       }
@@ -721,7 +729,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         return;
       }
       const clientIp = getClientIp(req);
-      if (rateLimiter && !rateLimiter.allow(`sess:${clientIp}`)) {
+      if (rateLimiter && !(await rateLimiter.allow(`sess:${clientIp}`))) {
         sendJson(res, 429, { ok: false, error: 'rate limit exceeded' }, allowOrigin);
         return;
       }
@@ -757,7 +765,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
     // later resolve uses, so it costs nothing and warms it.
     if (method === 'GET' && (pathname === '/api/v1/art' || pathname === '/api/v1/metadata')) {
       const allowOrigin = resolveAllowedOrigin(req, cfg.allowedOrigins);
-      if (artLimiter && !artLimiter.allow(`art:${getClientIp(req)}`)) {
+      if (artLimiter && !(await artLimiter.allow(`art:${getClientIp(req)}`))) {
         sendJson(res, 429, { ok: false, error: 'rate limit exceeded' }, allowOrigin);
         return;
       }
@@ -805,7 +813,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         return;
       }
       const clientIp = getClientIp(req);
-      if (playbackLimiter && !playbackLimiter.allow(`pb:${clientIp}`)) {
+      if (playbackLimiter && !(await playbackLimiter.allow(`pb:${clientIp}`))) {
         sendJson(res, 429, { ok: false, error: 'rate limit exceeded' }, allowOrigin);
         return;
       }
@@ -992,7 +1000,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         return;
       }
       const clientIp = getClientIp(req);
-      if (rateLimiter && !rateLimiter.allow(`ep:${clientIp}`)) {
+      if (rateLimiter && !(await rateLimiter.allow(`ep:${clientIp}`))) {
         sendJson(res, 429, { ok: false, error: 'rate limit exceeded' }, allowOrigin);
         return;
       }
@@ -1044,7 +1052,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
     if (method === 'GET' && pathname === '/api/v1/segments') {
       const allowOrigin = resolveAllowedOrigin(req, cfg.allowedOrigins);
       if (isLikelyAutomatedScraper(req, cfg.isProd)) { sendJson(res, 403, { ok: false }, allowOrigin); return; }
-      if (rateLimiter && !rateLimiter.allow(`segments:${getClientIp(req)}`)) { sendJson(res, 429, { ok: false }, allowOrigin); return; }
+      if (rateLimiter && !(await rateLimiter.allow(`segments:${getClientIp(req)}`))) { sendJson(res, 429, { ok: false }, allowOrigin); return; }
       const tmdbId = (url.searchParams.get('tmdb') || '').trim();
       const season = Number(url.searchParams.get('s'));
       const episode = Number(url.searchParams.get('e'));
@@ -1121,7 +1129,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       const embedMatch = matchEmbedPath(pathname);
       if (embedMatch) {
         const parentSite = siteOrigin(req.headers.referer);
-        if (roxy.isBanned(parentSite)) { sendJson(res, 403, {ok:false,error:'Embedding site is banned'}); return; }
+        if (await roxy.isBanned(parentSite)) { sendJson(res, 403, {ok:false,error:'Embedding site is banned'}); return; }
         const tpl = await getEmbedTemplate();
         if (!tpl) {
           sendJson(res, 503, {
@@ -1161,7 +1169,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
           ...(embedMatch.episode ? { episode: embedMatch.episode } : {}),
           pltoken: minted.pltoken,
           nonce: minted.nonce,
-          ...(!qAnilist && (qMediaType === 'movie' || qMediaType === 'tv') && /^[A-Za-z0-9_-]{1,24}$/.test(qTmdb) ? { analyticsTicket: roxy.ticket(parentSite, qMediaType, qTmdb) } : {}),
+          ...(!qAnilist && (qMediaType === 'movie' || qMediaType === 'tv') && /^[A-Za-z0-9_-]{1,24}$/.test(qTmdb) ? { analyticsTicket: await roxy.ticket(parentSite, qMediaType, qTmdb) } : {}),
         };
 
         // Escape `<` inside JSON to prevent script breakout
@@ -1170,7 +1178,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         // request host, the admin switches and the always-free brand domains.
         const adDecision = decideAds(
           { parentSite, requestHost: String(req.headers['x-forwarded-host'] || req.headers.host || '') },
-          ads.get(),
+          await ads.get(),
         );
         const adTag = adDecision.serve ? popunderTag(adDecision.src) : '';
         let injected = tpl.replace(
@@ -1370,6 +1378,7 @@ if (isDirectMain) {
  */
 export function startResolverServer(overrides: Partial<BackendConfig> = {}) {
   installProcessGuards();
+  process.env.ELFURA_RESOLVER_MODE = '1';
   const { cfg, registry } = createBackendServer(overrides);
   const token = (process.env.ELFURA_RESOLVER_TOKEN ?? process.env.ELFURA_SECRET ?? '').trim();
   const openMode = process.env.ELFURA_RESOLVER_OPEN === '1';

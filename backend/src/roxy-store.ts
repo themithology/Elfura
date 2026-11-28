@@ -19,12 +19,17 @@ export class RoxyStore {
   private played = new Map<string, number>();
   private failed = new Map<string, number>();
   private file: string;
-  private timer: ReturnType<typeof setInterval>;
+  private timer: ReturnType<typeof setInterval> | null = null;
   private pending: ReturnType<typeof setTimeout> | null = null;
   private writing: Promise<void> = Promise.resolve();
   private storageError = '';
-  constructor(private secret: Buffer, directory = process.env.ROXY_DATA_DIR || path.join(process.cwd(), 'data')) {
+  constructor(
+    private secret: Buffer,
+    directory = process.env.ROXY_DATA_DIR || path.join(process.cwd(), 'data'),
+    private persist = true,
+  ) {
     this.file = path.join(directory, 'roxy.json');
+    if (!this.persist) return;
     try {
       const obj = JSON.parse(fs.readFileSync(this.file, 'utf8')) as { events?: Event[]; bans?: string[] };
       if (Array.isArray(obj.events)) this.events = obj.events.filter(e => e && Number.isFinite(e.at) && (e.kind === 'play' || e.kind === 'failure') && typeof e.tmdb === 'string' && typeof e.site === 'string').slice(-MAX_EVENTS);
@@ -41,7 +46,7 @@ export class RoxyStore {
     return before !== this.events.length;
   }
   private save() {
-    if (this.pending) return;
+    if (!this.persist || this.pending) return;
     this.pending = setTimeout(() => {
       this.pending = null;
       const snapshot = JSON.stringify({events:this.events,bans:[...this.bans]});
@@ -52,13 +57,14 @@ export class RoxyStore {
     }, 250); this.pending.unref();
   }
   async flush() {
+    if (!this.persist) return true;
     if (this.pending) { clearTimeout(this.pending); this.pending = null; }
     const snapshot=JSON.stringify({events:this.events,bans:[...this.bans]});
     this.writing=this.writing.then(async()=>{try {await fs.promises.mkdir(path.dirname(this.file),{recursive:true,mode:0o700});const tmp=this.file+'.tmp';await fs.promises.writeFile(tmp,snapshot,{mode:0o600});await fs.promises.rename(tmp,this.file);this.storageError='';}catch{this.storageError='Could not persist analytics';}});
     await this.writing;
     return !this.storageError;
   }
-  close() { clearInterval(this.timer); if (this.pending) { clearTimeout(this.pending); this.pending = null; void this.flush(); } }
+  close() { if (this.timer) clearInterval(this.timer); if (this.pending) { clearTimeout(this.pending); this.pending = null; void this.flush(); } }
   /**
    * Bans are operator decisions, but a ban must never take out the sites this
    * deployment actually serves. ALWAYS_AD_FREE holds the owner domains; they are

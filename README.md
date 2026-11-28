@@ -17,9 +17,36 @@ chunks loaded on demand — an HLS title never downloads the DASH engine.
 ```
 npm run dev        # vite dev server on 0.0.0.0:5173 (proxies /api -> backend)
 npm run build      # typecheck (Part 1 + Part 2) + embed + lib + backend
-npm start          # zero-dep Node production server on 0.0.0.0:${SERVER_PORT||PORT||8787}
-npm test           # end-to-end security, TMDB, Source 1 & HLS/Range relay test suite
+npm start          # two-worker Node cluster on 0.0.0.0:${SERVER_PORT||PORT||8787}
+node index.js       # single-process fallback / standalone resolver entrypoint
+npm test           # security, sources, player, relay, and cluster regression suite
 ```
+
+### Pterodactyl CPU workers
+
+Set the Pterodactyl **Main File** to `cluster.js` (or use `npm start`). The
+ES-module launcher starts two HTTP workers by default; both use the same
+`SERVER_PORT` allocation (for example, port `3001`) through Node's round-robin
+cluster listener. Set `ELFURA_CLUSTER_WORKERS` to change the count. Crashed
+workers are replaced with a short backoff, and panel stop signals drain the
+workers rather than respawning them.
+
+The primary process owns shared Roxy analytics/settings and rate-limit state,
+so workers do not race on the same JSON files or reset security counters.
+Playback tokens use one shared secret. Configure a stable `ELFURA_SECRET` for
+Roxy login and tokens that survive restarts; if it is absent, cluster mode uses
+a private per-boot key and keeps the Roxy login disabled.
+
+For source discovery, prefer a configured `ELFURA_RESOLVER_URL`. If none is
+configured, `cluster.js` starts one private resolver by default so source
+coalescing and per-title cooldowns are shared instead of duplicated by the web
+workers. Set `ELFURA_CLUSTER_SHARED_RESOLVER=0` (or explicitly set
+`ELFURA_RESOLVER_AUTOSTART=0`) only if you intentionally want each worker to
+resolve locally; that makes cooldowns process-local and can repeat provider
+requests. `ELFURA_CLUSTER_SHARED_RESOLVER=1` overrides that opt-out. The legacy
+single-process `node index.js` still uses `ELFURA_RESOLVER_AUTOSTART=1` to opt
+into an additional resolver. This app serves
+ordinary HTTP (no WebSocket routes).
 
 ### Public landing site
 
@@ -245,11 +272,11 @@ Elfura maintains a strict separation between **Part 1 (`src/`)** and **Part 2 (`
 - **Smart Hybrid Stream Relay (`GET /api/v1/stream?t=<ticket>`, `RELAY_MODE=hybrid`):** Encrypts upstream URLs and required `Referer`/`Origin` headers inside AES-256-GCM tickets, always relays manifests/subtitles/keys and header-locked or source-identifying streams in memory with zero disk writes, and offloads verified anonymous CORS-safe HTTPS video segments directly to edge CDNs (keeping Cloudflare Proxy & 2 GB RAM Pterodactyl containers safe at scale, with automatic `&p=1` backend-tunnel failover if a viewer's ISP blocks an external CDN).
 - **Pterodactyl Ready (`elfura-pterodactyl.zip`):** [Download the deployment ZIP](https://github.com/themithology/Elfura/blob/arena/46d1e7b8-elfura/elfura-pterodactyl.zip?raw=1), upload it to `/home/container` in Pterodactyl's **Files** tab, and click **Unarchive** (flat-root archive — extracts directly into `/home/container` with pre-built `dist/` and zero heavy `node_modules`). Edit `.env` (or Startup variables) with `ELFURA_SECRET`, `TMDB_API_BASE`, and `ALLOWED_ORIGINS`, then click **Start**.
 
-  **Startup file: set it to `index.js`.** The zip ships `index.js`, `server.js`, `app.js`, `main.js`, `bot.js`, `start.js` and `src/index.js` — all identical plain JavaScript, so whichever name your egg expects exists. Do **not** point the startup command at a TypeScript toolchain.
+  **Startup file: set it to `cluster.js`** to use two workers on the same Pterodactyl allocation. The zip also ships `index.js`, `server.js`, `app.js`, `main.js`, `bot.js`, `start.js` and `src/index.js` as plain-JavaScript single-process compatibility entrypoints. Do **not** point the startup command at a TypeScript toolchain.
 
-  If your egg hard-codes `ts-node --esm index.ts`, change it to `node index.js`. TypeScript files are deliberately not shipped: this project's runtime output is already compiled into `dist/`, and a `.ts` entrypoint makes the host install a compiler it never needs. Some `ts-node` 10.x builds also crash on Node 22 with `Cannot find module './--max-old-space-size=384'` inside `imaginaryUncacheableRequireResolveScript`, which reads as a boot loop in the panel console.
+  If your egg hard-codes `ts-node --esm index.ts`, change it to `node cluster.js`. TypeScript files are deliberately not shipped: this project's runtime output is already compiled into `dist/`, and a `.ts` entrypoint makes the host install a compiler it never needs. Some `ts-node` 10.x builds also crash on Node 22 with `Cannot find module './--max-old-space-size=384'` inside `imaginaryUncacheableRequireResolveScript`, which reads as a boot loop in the panel console.
 
-  If you cannot change the startup command, `node index.js` still works when launched through `ts-node`/`tsx` — the entrypoint detects a TypeScript runner, ignores its injected flags, and serves the compiled build. It just needs the runner installed.
+  If you need the legacy single-process behavior, `node index.js` still works when launched through `ts-node`/`tsx` — the entrypoint detects a TypeScript runner, ignores its injected flags, and serves the compiled build. It just needs the runner installed.
 
 ### Deployment layouts: one server or two
 
@@ -259,7 +286,8 @@ want. There is no separate resolver package to download.
 
 | Role | Command | Does | Never does |
 | --- | --- | --- | --- |
-| **Media server** | `node index.js` | Serves embeds, the player, video relay, catalogue, control panel; mints and checks stream tickets | Scrapes providers (when a resolver is configured) |
+| **Media server (clustered)** | `node cluster.js` | Two HTTP workers serve embeds, player, relay and catalogue; primary shares admin state and rate limits | Scrapes providers (when a resolver is configured) |
+| **Media server (single process)** | `node index.js` | Legacy one-process deployment | — |
 | **Resolver** | `node index.js --resolver` | Scrapes providers, keeps per-source health, answers `/resolver/api/*` | Serves video, serves embeds, exposes a player |
 
 They share `ELFURA_SECRET` so a stream ticket minted by the resolver opens in the

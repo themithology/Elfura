@@ -59,7 +59,7 @@ RUNTIME_PACKAGE_JSON = json.dumps(
         "type": "module",
         "main": "index.js",
         "scripts": {
-            "start": "node index.js",
+            "start": "node cluster.js",
         },
         "dependencies": {
             # Compatibility shim for eggs that invoke ts-node instead of the
@@ -283,7 +283,10 @@ def main() -> None:
                 write_entry(zf, f"scripts/{helper}", helper_path.read_bytes())
 
         # index.js is written from the real file: it carries the memory flags.
+        # cluster.js is a distinct ESM launcher and must not be replaced by the
+        # single-process compatibility shim used for legacy entrypoint aliases.
         write_entry(zf, "index.js", ROOT_SHIM.encode("utf-8"))
+        write_entry(zf, "cluster.js", (ROOT / "cluster.js").read_bytes())
         for ep in ROOT_ENTRYPOINTS:
             if ep == "dist/backend/index.js":
                 continue  # part of the compiled build, never overwritten

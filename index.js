@@ -1,8 +1,8 @@
 /**
  * Elfura — Root Entrypoint for Pterodactyl Node.js Eggs
  * =====================================================
- * Works out-of-the-box whether Pterodactyl's startup file is set to `index.js`,
- * `dist/backend/index.js`, or `npm start` — with zero runtime npm dependencies.
+ * Works as the single-process Pterodactyl entrypoint (`index.js`), as the
+ * compiled backend entrypoint, or behind the two-worker `cluster.js` launcher.
  *
  * Two things happen before the server is imported:
  *
@@ -266,7 +266,7 @@ async function warnAboutStaleTypeScriptEntrypoints() {
       console.warn(
         `[elfura-backend] stale TypeScript entrypoint(s) found next to this file: ${present.join(', ')}. ` +
           'Delete them so your panel cannot start this project through ts-node. ' +
-          'The startup file should be index.js.',
+          'Use cluster.js for two workers, or index.js for one process.',
       );
     }
   } catch {
@@ -289,6 +289,7 @@ if (!reexecForMemory()) {
   // before the backend sees argv, so both modes read identical options.
   const wantsResolver =
     process.argv.includes('--resolver') || process.env.ELFURA_RESOLVER_MODE === '1';
+  if (wantsResolver) process.env.ELFURA_RESOLVER_MODE = '1';
   const args = process.argv.slice(2).filter((arg) => arg !== '--resolver');
   process.argv = [process.argv[0], process.argv[1], ...args];
   const backend = await import('./dist/backend/index.js');

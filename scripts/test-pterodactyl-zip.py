@@ -43,6 +43,8 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
     with zipfile.ZipFile(bundle) as archive:
         names = set(archive.namelist())
         runtime_package = json.loads(archive.read('package.json'))
+        assert 'cluster.js' in names, 'cluster launcher is required for the Pterodactyl main file'
+        assert runtime_package.get('scripts', {}).get('start') == 'node cluster.js', 'npm start must use the cluster launcher'
         assert runtime_package.get('optionalDependencies', {}).get('wreq-js') == '3.2.0', 'Source 5 TLS transport must remain optional and version-pinned'
         assert 'wreq-js' not in runtime_package.get('dependencies', {}), 'the TLS client must not be required for boot'
         for name in names:
@@ -66,11 +68,11 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         source_ids = re.findall(r"id: 'source-(\d+)'", source_index)
         assert source_ids == ['1', '2', '3', '4', '5'], f'unexpected active source manifest: {source_ids}'
 
-    env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(port))
+    env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(port), ELFURA_CLUSTER_WORKERS='2', ELFURA_RESOLVER_URL='http://127.0.0.1:1')
     for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
         env[flag] = '1'
     env.pop('ELFURA_SECRET', None); env.pop('ROXY_DATA_DIR', None)
-    process = subprocess.Popen(['node', 'index.js'], cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    process = subprocess.Popen(['node', 'cluster.js'], cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = f'http://127.0.0.1:{port}'
     try:
         for _ in range(100):
@@ -109,7 +111,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert status('/api/v1/egress') == 404
         assert status('/diagnose/egress') == 404
 
-        print('✓ ZIP upgrade preserves operator data, serves the five-source runtime, keeps Source 5 TLS optional, and omits legacy egress/proxy payloads.')
+        print('✓ ZIP upgrade preserves operator data, starts the five-source two-worker runtime, keeps Source 5 TLS optional, and omits legacy egress/proxy payloads.')
     finally:
         process.terminate()
         try: process.wait(timeout=5)

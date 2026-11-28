@@ -99,6 +99,10 @@ const PLACEHOLDER_SECRET_RE = /^(?:replace-with-|changeme|your-secret|example|<)
 
 /** True when a real (non-placeholder) ELFURA_SECRET is set via env or .env. */
 export function hasConfiguredSecret(): boolean {
+  // cluster.js may create one private shared key for this boot so workers can
+  // verify each other's stateless tickets. It is not an operator credential and
+  // must not enable the Roxy login form.
+  if (process.env.ELFURA_CLUSTER_EPHEMERAL_SECRET === '1') return false;
   const merged = { ...readDotEnvOverlay(), ...process.env };
   return isConfiguredSecret(merged.ELFURA_SECRET);
 }
