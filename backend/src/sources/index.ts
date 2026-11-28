@@ -9,14 +9,15 @@
  *
  * Nothing else may import a source module. The registry builds its adapter list
  * from this array and from nothing else, so an entry that is not here cannot
- * serve traffic. `backend/test/four-source-contract.mjs` verifies the exact
+ * serve traffic. `backend/test/five-source-contract.mjs` verifies the exact
  * manifest, each adapter's candidate parsing, and the Vidly media-origin ticket
  * boundary. Playback integration is exercised separately by resolver and relay
  * tests.
  *
- * The active board is deliberately four lanes: Citadel/RiveStream, Greybox,
- * Nxsha, and Vidly. The registry contains no numbered legacy-adapter imports;
- * every source that can serve traffic is declared below.
+ * The active board is deliberately five lanes: Citadel/RiveStream, Greybox,
+ * Nxsha, Vidly, and the qualified anime-episode adapter. The registry contains
+ * no numbered legacy-adapter imports; every source that can serve traffic is
+ * declared below.
  *
  * Adding one, in order:
  *
@@ -38,6 +39,7 @@ import { createCitadelAdapter } from './citadel.js';
 import { createGreyboxAdapter } from './greybox.js';
 import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
+import { createAnimesaltAdapter } from './animesalt.js';
 /**
  * What a source may read: `process.env`, already carrying the `.env` overlay.
  * `hydrateProcessEnvFromDotEnv()` runs before any adapter is constructed
@@ -50,7 +52,7 @@ export function sourceEnv() {
 }
 /**
  * The only adapters permitted to serve production traffic. Keep this array in
- * sync with the four-source contract test; do not register research modules.
+ * sync with the five-source contract test; do not register research modules.
  */
 export const APPROVED_SOURCES = [
     {
@@ -116,6 +118,19 @@ export const APPROVED_SOURCES = [
         probes: [
             { type: 'movie', tmdbId: '550' },
             { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-5',
+        envFlag: 'ELFURA_ANIMESALT_ENABLED',
+        create: () => createAnimesaltAdapter(),
+        website: { name: 'AnimeSalt', url: 'https://animesalt.cx' },
+        // Qualified through the live registry, sealed relay, and Chromium for
+        // Naruto and Jujutsu Kaisen S1E1/E2. This lane refuses movies, non-Japanese
+        // animation, other seasons, and any episode whose exact TMDB title differs.
+        probes: [
+            { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
+            { type: 'tv', tmdbId: '95479', season: 1, episode: 1 },
         ],
     },
 ];

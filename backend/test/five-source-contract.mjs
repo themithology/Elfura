@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { SourceRegistry } from '../../dist/backend/sources/registry.js';
 import { APPROVED_SOURCES, approvedSourceIds } from '../../dist/backend/sources/index.js';
 import { citadelCandidates } from '../../dist/backend/sources/citadel.js';
@@ -9,9 +10,14 @@ import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
 import { rewriteHlsManifest } from '../../dist/backend/relay.js';
 
-assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4']);
-assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'Greybox', 'Nxsha', 'Vidly']);
-assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 4);
+assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5']);
+assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'Greybox', 'Nxsha', 'Vidly', 'AnimeSalt']);
+assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 5);
+const playerSource = fs.readFileSync(new URL('../../src/core/player.ts', import.meta.url), 'utf8');
+assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);
+assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);
+const landingPage = fs.readFileSync(new URL('../../landing.html', import.meta.url), 'utf8');
+assert.match(landingPage, /data-service="source-5"/);
 
 const expires = Math.floor(Date.now() / 1000) + 3600;
 const signedManifest = new URL('https://img1.fcxmb.com/hls_mps/movie/index_266.m3u8');
@@ -85,7 +91,7 @@ const fetched = await vidly.resolve({ type: 'tv', tmdbId: '1399', season: 2, epi
 assert.equal(requestedPage, 'https://vidly.pro/watch/tv/1399/2/3');
 assert.equal(fetched.candidates.length, 2);
 
-const cfg = loadBackendConfig({ ELFURA_SECRET: 'four-source-contract-secret', OPENSUBTITLES_ENABLED: '0' });
+const cfg = loadBackendConfig({ ELFURA_SECRET: 'five-source-contract-secret', OPENSUBTITLES_ENABLED: '0' });
 const registry = new SourceRegistry(cfg);
 const sealed = registry.sealCandidate(vidly, fetched.candidates[0], 1, new Map(), '/api/v1/stream');
 const token = new URL(sealed.url, 'https://elfura.test').searchParams.get('t');
@@ -118,4 +124,4 @@ assert.equal(childTicket?.u, 'https://img.rousav.tech/hls/film/1080p/child.m3u8'
 assert.equal(childTicket?.ro, ticket.ro, 'restricted origin scope follows every child ticket');
 assert.equal(childTicket?.fp, 1, 'restricted media stays on the backend relay');
 
-console.log('✓ four-source manifest, adapter parsing, Vidly origin-scoped tickets, and playback relay policy');
+console.log('✓ five-source manifest, adapter parsing, Vidly origin-scoped tickets, and playback relay policy');

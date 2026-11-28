@@ -43,7 +43,7 @@ const resolveBudgetMs = () => {
 };
 /**
  * Candidate target for the shared verification batch. Work is spread across
- * the four approved adapters so a prolific language/server lane cannot starve
+ * the five approved adapters so a prolific language/server lane cannot starve
  * another source; liveness budgets, rather than a provider-specific cap, bound
  * the total work.
  */
@@ -95,7 +95,7 @@ export class SourceRegistry {
         // nothing can explain itself in the console.
         installNetTap();
         // The manifest is the only adapter registry. An adapter that is not in
-        // APPROVED_SOURCES cannot serve traffic. The four-source contract verifies
+        // APPROVED_SOURCES cannot serve traffic. The five-source contract verifies
         // this exact manifest, adapter parsing, and Vidly's origin-scoped tickets;
         // live media-byte verification runs separately in GitHub Actions.
         this.adapters = APPROVED_SOURCES.map((source) => source.create());

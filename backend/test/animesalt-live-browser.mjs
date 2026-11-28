@@ -1,7 +1,6 @@
-// Real-origin AnimeSalt qualification. This file is invoked only by the
-// GitHub Actions workflow, never from the sandbox or normal npm test suite.
-// It injects an unapproved adapter into an isolated in-memory registry and
-// verifies the current backend relay plus a real Chromium playback session.
+// Real-origin Source 5 acceptance. This file is invoked only by the GitHub
+// Actions workflow, never from the sandbox or normal npm test suite. It uses the
+// production manifest and verifies the real backend relay plus Chromium playback.
 import assert from 'node:assert/strict';
 import { appendFile, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -11,9 +10,17 @@ import { createBackendServer } from '../../dist/backend/index.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
 import { approvedSourceIds } from '../../dist/backend/sources/index.js';
-import { createAnimesaltResearchAdapter } from './animesalt-research-candidate.mjs';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
+
+// Exercise Source 5 alone without mutating the production manifest.
+for (const flag of [
+  'ELFURA_CITADEL_ENABLED',
+  'ELFURA_GREYBOX_ENABLED',
+  'ELFURA_NXSHA_ENABLED',
+  'ELFURA_VIDLY_ENABLED',
+]) process.env[flag] = '0';
+process.env.ELFURA_ANIMESALT_ENABLED = '1';
 
 const samples = [
   { id: '46260', title: 'Naruto', episodes: [1, 2] },
@@ -70,13 +77,13 @@ let sampleInfo = '';
 let server;
 
 try {
-  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4']);
-  tmpDir = await mkdtemp(path.join(os.tmpdir(), 'elfura-animesalt-research-'));
+  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5']);
+  tmpDir = await mkdtemp(path.join(os.tmpdir(), 'elfura-source-5-live-'));
   process.env.ROXY_DATA_DIR = tmpDir;
   process.env.ELFURA_RESOLVE_BUDGET_MS = '12000';
 
   const cfg = loadBackendConfig({
-    ELFURA_SECRET: 'animesalt-research-only-not-a-production-secret',
+    ELFURA_SECRET: 'source-5-live-only-not-a-production-secret',
     OPENSUBTITLES_ENABLED: '0',
     REQUIRE_PLAYBACK_TOKEN: '0',
     RATE_LIMIT_PER_MIN: '1000',
@@ -94,10 +101,9 @@ try {
   });
   server = app.server;
   const { registry } = app;
-  const candidate = createAnimesaltResearchAdapter();
-  // This mutation exists only in this test process. The production manifest and
-  // all normal application entry points continue to expose exactly four sources.
-  registry.adapters = [candidate];
+  const sourceFive = registry.adapters.find((adapter) => adapter.id === 'source-5');
+  assert(sourceFive, 'production Source 5 adapter is missing from the registry');
+  assert.deepEqual(registry.listPublicSources().map((source) => source.id), ['source-5']);
 
   server.on('request', (request, response) => {
     if (request.url?.split('?')[0] !== '/api/v1/stream') return;
@@ -145,9 +151,12 @@ try {
 
       stage = 'registry-resolve-and-manifest-probe';
       const result = await registry.resolvePlayback(query);
-      assert(result?.sources?.length, 'candidate returned no stream through the production registry');
-      const option = result.sources.find((item) => item.sourceId === candidate.id);
-      assert(option, 'candidate option did not survive registry verification and sealing');
+      assert(result?.sources?.length, 'Source 5 returned no stream through the production registry');
+      const option = result.sources.find((item) => item.sourceId === sourceFive.id);
+      assert(option, 'Source 5 option did not survive registry verification and sealing');
+      assert.equal(option.sourceId, 'source-5');
+      assert.match(option.label, /^Source 5(?:$| ·)/);
+      assert.doesNotMatch(JSON.stringify(option), /AnimeSalt|animesalt|ravok\.buzz/i, 'provider identity and upstream URLs must stay server-side');
       const sealedUrl = new URL(option.url, 'https://elfura-research.invalid');
       assert.equal(sealedUrl.pathname, '/api/v1/stream', 'candidate must be sealed behind Elfura’s stream relay');
       assert(sealedUrl.searchParams.has('t'), 'candidate stream URL must carry an opaque relay ticket');
@@ -293,9 +302,9 @@ try {
   console.log(`[animesalt-live-qualification] ${JSON.stringify(summary)}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, [
-      '## AnimeSalt research-only qualification',
+      '## Source 5 production verification',
       '',
-      '- Production manifest: still exactly four sources; candidate injected only into an isolated test registry.',
+      '- Production manifest: five generic source IDs; Source 5 exercised from the registered production adapter without replacing the registry.',
       '- Live TMDB identity, exact episode matching, manifest-proven Hindi/English, real Chromium audio switching, seek/frame checks, and full backend-relay playback: passed.',
       `- Samples: ${rows.map((row) => `${row.title} S1E${row.episode}`).join(', ')}`,
       `- Relay: ${relay.successful}/${relay.requests} successful response(s), ${relay.media} media response(s), ${relay.playlists} playlist response(s).`,
@@ -304,7 +313,7 @@ try {
       '|---|---:|---:|---:|---:|---|',
       ...rows.map((row) => `| ${row.title} S1E${row.episode} | ${row.width}×${row.height} | ${row.durationSec}s | ${row.audio[0].rms} | ${row.audio[1].rms} | ${row.frameHash} |`),
       '',
-      '**A green run makes this candidate eligible for review only; it does not register or deploy it.**',
+      '**This verifies the registered Source 5 adapter. A green run is not a production deployment and does not claim stability beyond the tested samples.**',
       '',
     ].join('\n'), 'utf8');
   }
@@ -318,14 +327,14 @@ try {
   console.error(`[animesalt-live-qualification-failed] ${JSON.stringify(failure)}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, [
-      '## AnimeSalt research-only qualification — failed',
+      '## Source 5 production verification — failed',
       '',
       `- Sample: ${sampleInfo || 'setup'}`,
       `- Stage: ${stage}`,
       `- Error: ${safeError(error)}`,
       `- Relay: ${JSON.stringify(relay)}`,
       '',
-      '**The candidate remains unapproved and was not added to the production manifest.**',
+      '**Source 5 is registered, but this verification did not pass; do not treat it as deployment approval.**',
       '',
     ].join('\n'), 'utf8').catch(() => {});
   }

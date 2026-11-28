@@ -1,14 +1,13 @@
-name: AnimeSalt research-only qualification
+name: Source 5 production qualification
 
-# This is an eligibility gate, not source registration. The candidate stays out
-# of backend/src/sources and the production manifest remains exactly four lanes.
-# Every real-origin probe runs on GitHub Actions, never in the agent sandbox.
+# This workflow now exercises the registered production adapter. Every
+# real-origin probe runs on GitHub Actions, never in the agent sandbox.
 on:
   workflow_dispatch:
   push:
     paths:
       - 'backend/src/**'
-      - 'backend/test/animesalt-research-*.mjs'
+      - 'backend/test/animesalt-source-contract.mjs'
       - 'backend/test/animesalt-live-browser.mjs'
       - 'package.json'
       - 'package-lock.json'
@@ -20,7 +19,7 @@ permissions:
 
 jobs:
   contract:
-    name: build, full suite, and candidate safety contract
+    name: build, full suite, and Source 5 safety contract
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -31,13 +30,13 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - name: Run the complete four-source regression suite
+      - name: Run the complete five-source regression suite
         run: npm test
-      - name: Verify the research candidate stays unregistered and fails closed
-        run: node backend/test/animesalt-research-contract.mjs
+      - name: Verify the registered Source 5 adapter fails closed and seals output
+        run: node backend/test/animesalt-source-contract.mjs
 
   live-browser:
-    name: live TMDB, manifest, relay, and real-browser playback
+    name: live Source 5, relay, multi-audio, and Chromium playback
     needs: contract
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -49,9 +48,9 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
-      - name: Install research-only TLS and Chromium clients
-        run: npm install --no-save --no-package-lock wreq-js@3.2.0 playwright-core @sparticuz/chromium
-      - name: Test real AnimeSalt episodes through the full relay and Chromium
+      - name: Install Chromium clients (wreq-js is the pinned optional runtime dependency)
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Test registered Source 5 episodes through the full relay and Chromium
         run: node backend/test/animesalt-live-browser.mjs
         env:
           ELFURA_RESOLVE_BUDGET_MS: '12000'

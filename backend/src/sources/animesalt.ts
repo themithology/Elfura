@@ -1,15 +1,16 @@
-// Research-only AnimeSalt adapter candidate. This file is intentionally under
-// backend/test, not backend/src/sources, and is never imported by production.
-// The Actions qualification workflow injects it into an isolated test registry.
-import { isSafeUpstreamUrl } from '../../dist/backend/security.js';
+// @ts-nocheck
+import { isSafeUpstreamUrl } from '../security.js';
+import { sourceEnv } from './index.js';
 
-export const ANIMESALT_RESEARCH_ID = 'research-animesalt';
+/** Source 5 is an anime-episode adapter; upstream identities stay server-side. */
+export const ANIMESALT_SOURCE_ID = 'source-5';
 export const ANIMESALT_SITE_ORIGIN = 'https://animesalt.cx';
 const PLAYER_ORIGIN = 'https://ravok.buzz';
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const MAX_PAGE_BYTES = 1_500_000;
 const MAX_PLAYER_BYTES = 128 * 1024;
+const REQUEST_TIMEOUT_MS = 8_500;
 const empty = () => ({ candidates: [] });
 
 function htmlUnescape(value) {
@@ -34,12 +35,12 @@ function normalizeTitle(value) {
     .replace(/\s+/g, ' ');
 }
 
-export function titleSlug(title) {
+export function animesaltTitleSlug(title) {
   const slug = normalizeTitle(title).replace(/ /g, '-');
   return slug.length >= 2 && slug.length <= 120 ? slug : null;
 }
 
-export function matchesEpisodeTitle(html, expected) {
+export function animesaltMatchesEpisodeTitle(html, expected) {
   const pageTitle = html.match(/<title\b[^>]*>([^<]+)<\/title\s*>/i)?.[1]
     ?.replace(/\s*[-–|]\s*Anime\s*Salt\s*$/i, '') ?? '';
   const actual = normalizeTitle(pageTitle);
@@ -48,7 +49,7 @@ export function matchesEpisodeTitle(html, expected) {
   return wanted.length >= 5 && !/^(?:episode|ep)\s*\d+$/i.test(wanted) && actual === wanted;
 }
 
-export function findPlayer(html, siteOrigin = ANIMESALT_SITE_ORIGIN) {
+export function animesaltFindPlayer(html, siteOrigin = ANIMESALT_SITE_ORIGIN) {
   for (const match of html.matchAll(/<iframe\b[^>]*>/gi)) {
     const raw = match[0].match(/\s(?:data-src|src)\s*=\s*["']([^"']+)["']/i)?.[1];
     if (!raw) continue;
@@ -98,23 +99,48 @@ async function readBoundedText(response, maxBytes) {
   }
 }
 
-async function defaultFetchPage(url, signal, siteOrigin) {
-  // The current catalogue sometimes challenges ordinary Node TLS fingerprints.
-  // This dependency is installed only in the GitHub Actions research job.
-  const { fetch: browserFetch } = await import('wreq-js');
-  const response = await browserFetch(url, {
-    browser: 'chrome_149',
-    os: 'windows',
-    headers: {
-      'User-Agent': USER_AGENT,
-      Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-      Referer: `${siteOrigin}/`,
-    },
-    signal,
-    timeout: 8_500,
-    redirect: 'error',
-  });
+let browserFetchPromise;
+async function optionalBrowserFetch() {
+  if (!browserFetchPromise) {
+    // The catalogue has challenged Node's ordinary TLS fingerprint. The
+    // optional native client is isolated to this page request; if it is absent
+    // or cannot load, source 5 degrades to Node fetch instead of breaking boot.
+    browserFetchPromise = import('wreq-js')
+      .then((module) => typeof module.fetch === 'function' ? module.fetch : null)
+      .catch(() => null);
+  }
+  return browserFetchPromise;
+}
+
+async function fetchPageResponse(url, signal) {
+  const headers = {
+    'User-Agent': USER_AGENT,
+    Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    Referer: `${ANIMESALT_SITE_ORIGIN}/`,
+  };
+  const browserFetch = await optionalBrowserFetch();
+  if (browserFetch) {
+    try {
+      return await browserFetch(url, {
+        browser: 'chrome_149',
+        os: 'windows',
+        headers,
+        signal,
+        timeout: REQUEST_TIMEOUT_MS,
+        redirect: 'error',
+      });
+    } catch (error) {
+      // A missing native binding or a transient TLS-client failure must not
+      // prevent the rest of the app (or this adapter's native fallback) from working.
+      if (signal.aborted) throw error;
+    }
+  }
+  return globalThis.fetch(url, { headers, signal, redirect: 'error' });
+}
+
+async function defaultFetchPage(url, signal) {
+  const response = await fetchPageResponse(url, signal);
   if (!response.ok) {
     try { await response.body?.cancel(); } catch { /* ignore */ }
     return { status: response.status, text: '' };
@@ -124,23 +150,19 @@ async function defaultFetchPage(url, signal, siteOrigin) {
 
 function note(query, started, stage, ok = false) {
   const ms = Date.now() - started;
-  query.diag?.push({ adapter: ANIMESALT_RESEARCH_ID, lane: 'anime-hls', ok, ms, detail: stage });
-  // The stage names are deliberately value-free: never log raw URLs, page text,
-  // player ids, headers, stream tickets, or response bodies in a public workflow.
-  if (process.env.GITHUB_ACTIONS === 'true') {
-    console.log(`::notice title=AnimeSaltCandidate::${JSON.stringify({ stage, ms })}`);
-  }
+  query.diag?.push({ adapter: ANIMESALT_SOURCE_ID, lane: 'anime-hls', ok, ms, detail: stage });
 }
 
-export function createAnimesaltResearchAdapter(options = {}) {
-  const enabled = options.enabled ?? (() => true);
-  const siteOrigin = options.siteOrigin ?? ANIMESALT_SITE_ORIGIN;
-  const fetchPage = options.fetchPage ?? ((url, signal) => defaultFetchPage(url, signal, siteOrigin));
+export function createAnimesaltAdapter(options = {}) {
+  const env = sourceEnv();
+  const enabled = options.enabled ?? (() => (env.ELFURA_ANIMESALT_ENABLED ?? '1') !== '0');
+  const fetchPage = options.fetchPage ?? defaultFetchPage;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
   return {
-    id: ANIMESALT_RESEARCH_ID,
-    label: 'Research candidate',
+    id: ANIMESALT_SOURCE_ID,
+    label: 'Source 5',
+    traits: ['animeEpisode'],
     enabled,
     async resolve(query) {
       const started = Date.now();
@@ -163,8 +185,8 @@ export function createAnimesaltResearchAdapter(options = {}) {
       }
 
       const signal = query.signal
-        ? AbortSignal.any([query.signal, AbortSignal.timeout(8_500)])
-        : AbortSignal.timeout(8_500);
+        ? AbortSignal.any([query.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+        : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       try {
         stage = 'metadata';
         const meta = await query.resolveMetaFallback?.();
@@ -174,20 +196,20 @@ export function createAnimesaltResearchAdapter(options = {}) {
         ) {
           return finishEmpty('not-confirmed-japanese-animation');
         }
-        const slug = titleSlug(meta.rawTitle ?? query.title ?? '');
+        const slug = animesaltTitleSlug(meta.rawTitle ?? query.title ?? '');
         const episodeName = meta.episodeName ?? '';
         if (!slug || !episodeName) return finishEmpty('metadata-unavailable');
 
         stage = 'episode-page';
-        const pageUrl = `${siteOrigin}/episode/${slug}-1x${episode}/`;
+        const pageUrl = `${ANIMESALT_SITE_ORIGIN}/episode/${slug}-1x${episode}/`;
         const page = await fetchPage(pageUrl, signal);
         if (!page || page.status !== 200 || !page.text) {
           return finishEmpty(page?.status ? `episode-page-http-${page.status}` : 'episode-page-unavailable');
         }
-        if (!matchesEpisodeTitle(page.text, episodeName)) return finishEmpty('episode-title-unconfirmed');
+        if (!animesaltMatchesEpisodeTitle(page.text, episodeName)) return finishEmpty('episode-title-unconfirmed');
 
         stage = 'player-frame';
-        const player = findPlayer(page.text, siteOrigin);
+        const player = animesaltFindPlayer(page.text);
         if (!player) return finishEmpty('player-frame-unavailable');
         const playerUrl = new URL(player);
         const playerId = playerUrl.pathname.split('/').filter(Boolean).at(-1);
@@ -207,7 +229,7 @@ export function createAnimesaltResearchAdapter(options = {}) {
             Origin: playerUrl.origin,
             Referer: player,
           },
-          body: new URLSearchParams({ hash: playerId, r: `${siteOrigin}/` }).toString(),
+          body: new URLSearchParams({ hash: playerId, r: `${ANIMESALT_SITE_ORIGIN}/` }).toString(),
         });
         if (!response.ok) {
           try { await response.body?.cancel(); } catch { /* ignore */ }
@@ -222,7 +244,7 @@ export function createAnimesaltResearchAdapter(options = {}) {
         const rawManifest = typeof payload.videoSource === 'string'
           ? payload.videoSource
           : payload.securedLink;
-        if (typeof rawManifest !== 'string' || !rawManifest.trim()) {
+        if (typeof rawManifest !== 'string' || !rawManifest.trim() || rawManifest.length > 8192) {
           return finishEmpty('manifest-missing');
         }
         let manifest;

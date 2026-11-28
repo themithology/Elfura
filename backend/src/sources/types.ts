@@ -137,11 +137,15 @@ export interface RawSourceResult {
   };
 }
 
+export type SourceTrait = 'aggregator' | 'animeEpisode' | 'hardSubtitle' | 'slowManifest' | 'hevcFirst';
+
 export interface SourceAdapter {
   /** Public canonical source id, e.g. 'source-1'. */
   readonly id: string;
   /** Public branded display name, e.g. 'Source 1'. */
   readonly label: string;
+  /** Generic lane behavior that the registry/player may optimize. */
+  readonly traits?: SourceTrait[];
   enabled(): boolean;
   resolve(query: SourceQuery): Promise<RawSourceResult>;
   /**

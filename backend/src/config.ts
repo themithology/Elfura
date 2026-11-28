@@ -6,8 +6,9 @@
  *   - Zero local disk paths / cache directories
  *   - All secrets & upstream base URLs driven by environment variables
  *
- * The production manifest contains four approved sources only —
- *   citadel (RiveStream), greybox (Greybox), nxsha (Nxsha), vidly (Vidly)
+ * The production manifest contains five approved source IDs —
+ *   source-1 (Citadel/RiveStream), source-2 (Greybox), source-3 (Nxsha),
+ *   source-4 (Vidly), and source-5 (qualified anime episodes)
  * Adapters read their own env via sourceEnv() (backend/src/sources/index.ts),
  * so BackendConfig has NO per-source keys — adding a source never touches here.
  */

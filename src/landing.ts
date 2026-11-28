@@ -497,9 +497,9 @@ $('[data-clear-events]').addEventListener('click', () => {
 });
 
 /* Health-backed service status */
-const setStatusPill = (element: HTMLElement, state: 'operational' | 'checking' | 'down') => {
+const setStatusPill = (element: HTMLElement, state: 'operational' | 'checking' | 'down', label?: string) => {
   element.className = `service-pill ${state}`;
-  element.textContent = state === 'operational' ? 'OPERATIONAL' : state === 'down' ? 'UNREACHABLE' : 'CHECKING';
+  element.textContent = label ?? (state === 'operational' ? 'OPERATIONAL' : state === 'down' ? 'UNREACHABLE' : 'CHECKING');
 };
 const refreshStatus = async () => {
   const button = $('[data-refresh-status]');
@@ -514,15 +514,20 @@ const refreshStatus = async () => {
   try {
     const response = await fetch('/api/v1/health', { cache: 'no-store', signal: controller.signal });
     if (!response.ok) throw new Error(`Health returned ${response.status}`);
-    const health = await response.json() as { ok?: boolean; sources?: { id: string; label: string }[] };
+    const health = await response.json() as { ok?: boolean; sourceCount?: number };
     if (!health.ok) throw new Error('Health response was not operational');
     const latency = Math.max(1, Math.round(performance.now() - started));
-    $('[data-status-summary]').textContent = 'All reported services operational';
+    const sourceIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+    const sourceCount = Number.isSafeInteger(health.sourceCount)
+      ? Math.max(0, Math.min(sourceIds.length, Number(health.sourceCount)))
+      : 0;
+    $('[data-status-summary]').textContent = `Playback API online · ${sourceCount}/${sourceIds.length} source adapters enabled`;
     $('[data-status-orb]').className = 'status-orb operational';
     $('[data-status-latency]').textContent = `${latency} ms`;
     setStatusPill($('[data-service="api"]'), 'operational');
-    const sourceIds = new Set((health.sources || []).map((source) => source.id));
-    for (const id of ['source-1', 'source-2', 'source-3', 'source-4']) setStatusPill($(`[data-service="${id}"]`), sourceIds.has(id) ? 'operational' : 'down');
+    const sourceState = sourceCount === sourceIds.length ? 'operational' : sourceCount > 0 ? 'checking' : 'down';
+    const sourceLabel = sourceCount === sourceIds.length ? 'CONFIGURED' : `${sourceCount}/${sourceIds.length} ENABLED`;
+    for (const id of sourceIds) setStatusPill($(`[data-service="${id}"]`), sourceState, sourceLabel);
   } catch {
     $('[data-status-summary]').textContent = 'Status endpoint unreachable';
     $('[data-status-orb]').className = 'status-orb down';
