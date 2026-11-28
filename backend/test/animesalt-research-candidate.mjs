@@ -128,7 +128,7 @@ function note(query, started, stage, ok = false) {
   // The stage names are deliberately value-free: never log raw URLs, page text,
   // player ids, headers, stream tickets, or response bodies in a public workflow.
   if (process.env.GITHUB_ACTIONS === 'true') {
-    console.log(`[animesalt-candidate] ${JSON.stringify({ stage, ms })}`);
+    console.log(`::notice title=AnimeSaltCandidate::${JSON.stringify({ stage, ms })}`);
   }
 }
 

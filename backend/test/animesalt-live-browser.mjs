@@ -251,6 +251,11 @@ try {
   }
 } catch (error) {
   const failure = { ok: false, sample: sampleInfo, stage, error: safeError(error), relay };
+  const annotation = `sample=${sampleInfo || 'setup'} stage=${stage} error=${safeError(error)}`
+    .replace(/%/g, '%25')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A');
+  console.log(`::error title=AnimeSaltQualification::${annotation}`);
   console.error(`[animesalt-live-qualification-failed] ${JSON.stringify(failure)}`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, [
