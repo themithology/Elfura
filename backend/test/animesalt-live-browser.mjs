@@ -24,7 +24,9 @@ process.env.ELFURA_ANIMESALT_ENABLED = '1';
 
 const samples = [
   { id: '46260', title: 'Naruto', episodes: [1, 2] },
-  { id: '95479', title: 'Jujutsu Kaisen', episodes: [1, 2] },
+  // TMDB's Jujutsu Kaisen season-1 crosswalk contains multiple AniList IDs;
+  // exercise it only with the caller's explicit identity, never the API's first row.
+  { id: '95479', title: 'Jujutsu Kaisen', anilistId: '113415', episodes: [1, 2] },
 ];
 const safeError = (error) => String(error instanceof Error ? error.message : error)
   .replace(/https?:\/\/\S+/g, '[url]')
@@ -142,7 +144,10 @@ try {
     for (const episode of sample.episodes) {
       sampleInfo = `${sample.title} S1E${episode}`;
       stage = 'live-tmdb-metadata';
-      const query = { type: 'tv', tmdbId: sample.id, season: 1, episode };
+      const query = {
+        type: 'tv', tmdbId: sample.id, season: 1, episode,
+        ...(sample.anilistId ? { anilistId: sample.anilistId } : {}),
+      };
       const meta = await fetchTmdbMetadata(cfg.tmdb, query);
       assert(meta.rawTitle, 'live TMDB response did not provide a series title');
       assert(meta.episodeName, 'live TMDB response did not provide an episode title');
@@ -210,7 +215,9 @@ try {
           pendingSources: [],
         },
       }));
-      await page.goto(`${base}/embed/tv/${sample.id}/1/${episode}?autoplay=1`, {
+      const embedUrl = new URL(`/embed/tv/${sample.id}/1/${episode}`, base);
+      embedUrl.searchParams.set('autoplay', '1');
+      await page.goto(embedUrl.href, {
         waitUntil: 'domcontentloaded',
         timeout: 30_000,
       });

@@ -173,7 +173,7 @@ export const PARAM_SCHEMA: readonly ParamSpec[] = [
     aliases: ['anilistid'],
     type: 'string',
     group: 'source',
-    desc: 'Optional caller-supplied anime identity retained for episode navigation; playback still uses the five approved sources through TMDB.',
+    desc: 'Optional explicit AniList identity for anime routing. Source 5 uses it to override TMDB-to-AniList identity resolution when supplied; otherwise it requires a unique TMDB crosswalk match.',
     example: '16498',
   },
   {
@@ -183,8 +183,8 @@ export const PARAM_SCHEMA: readonly ParamSpec[] = [
     min: 1,
     max: 5000,
     group: 'source',
-    desc: 'Optional episode-number offset retained for navigation. Defaults to the route `episode`; source lookup continues to use TMDB.',
-    example: '3',
+    desc: 'Optional absolute AniList series episode number for the current TMDB season/episode. Source 5 uses it for the AnimeSalt route; when omitted, the TMDB episode number is used.',
+    example: '13',
   },
   {
     key: 'mediaType',

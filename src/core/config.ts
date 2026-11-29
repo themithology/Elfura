@@ -40,6 +40,7 @@ export interface ElfuraConfig {
   type?: 'auto' | 'hls' | 'dash' | 'mp4';
   tmdb?: string;
   anilist?: string;
+  /** AniList's absolute series episode corresponding to this TMDB episode. */
   anilistEpisode?: number;
   mediaType?: 'movie' | 'tv';
   season?: number;
@@ -205,7 +206,7 @@ export function resolveInput(
   ) {
     merged.mediaType = 'tv';
   }
-  if (merged.anilist && !parsed.seen.has('mediaType') && !parsed.seen.has('type') && js.mediaType === undefined) {
+  if ((merged.anilist || merged.anilistEpisode !== undefined) && !parsed.seen.has('mediaType') && !parsed.seen.has('type') && js.mediaType === undefined) {
     merged.mediaType = 'tv';
   }
 

@@ -16,9 +16,12 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 OUT_ZIP = ROOT / "elfura-pterodactyl.zip"
+ANIMESALT_MAP_LICENSE = ROOT / "backend" / "src" / "sources" / "animesalt-data" / "LICENSE.txt"
 
 if not (DIST_DIR / "embed.html").is_file() or not (DIST_DIR / "backend" / "index.js").is_file():
     raise SystemExit("dist/ is incomplete — run `npm run build` first.")
+if not ANIMESALT_MAP_LICENSE.is_file():
+    raise SystemExit("AnimeSalt mapping license is missing; refusing to bundle the identity map without its notice.")
 
 # The real root entrypoint is shipped, not a generated shim: it sets the Node
 # memory flags this deployment depends on, and a shim would silently drop them.
@@ -264,6 +267,10 @@ def main() -> None:
             commit = subprocess.check_output(
                 ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
             ).strip()
+            if subprocess.check_output(
+                ["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True
+            ).strip():
+                commit += "-dirty"
         except Exception:
             commit = "unknown"
         build_info = json.dumps({"commit": commit}) + "\n"
@@ -302,6 +309,14 @@ def main() -> None:
             if file_path.is_file():
                 rel = file_path.relative_to(ROOT).as_posix()
                 write_entry(zf, rel, file_path.read_bytes())
+
+        # The AniList → AnimeSalt JSON is bundled by tsc; carry its upstream MIT
+        # notice beside the compiled data so deployment archives preserve attribution.
+        write_entry(
+            zf,
+            "dist/backend/sources/animesalt-data/LICENSE.txt",
+            ANIMESALT_MAP_LICENSE.read_bytes(),
+        )
 
     os.replace(tmp_zip, OUT_ZIP)
     print(f"[build-pterodactyl-zip] wrote {OUT_ZIP} ({OUT_ZIP.stat().st_size:,} bytes)")

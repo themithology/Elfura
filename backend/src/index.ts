@@ -683,7 +683,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         sendJson(res, 400, { ok: false, error: 'valid anilistEpisode parameter must be between 1 and 5000' });
         return;
       }
-      const type = (anilistRaw || url.searchParams.get('type') === 'tv') ? 'tv' : 'movie';
+      const type = (anilistRaw || anilistEpisodeRaw || url.searchParams.get('type') === 'tv') ? 'tv' : 'movie';
       const tmdbRaw = (url.searchParams.get('tmdb') || '693134').replace(/\D/g, '');
       const num = (raw: string | null, fallback: number) => {
         const n = Number(raw);
@@ -845,7 +845,14 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         return;
       }
       const anilistId = anilistRaw || undefined;
-      const mediaType: 'movie' | 'tv' = anilistId || rawType === 'tv' ? 'tv' : 'movie';
+      const anilistEpisodeRaw = pick(['anilistEpisode', 'anilist_ep']);
+      const anilistEpisodeNumber = Number(anilistEpisodeRaw);
+      if (anilistEpisodeRaw && (!/^\d{1,4}$/.test(anilistEpisodeRaw) || !Number.isSafeInteger(anilistEpisodeNumber) || anilistEpisodeNumber < 1 || anilistEpisodeNumber > 5000)) {
+        sendJson(res, 400, { ok: false, error: 'valid anilistEpisode parameter must be between 1 and 5000' }, allowOrigin);
+        return;
+      }
+      const anilistEpisode = anilistEpisodeRaw ? anilistEpisodeNumber : undefined;
+      const mediaType: 'movie' | 'tv' = anilistId || anilistEpisode !== undefined || rawType === 'tv' ? 'tv' : 'movie';
       const tmdbId = pick(['tmdb', 'tmdbId', 'id']);
       if (!tmdbId || !/^[A-Za-z0-9_-]{1,24}$/.test(tmdbId)) {
         sendJson(res, 400, { ok: false, error: 'valid tmdb parameter is required' }, allowOrigin);
@@ -855,13 +862,6 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
 
       const season = mediaType === 'tv' ? Math.max(1, Number(pick(['s', 'season'])) || 1) : undefined;
       const episode = mediaType === 'tv' ? Math.max(1, Number(pick(['e', 'ep', 'episode'])) || 1) : undefined;
-      const anilistEpisodeRaw = pick(['anilistEpisode', 'anilist_ep']);
-      const anilistEpisodeNumber = Number(anilistEpisodeRaw);
-      if (anilistEpisodeRaw && (!/^\d{1,4}$/.test(anilistEpisodeRaw) || !Number.isSafeInteger(anilistEpisodeNumber) || anilistEpisodeNumber < 1 || anilistEpisodeNumber > 5000)) {
-        sendJson(res, 400, { ok: false, error: 'valid anilistEpisode parameter must be between 1 and 5000' }, allowOrigin);
-        return;
-      }
-      const anilistEpisode = anilistEpisodeRaw ? anilistEpisodeNumber : undefined;
       const sourceId = pick(['source']) || undefined;
       const preferredLang = pick(['lang']) || undefined;
 
@@ -873,7 +873,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       // scoped digest is passed through the in-process resolver pool, and remote
       // clients strip the routing key before making their HTTP request.
       const lateAffinityKey = nonce
-        ? crypto.createHash('sha256').update(`${mediaType}:${tokenScopeId}:${season ?? ''}:${episode ?? ''}:${nonce}`).digest('hex')
+        ? crypto.createHash('sha256').update(`${mediaType}:${tokenScopeId}:${season ?? ''}:${episode ?? ''}:${anilistEpisode ?? ''}:${nonce}`).digest('hex')
         : undefined;
 
       if (cfg.requireToken) {
@@ -1145,14 +1145,23 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
           return;
         }
         const qAnilist = qAnilistRaw || undefined;
+        const qAnilistEpisodeRaw = url.searchParams.get('anilistEpisode')?.trim() || url.searchParams.get('anilist_ep')?.trim() || '';
+        const qAnilistEpisodeNumber = Number(qAnilistEpisodeRaw);
+        if (qAnilistEpisodeRaw && (!/^\d{1,4}$/.test(qAnilistEpisodeRaw) || !Number.isSafeInteger(qAnilistEpisodeNumber) || qAnilistEpisodeNumber < 1 || qAnilistEpisodeNumber > 5000)) {
+          sendJson(res, 400, { ok: false, error: 'valid anilistEpisode parameter must be between 1 and 5000' });
+          return;
+        }
+        const qAnilistEpisode = qAnilistEpisodeRaw ? qAnilistEpisodeNumber : undefined;
         const qTmdb = url.searchParams.get('tmdb')?.trim() || embedMatch.tmdbId || '*';
-        if (qAnilist && !/^[A-Za-z0-9_-]{1,24}$/.test(qTmdb)) {
-          sendJson(res, 400, { ok: false, error: 'valid tmdb parameter is required with anilist' });
+        if ((qAnilist || qAnilistEpisode !== undefined) && !/^[A-Za-z0-9_-]{1,24}$/.test(qTmdb)) {
+          sendJson(res, 400, { ok: false, error: 'valid tmdb parameter is required with AniList fields' });
           return;
         }
         const qTypeRaw = (url.searchParams.get('mediaType') || url.searchParams.get('type') || '').toLowerCase();
         const qMediaType =
-          qAnilist ? 'tv' : embedMatch.mediaType || (qTypeRaw === 'tv' ? 'tv' : qTypeRaw === 'movie' ? 'movie' : '*');
+          qAnilist || qAnilistEpisode !== undefined
+            ? 'tv'
+            : embedMatch.mediaType || (qTypeRaw === 'tv' ? 'tv' : qTypeRaw === 'movie' ? 'movie' : '*');
         const qScopeId = qAnilist ? `tmdb:${qTmdb}|anilist:${qAnilist}` : qTmdb;
 
         const minted = mintPlaybackToken(cfg.secret, req, {
@@ -1162,9 +1171,10 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         });
 
         const bootData = {
-          ...(embedMatch.mediaType ? { mediaType: embedMatch.mediaType } : qAnilist ? { mediaType: 'tv' } : {}),
+          ...(embedMatch.mediaType ? { mediaType: embedMatch.mediaType } : qMediaType === 'tv' ? { mediaType: 'tv' } : {}),
           ...(embedMatch.tmdbId ? { tmdb: embedMatch.tmdbId } : {}),
           ...(qAnilist ? { anilist: qAnilist } : {}),
+          ...(qAnilistEpisode !== undefined ? { anilistEpisode: qAnilistEpisode } : {}),
           ...(embedMatch.season ? { season: embedMatch.season } : {}),
           ...(embedMatch.episode ? { episode: embedMatch.episode } : {}),
           pltoken: minted.pltoken,

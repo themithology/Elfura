@@ -66,6 +66,7 @@ jobs:
           - name: jujutsu-kaisen-s1e1-source-5
             type: tv
             tmdb: '95479'
+            anilistId: '113415'
             season: '1'
             episode: '1'
             title: 'Jujutsu Kaisen S1E1'
@@ -93,6 +94,7 @@ jobs:
           ELFURA_ANIMESALT_ENABLED: '1'
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}
+          AUDIT_ANILIST: ${{ matrix.anilistId || '' }}
           AUDIT_SEASON: ${{ matrix.season }}
           AUDIT_EPISODE: ${{ matrix.episode }}
           AUDIT_TITLE: ${{ matrix.title }}

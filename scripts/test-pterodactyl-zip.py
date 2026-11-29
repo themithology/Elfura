@@ -72,6 +72,13 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         source_index = archive.read('dist/backend/sources/index.js').decode('utf-8')
         source_ids = re.findall(r"id: 'source-(\d+)'", source_index)
         assert source_ids == ['1', '2', '3', '4', '5'], f'unexpected active source manifest: {source_ids}'
+        anime_salt_map = 'dist/backend/sources/animesalt-data/anilist-to-animesalt.json'
+        anime_salt_license = 'dist/backend/sources/animesalt-data/LICENSE.txt'
+        assert anime_salt_map in names, 'the compiled AniList-to-AnimeSalt identity map must ship in the runtime archive'
+        assert anime_salt_license in names, 'the bundled identity map must retain its upstream MIT license notice'
+        assert archive.getinfo(anime_salt_map).file_size > 50_000, 'the identity map archive entry is unexpectedly empty or truncated'
+        license_text = archive.read(anime_salt_license).decode('utf-8')
+        assert 'MIT License' in license_text and 'nyyrox2/Zenkai' in license_text, 'upstream identity-map attribution is missing'
 
     env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(port), ELFURA_CLUSTER_WORKERS='2', ELFURA_RESOLVER_URL='http://127.0.0.1:1')
     for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):

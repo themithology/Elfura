@@ -17,6 +17,8 @@ import { approvedSourceIds } from '../../dist/backend/sources/index.js';
 const AUDIT_LANG = process.env.AUDIT_LANG || '';
 const EXPECT_LANG = process.env.AUDIT_EXPECT_LANG || '';
 const TMDB_ID = process.env.AUDIT_TMDB || '65942';
+const ANILIST_ID = process.env.AUDIT_ANILIST || '';
+if (ANILIST_ID && !/^\d{1,12}$/.test(ANILIST_ID)) throw new Error('AUDIT_ANILIST must be a numeric AniList ID');
 const TYPE = (process.env.AUDIT_TYPE || 'tv').trim().toLowerCase() === 'movie' ? 'movie' : 'tv';
 const SEASON = process.env.AUDIT_SEASON || '1';
 const EPISODE = process.env.AUDIT_EPISODE || '1';
@@ -285,7 +287,8 @@ async function resolveSource(sourceId) {
   const seasonQuery = TYPE === 'tv' ? `&s=${SEASON}&e=${EPISODE}` : '';
   // 'combined' = the real user path: no source filter, both adapters race.
   const sourceQuery = sourceId === 'combined' ? '' : `&source=${sourceId}`;
-  const playbackUrl = `${apiBase}/api/v1/playback?type=${TYPE}&tmdb=${TMDB_ID}${seasonQuery}${sourceQuery}${AUDIT_LANG ? `&lang=${encodeURIComponent(AUDIT_LANG)}` : ''}`;
+  const anilistQuery = ANILIST_ID ? `&anilist=${encodeURIComponent(ANILIST_ID)}` : '';
+  const playbackUrl = `${apiBase}/api/v1/playback?type=${TYPE}&tmdb=${TMDB_ID}${seasonQuery}${sourceQuery}${anilistQuery}${AUDIT_LANG ? `&lang=${encodeURIComponent(AUDIT_LANG)}` : ''}`;
   const t0 = performance.now();
   const res = await fetchWithTimeout(playbackUrl);
   const resolveMs = Math.round(performance.now() - t0);

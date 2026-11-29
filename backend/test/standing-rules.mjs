@@ -135,8 +135,14 @@ rule('the player aborts before the media node does', () => {
 
 /* ── other standing decisions ─────────────────────────────────────────────── */
 
-rule('the embed takes no client-facing AniList parameter', () => {
-  assert.doesNotMatch(read('src/embed.ts'), /anilist/i, 'plain /embed/tv/<tmdbId> only');
+rule('AniList episode overrides stay separate from TMDB route episodes', () => {
+  const schema = read('src/core/params.ts');
+  assert.match(schema, /key: 'anilistEpisode'/, 'the iframe URL schema exposes an AniList episode field');
+  assert.match(schema, /absolute AniList series episode number/, 'the field is not a TMDB episode offset');
+  const player = read('src/core/player.ts');
+  assert.match(player, /searchParams\.set\('anilistEpisode'/, 'playback requests carry the separate number');
+  const source = read('backend/src/sources/animesalt.ts');
+  assert.match(source, /query\.anilistEpisode \?\? episode/, 'Source 5 uses AniList numbering when supplied');
 });
 
 rule('playback tokens stay stateless HMAC', () => {

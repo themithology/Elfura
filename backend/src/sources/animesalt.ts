@@ -1,6 +1,10 @@
 // @ts-nocheck
 import { isSafeUpstreamUrl } from '../security.js';
 import { sourceEnv } from './index.js';
+import {
+  animeSaltEpisodeRouteFromAniList,
+  createAnimeSaltAniListResolver,
+} from './animesalt-identity.js';
 
 /** Source 5 is an anime-episode adapter; upstream identities stay server-side. */
 export const ANIMESALT_SOURCE_ID = 'source-5';
@@ -35,11 +39,6 @@ function normalizeTitle(value) {
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
     .replace(/\s+/g, ' ');
-}
-
-export function animesaltTitleSlug(title) {
-  const slug = normalizeTitle(title).replace(/ /g, '-');
-  return slug.length >= 2 && slug.length <= 120 ? slug : null;
 }
 
 export function animesaltMatchesEpisodeTitle(html, expected) {
@@ -160,6 +159,7 @@ export function createAnimesaltAdapter(options = {}) {
   const enabled = options.enabled ?? (() => (env.ELFURA_ANIMESALT_ENABLED ?? '1') !== '0');
   const fetchPage = options.fetchPage ?? defaultFetchPage;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const resolveAniListIdentity = options.resolveAniListIdentity ?? createAnimeSaltAniListResolver(fetchImpl);
 
   return {
     id: ANIMESALT_SOURCE_ID,
@@ -174,12 +174,14 @@ export function createAnimesaltAdapter(options = {}) {
         note(query, started, reason, false);
         return empty();
       };
+      const season = query.season ?? 1;
       const episode = query.episode ?? 1;
       if (
         !enabled() ||
         query.type !== 'tv' ||
         !/^\d{1,12}$/.test(String(query.tmdbId)) ||
-        (query.season ?? 1) !== 1 ||
+        !Number.isSafeInteger(season) ||
+        season !== 1 ||
         !Number.isSafeInteger(episode) ||
         episode < 1 ||
         episode > 5000
@@ -199,38 +201,42 @@ export function createAnimesaltAdapter(options = {}) {
         ) {
           return finishEmpty('not-confirmed-japanese-animation');
         }
-        // A catalogue can use TMDB's original title instead of its localized name.
-        // Keep this alias list to two routes so discovery stays within its deadline.
-        const slugs = [...new Set([meta.rawTitle, meta.originalTitle, query.title]
-          .filter((title) => typeof title === 'string' && title.trim())
-          .map((title) => animesaltTitleSlug(title))
-          .filter(Boolean))].slice(0, 2);
         const episodeName = meta.episodeName ?? '';
-        if (!slugs.length || !episodeName) return finishEmpty('metadata-unavailable');
+        if (!episodeName) return finishEmpty('metadata-unavailable');
+
+        // Resolve identity from the supplied TMDB ID and season, then follow the
+        // maintained AniList → AnimeSalt crosswalk. Titles are used only to
+        // verify the selected episode page; they never form a discovery URL.
+        stage = 'tmdb-id-mapping';
+        const rawAniListId = query.anilistId === undefined || query.anilistId === null
+          ? ''
+          : String(query.anilistId).trim();
+        if (rawAniListId && !/^\d{1,12}$/.test(rawAniListId)) {
+          return finishEmpty('invalid-anilist-id');
+        }
+        const tmdbSeasonId = meta.seasons?.find((item) => item.seasonNumber === season)?.tmdbSeasonId;
+        const anilistId = rawAniListId || await resolveAniListIdentity(String(query.tmdbId), tmdbSeasonId, signal);
+        if (!anilistId) return finishEmpty('tmdb-id-unmapped-or-ambiguous');
+        // Keep AniList's absolute series episode separate from TMDB's season-local episode.
+        const absoluteAniListEpisode = query.anilistEpisode ?? episode;
+        const route = animeSaltEpisodeRouteFromAniList(anilistId, episode, absoluteAniListEpisode);
+        if (!route) return finishEmpty('anilist-id-unmapped-or-ambiguous');
 
         stage = 'episode-page';
-        let pageHtml = '';
-        let pageMiss = 'episode-page-unavailable';
-        for (const slug of slugs) {
-          try {
-            const page = await fetchPage(`${ANIMESALT_SITE_ORIGIN}/episode/${slug}-1x${episode}/`, signal);
-            if (!page || page.status !== 200 || !page.text) {
-              pageMiss = page?.status ? `episode-page-http-${page.status}` : 'episode-page-unavailable';
-              continue;
-            }
-            if (!animesaltMatchesEpisodeTitle(page.text, episodeName)) {
-              pageMiss = 'episode-title-unconfirmed';
-              continue;
-            }
-            pageHtml = page.text;
-            break;
-          } catch (error) {
-            if (signal.aborted) throw error;
-            pageMiss = 'episode-page-unavailable';
-          }
+        let page;
+        try {
+          page = await fetchPage(`${ANIMESALT_SITE_ORIGIN}/episode/${route.slug}/`, signal);
+        } catch (error) {
+          if (signal.aborted) throw error;
+          return finishEmpty('episode-page-unavailable');
         }
-        if (!pageHtml) return finishEmpty(pageMiss);
-
+        if (!page || page.status !== 200 || !page.text) {
+          return finishEmpty(page?.status ? `episode-page-http-${page.status}` : 'episode-page-unavailable');
+        }
+        if (!animesaltMatchesEpisodeTitle(page.text, episodeName)) {
+          return finishEmpty('episode-title-unconfirmed');
+        }
+        const pageHtml = page.text;
         stage = 'player-frame';
         const player = animesaltFindPlayer(pageHtml);
         if (!player) return finishEmpty('player-frame-unavailable');

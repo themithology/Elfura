@@ -737,7 +737,7 @@ export class ElfuraPlayer {
         url.searchParams.set('type', mediaType);
         url.searchParams.set('tmdb', String(cfg.tmdb));
         if (cfg.anilist) url.searchParams.set('anilist', String(cfg.anilist));
-        if (cfg.anilist && cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
+        if (cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
         if (mediaType === 'tv') {
           url.searchParams.set('s', String(cfg.season ?? 1));
           url.searchParams.set('e', String(cfg.episode ?? 1));
@@ -1408,7 +1408,7 @@ export class ElfuraPlayer {
       apiUrl.searchParams.set('type', cfg.mediaType || (cfg.anilist ? 'tv' : 'movie'));
       apiUrl.searchParams.set('tmdb', String(cfg.tmdb));
       if (cfg.anilist) apiUrl.searchParams.set('anilist', String(cfg.anilist));
-      if (cfg.anilist && cfg.anilistEpisode !== undefined) apiUrl.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
+      if (cfg.anilistEpisode !== undefined) apiUrl.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
       if ((cfg.mediaType || (cfg.anilist ? 'tv' : 'movie')) === 'tv') {
         apiUrl.searchParams.set('s', String(cfg.season ?? 1));
         apiUrl.searchParams.set('e', String(cfg.episode ?? 1));
@@ -2713,6 +2713,60 @@ export class ElfuraPlayer {
     this.emit('nextEpisodeReady', next);
   }
 
+  /**
+   * Translate a target TMDB episode to AniList's absolute series episode index.
+   * The configured value anchors the currently selected TMDB episode. Within a
+   * season, the offset is direct; across seasons, TMDB's episode counts provide
+   * the series-position delta when metadata is available.
+   */
+  private anilistEpisodeForTarget(targetSeason: number, targetEpisode: number): number | undefined {
+    const cfg = this.input.config;
+    const currentAniListEpisode = Number(cfg.anilistEpisode);
+    if (!Number.isSafeInteger(currentAniListEpisode) || currentAniListEpisode < 1 || currentAniListEpisode > 5000) {
+      return undefined;
+    }
+
+    const currentSeason = Math.max(1, Math.floor(Number(cfg.season ?? this.mediaInfo?.season ?? 1)));
+    const currentEpisode = Math.max(1, Math.floor(Number(cfg.episode ?? this.mediaInfo?.episode ?? 1)));
+    const season = Math.max(1, Math.floor(Number(targetSeason) || 1));
+    const episode = Math.max(1, Math.floor(Number(targetEpisode) || 1));
+    let episodeDelta: number;
+
+    if (season === currentSeason) {
+      episodeDelta = episode - currentEpisode;
+    } else {
+      const cachedSeasons = [...this.seasonCatalogCache.values()]
+        .find((catalog) => Array.isArray(catalog.seasons) && catalog.seasons.length > 0)?.seasons;
+      const seasons = this.mediaInfo?.seasons?.length ? this.mediaInfo.seasons : cachedSeasons ?? [];
+      const episodeCounts = new Map<number, number>();
+      for (const item of seasons) {
+        if (
+          Number.isSafeInteger(item.seasonNumber) && item.seasonNumber >= 1 &&
+          Number.isSafeInteger(item.episodeCount) && item.episodeCount >= 0
+        ) {
+          episodeCounts.set(item.seasonNumber, item.episodeCount);
+        }
+      }
+      const seriesEpisodeNumber = (seasonNumber: number, episodeNumber: number): number | null => {
+        if (!episodeCounts.has(seasonNumber)) return null;
+        let absolute = episodeNumber;
+        for (let previousSeason = 1; previousSeason < seasonNumber; previousSeason++) {
+          const count = episodeCounts.get(previousSeason);
+          if (count === undefined) return null;
+          absolute += count;
+        }
+        return absolute;
+      };
+      const currentOrdinal = seriesEpisodeNumber(currentSeason, currentEpisode);
+      const targetOrdinal = seriesEpisodeNumber(season, episode);
+      if (currentOrdinal === null || targetOrdinal === null) return undefined;
+      episodeDelta = targetOrdinal - currentOrdinal;
+    }
+
+    const resolved = currentAniListEpisode + episodeDelta;
+    return Number.isSafeInteger(resolved) && resolved >= 1 && resolved <= 5000 ? resolved : undefined;
+  }
+
   private async prewarmNextEpisode(): Promise<void> {
     const cfg = this.input.config;
     if (!cfg.tmdb || this.destroyed) return;
@@ -2731,12 +2785,10 @@ export class ElfuraPlayer {
       apiUrl.searchParams.set('tmdb', String(cfg.tmdb));
       apiUrl.searchParams.set('s', String(target.season));
       apiUrl.searchParams.set('e', String(target.episode));
-      if (cfg.anilist) {
-        apiUrl.searchParams.set('anilist', String(cfg.anilist));
-        if (cfg.anilistEpisode !== undefined) {
-          const anilistOffset = cfg.anilistEpisode - Number(cfg.episode ?? 1);
-          apiUrl.searchParams.set('anilistEpisode', String(Math.max(1, target.episode + anilistOffset)));
-        }
+      if (cfg.anilist) apiUrl.searchParams.set('anilist', String(cfg.anilist));
+      const targetAniListEpisode = this.anilistEpisodeForTarget(target.season, target.episode);
+      if (targetAniListEpisode !== undefined) {
+        apiUrl.searchParams.set('anilistEpisode', String(targetAniListEpisode));
       }
       if (cfg.source) apiUrl.searchParams.set('source', String(cfg.source));
       const prefLang =
@@ -2822,7 +2874,8 @@ export class ElfuraPlayer {
     // Re-selecting the current episode is not an episode change and must not
     // erase a deliberate resume point or emit a misleading host notification.
     if (cfg.mediaType === 'tv' && previous.season === season && previous.episode === episode) return;
-    const anilistEpisodeOffset = cfg.anilistEpisode === undefined ? null : cfg.anilistEpisode - Number(cfg.episode ?? 1);
+    const hasAniListEpisodeOverride = cfg.anilistEpisode !== undefined;
+    const nextAniListEpisode = this.anilistEpisodeForTarget(season, episode);
     const pre = this.prewarmedNext;
     const generation = ++this.episodeGeneration;
 
@@ -2856,7 +2909,10 @@ export class ElfuraPlayer {
     cfg.mediaType = 'tv';
     cfg.season = season;
     cfg.episode = episode;
-    if (anilistEpisodeOffset !== null) cfg.anilistEpisode = Math.max(1, episode + anilistEpisodeOffset);
+    if (hasAniListEpisodeOverride) {
+      if (nextAniListEpisode !== undefined) cfg.anilistEpisode = nextAniListEpisode;
+      else delete cfg.anilistEpisode;
+    }
     cfg.title = undefined;
     cfg.intro = undefined;
     cfg.outro = undefined;
@@ -2878,6 +2934,7 @@ export class ElfuraPlayer {
         for (const key of ['episode', 'e', 'ep']) if ((isQueryEmbed && key === 'e') || nextUrl.searchParams.has(key)) nextUrl.searchParams.set(key, String(episode));
         // A start offset belongs only to the episode for which it was supplied.
         for (const key of ['t', 'start', 'starttime', 'seek']) nextUrl.searchParams.delete(key);
+        for (const key of ['anilistEpisode', 'anilist_ep', 'anilistepisode']) nextUrl.searchParams.delete(key);
         if (cfg.anilistEpisode !== undefined) nextUrl.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
         window.history.replaceState(null, '', nextUrl);
       }
@@ -2890,6 +2947,8 @@ export class ElfuraPlayer {
       tmdbId: String(cfg.tmdb ?? this.mediaInfo?.tmdbId ?? ''),
       season,
       episode,
+      ...(cfg.anilist ? { anilistId: String(cfg.anilist) } : {}),
+      ...(cfg.anilistEpisode !== undefined ? { anilistEpisode: cfg.anilistEpisode } : {}),
       previous,
     });
 
@@ -3564,7 +3623,7 @@ export class ElfuraPlayer {
           url.searchParams.set('type', cfg.mediaType || (cfg.anilist ? 'tv' : 'movie'));
           url.searchParams.set('tmdb', String(cfg.tmdb));
           if (cfg.anilist) url.searchParams.set('anilist', String(cfg.anilist));
-          if (cfg.anilist && cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
+          if (cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
           if ((cfg.mediaType || (cfg.anilist ? 'tv' : 'movie')) === 'tv') { url.searchParams.set('s', String(cfg.season ?? 1)); url.searchParams.set('e', String(cfg.episode ?? 1)); }
           url.searchParams.set('source', group);
           if (this.desiredAudioLang) url.searchParams.set('lang', this.desiredAudioLang);

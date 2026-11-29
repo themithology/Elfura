@@ -28,12 +28,12 @@ try {
     window.playerMessages=[];
     const frame=document.getElementById('player');
     window.addEventListener('message',e=>{if(e.origin===location.origin && e.source===frame.contentWindow && e.data?.__elfura===1)window.playerMessages.push(e.data)});
-    frame.src='/embed/tv/1399/1/1?autoplay=1&muted=1&autoplayNextEp=0&lang=hi&t=25&origin='+encodeURIComponent(location.origin);
+    frame.src='/embed/tv/1399/1/1?autoplay=1&muted=1&autoplayNextEp=0&lang=hi&t=25&anilistEpisode=13&origin='+encodeURIComponent(location.origin);
   </script></body></html>`}));
   await page.route('**/api/v1/playback**',async route=>{
     const url=new URL(route.request().url());
     const season=Number(url.searchParams.get('s')||1), episode=Number(url.searchParams.get('e')||1);
-    playbackRequests.push({season,episode,source:url.searchParams.get('source')});
+    playbackRequests.push({season,episode,anilistEpisode:url.searchParams.get('anilistEpisode'),source:url.searchParams.get('source')});
     if(season===1 && episode===3) await sleep(900); // late prewarm, for race regression
     const source=(i)=>({id:`source-${i}:${season}:${episode}`,sourceId:`source-${i}`,label:`Source ${i}`,type:'hls',url:`/fixture/s${season}e${episode}/source${i}/movie.m3u8`,quality:'auto',fingerprint:`s${season}e${episode}-${i}`,audioLang:i===3?'en':'hi',availableAudioLangs:[i===3?'en':'hi'],audioTracks:[],subtitles:[]});
     const sources=[source(1),source(2),source(3)];
@@ -54,6 +54,8 @@ try {
   await frame.waitForFunction(()=>window.__elfura?.player?.video?.readyState>=2 && window.__elfura.player.getNextEpisodeTarget()?.episode===2,null,{timeout:30000});
   await frame.evaluate(()=>{const v=window.__elfura.player.video;v.currentTime=70;v.dispatchEvent(new Event('timeupdate'));});
   await frame.waitForFunction(()=>window.__elfura.player.prewarmedNext?.episode===2,null,{timeout:15000});
+  assert(playbackRequests.some(r=>r.season===1&&r.episode===1&&r.anilistEpisode==='13'), 'initial request must carry the AniList episode independently');
+  assert(playbackRequests.some(r=>r.season===1&&r.episode===2&&r.anilistEpisode==='14'), 'same-season navigation must advance the AniList episode separately');
   step='click prewarmed next with preferred audio';
   await frame.waitForFunction(()=>document.querySelector('.elf-next-ep-wrap')?.dataset.visible==='true',null,{timeout:7000});
   await frame.locator('.elf-next-ep-btn').click({force:true});
@@ -63,11 +65,12 @@ try {
   assert(second.time<5,`prewarmed episode started at old time: ${JSON.stringify(second)}`);
   assert.equal(second.lang,'hi');assert.equal(second.path,'/embed/tv/1399/1/2');
   assert(!new URLSearchParams(second.search).has('t'),'old start offset survived navigation');
+  assert.equal(new URLSearchParams(second.search).get('anilistEpisode'),'14','iframe URL must track the absolute AniList episode');
   await page.waitForFunction(()=>window.playerMessages.filter(m=>m.name==='episodeChange').length===1);
   let changes=await page.evaluate(()=>window.playerMessages.filter(m=>m.name==='episodeChange'));
-  assert.deepEqual(changes[0].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:2,previous:{season:1,episode:1}});
+  assert.deepEqual(changes[0].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:2,anilistEpisode:14,previous:{season:1,episode:1}});
   assert.equal(changes[0].v,1);assert.equal(changes[0].kind,'event');
-  assert.deepEqual(Object.keys(changes[0].data).sort(),['episode','mediaType','previous','season','tmdbId']);
+  assert.deepEqual(Object.keys(changes[0].data).sort(),['anilistEpisode','episode','mediaType','previous','season','tmdbId']);
   step='same-episode source switch preserves position';
   await frame.evaluate(()=>{window.__elfura.player.video.currentTime=14;});
   await frame.evaluate(()=>window.__elfura.player.setSource('source-2'));
@@ -93,9 +96,10 @@ try {
   assert(fourth.time<5,`selected episode inherited time: ${JSON.stringify(fourth)}`);
   assert.equal(fourth.lang,'en','last selected language must beat the original embed language');
   assert.notEqual(fourth.pre,3,'stale prewarm must not win after navigation');
+  assert.equal(new URLSearchParams(fourth.search).get('anilistEpisode'),'16','selector navigation must preserve the AniList/TMDB episode delta');
   await page.waitForFunction(()=>window.playerMessages.filter(m=>m.name==='episodeChange').length===2);
   changes=await page.evaluate(()=>window.playerMessages.filter(m=>m.name==='episodeChange'));
-  assert.deepEqual(changes[1].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:4,previous:{season:1,episode:2}});
+  assert.deepEqual(changes[1].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:4,anilistEpisode:16,previous:{season:1,episode:2}});
   step='auto advance';
   await frame.evaluate(()=>{const p=window.__elfura.player;p.config.autoplayNextEp=true;p.video.currentTime=65;p.video.dispatchEvent(new Event('ended'));});
   await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.episode===5&&p.currentSource?.url.includes('/s1e5/')&&p.video.readyState>=2},null,{timeout:20000});
@@ -103,14 +107,14 @@ try {
   assert((await frame.evaluate(()=>window.__elfura.player.video.currentTime))<5,'auto-next must start from zero');
   await page.waitForFunction(()=>window.playerMessages.filter(m=>m.name==='episodeChange').length===3);
   changes=await page.evaluate(()=>window.playerMessages.filter(m=>m.name==='episodeChange'));
-  assert.deepEqual(changes[2].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:5,previous:{season:1,episode:4}});
+  assert.deepEqual(changes[2].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:5,anilistEpisode:17,previous:{season:1,episode:4}});
   step='host loadEpisode command';
   await page.evaluate(()=>document.querySelector('#player').contentWindow.postMessage({__elfura:1,v:1,kind:'cmd',name:'loadEpisode',data:{season:2,episode:1},reqId:'episode-test'},location.origin));
   await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.season===2&&p.config.episode===1&&p.currentSource?.url.includes('/s2e1/')&&p.video.readyState>=2},null,{timeout:20000});
   await page.waitForFunction(()=>window.playerMessages.some(m=>m.kind==='ack'&&m.reqId==='episode-test'&&m.ok));
   changes=await page.evaluate(()=>window.playerMessages.filter(m=>m.name==='episodeChange'));
   assert.equal(changes.length,4);
-  assert.deepEqual(changes[3].data,{mediaType:'tv',tmdbId:'1399',season:2,episode:1,previous:{season:1,episode:5}});
+  assert.deepEqual(changes[3].data,{mediaType:'tv',tmdbId:'1399',season:2,episode:1,anilistEpisode:18,previous:{season:1,episode:5}});
   assert((await frame.evaluate(()=>window.__elfura.player.video.currentTime))<5);
   console.log('::notice title=EpisodeTransition::'+JSON.stringify({ok:true,prewarmedTime:second.time,selectedTime:fourth.time,events:changes.map(x=>x.data)}));
 } catch(error) {

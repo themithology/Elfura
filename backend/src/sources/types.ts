@@ -24,6 +24,7 @@ export interface SourceQuery {
   type: 'movie' | 'tv';
   tmdbId: string;
   anilistId?: string;
+  /** AniList's absolute series episode for the current TMDB season-local episode. */
   anilistEpisode?: number;
   /** When present, adapters append lane-level diagnostics for /api/v1/diagnostics. */
   diag?: DiagEntry[];
@@ -49,6 +50,7 @@ export interface SourceQuery {
     releaseDate?: string;
     latestDate?: string;
     originalLanguage?: string;
+    seasons?: Array<{ seasonNumber: number; episodeCount: number; tmdbSeasonId?: number }>;
     imdbId?: string | null;
   }>;
   signal?: AbortSignal;

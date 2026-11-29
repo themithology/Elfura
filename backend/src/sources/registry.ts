@@ -447,7 +447,8 @@ export class SourceRegistry {
         const singleSource = typeof params.sourceId === 'string' && params.sourceId.length > 0;
         const requestedAdapter = singleSource ? this.adapters.find(adapter => adapter.id === params.sourceId) : null;
         const requestedDiscoveryMs = Number(requestedAdapter?.discoveryTimeoutMs ?? 0);
-        const singleSourceFloorMs = params.anilistId ? 7_000 : SINGLE_SOURCE_BUDGET_MS;
+        const hasAniListRouteHint = Boolean(params.anilistId || params.anilistEpisode !== undefined);
+        const singleSourceFloorMs = hasAniListRouteHint ? 7_000 : SINGLE_SOURCE_BUDGET_MS;
         // A focused recovery request must honor a provider's declared cold-discovery
         // window. Source 2 measured 7.4s on a cold title, longer than the old 6.5s
         // focused deadline, so a cold response could be cut off before it arrived.
@@ -456,7 +457,7 @@ export class SourceRegistry {
             Number.isFinite(requestedDiscoveryMs) ? Math.min(20_000, requestedDiscoveryMs) : 0,
         );
         const deadline = resolveStartedAt +
-            (lateOnly ? 2_200 : singleSource ? singleSourceBudgetMs : params.anilistId ? 7_000 : resolveBudgetMs());
+            (lateOnly ? 2_200 : singleSource ? singleSourceBudgetMs : hasAniListRouteHint ? 7_000 : resolveBudgetMs());
         // Fairness window for the adapter race (see EARLY_GRACE_MS / MIN_JOIN_MS).
         const remaining = () => Math.max(0, deadline - Date.now());
         const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));

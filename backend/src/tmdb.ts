@@ -13,6 +13,8 @@ export interface SeasonSummary {
   seasonNumber: number;
   name: string;
   episodeCount: number;
+  /** TMDB's stable internal season ID, used by exact cross-provider crosswalks. */
+  tmdbSeasonId?: number;
 }
 
 export interface EpisodeItem {
@@ -434,6 +436,9 @@ export async function fetchTmdbMetadata(
                     ? s.name.trim()
                     : `Season ${Number(s?.season_number)}`,
                 episodeCount: Math.max(0, Number(s?.episode_count) || 0),
+                ...(Number.isSafeInteger(Number(s?.id)) && Number(s?.id) > 0
+                  ? { tmdbSeasonId: Number(s?.id) }
+                  : {}),
               }))
               .filter((s) => Number.isFinite(s.seasonNumber) && s.seasonNumber >= 1)
               .sort((a, b) => a.seasonNumber - b.seasonNumber)
@@ -556,6 +561,9 @@ export async function fetchTmdbSeasonEpisodes(
                     ? s.name.trim()
                     : `Season ${Number(s?.season_number)}`,
                 episodeCount: Math.max(0, Number(s?.episode_count) || 0),
+                ...(Number.isSafeInteger(Number(s?.id)) && Number(s?.id) > 0
+                  ? { tmdbSeasonId: Number(s?.id) }
+                  : {}),
               }))
               .filter((s) => Number.isFinite(s.seasonNumber) && s.seasonNumber >= 1)
               .sort((a, b) => a.seasonNumber - b.seasonNumber)

@@ -98,7 +98,8 @@ Key parameters (full list: `Elfura.schemaDocs()`):
 | Param | Type | Example | Purpose |
 |---|---|---|---|
 | `tmdb` | id | `94605` | TMDB ID used by the standard playback sources |
-| `anilist` | id | `16498` | Optional anime identity retained for episode mapping; all active source adapters resolve from TMDB |
+| `anilist` | id | `16498` | Optional explicit AniList identity for Source 5; otherwise a unique TMDB-to-AniList crosswalk is required |
+| `anilistEpisode` | int | `13` | AniList's absolute series episode number for the current TMDB season/episode; Source 5 uses it for route lookup (defaults to the TMDB episode) |
 | `mediaType` | enum | `tv` | `movie` or `tv` (also accepts `?type=movie\|tv` or `/embed/tv/:id/:s/:e`) |
 | `season` / `episode` | int | `s=1&e=1` | 1-based season & episode for `tv` playback |
 | `source` | id | `source-1` | pin a preferred uniform source adapter |
@@ -216,6 +217,14 @@ code-split and fetched only when needed.
         allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
 ```
 
+For anime playback, the iframe route's `season` and `episode` are TMDB values.
+When TMDB's episode number differs from AniList's series-wide episode number,
+keep the TMDB path and add `anilistEpisode` as a query parameter, for example:
+`/embed/tv/<tmdbId>/1/1?anilist=<aniListId>&anilistEpisode=13`. The number `13`
+is illustrative: supply the AniList episode corresponding to that exact TMDB
+episode. Add `anilist=<id>` too when the automatic TMDB-to-AniList identity is
+ambiguous; if it is unique, the ID can be omitted.
+
 Versioned envelope, origin-locked in both directions:
 
 ```js
@@ -249,16 +258,17 @@ place. A host can update its episode highlight or URL without reloading it:
     const msg = event.data;
     if (!msg || msg.__elfura !== 1 || msg.v !== 1 ||
         msg.kind !== 'event' || msg.name !== 'episodeChange') return;
-    const { tmdbId, season, episode, previous } = msg.data;
-    console.log('Now selected:', tmdbId, season, episode, 'previous:', previous);
+    const { tmdbId, season, episode, anilistId, anilistEpisode, previous } = msg.data;
+    console.log('Now selected:', tmdbId, season, episode, anilistId, anilistEpisode, 'previous:', previous);
     // Update your episode selector or use history.replaceState here.
   });
 </script>
 ```
 
-The payload is `{ mediaType: 'tv', tmdbId: '1399', season: 1, episode: 2,
-previous: { season: 1, episode: 1 } }`. It contains no playback tokens or
-stream URLs. `origin` in the iframe URL must be the **host page's** exact
+The payload includes `{ mediaType: 'tv', tmdbId: '1399', season: 1,
+episode: 2, previous: { season: 1, episode: 1 } }`; when provided, it also
+includes `anilistId` and the separate absolute `anilistEpisode` for that item.
+It contains no playback tokens or stream URLs. `origin` in the iframe URL must be the **host page's** exact
 origin; omit it only when the host's origin is reliably available in the
 referrer. Keep `postMessage` enabled. The SDK alternative is
 `createHostClient(iframe, playerOrigin).on('episodeChange', callback)`.
@@ -272,7 +282,7 @@ Elfura maintains a strict separation between **Part 1 (`src/`)** and **Part 2 (`
 - **Clean TMDB Embed URLs:**
   - Movie: `/embed/movie/:tmdbId` or `/embed?tmdb=:tmdbId&type=movie`
   - TV Episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`
-  - TV/anime episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`; optional AniList fields only preserve caller-provided episode identity/offsets.
+  - TV/anime episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`. The path's `season` and `episode` remain TMDB values; optionally add `anilist=<id>` and `anilistEpisode=<absolute AniList episode number>` when identity or numbering differs.
 - **Single Uniform Endpoint (`GET/POST /api/v1/playback`):** Resolves TMDB metadata (from your self-hosted `TMDB_API_BASE`) + modular `SourceAdapter` streams into one uniform schema with zero upstream provider names or raw CDN URLs exposed, wrapped in an **AES-256-GCM Sealed Playback Envelope** (`X-Elfura-Envelope: 1`) so DevTools Network Preview and copied cURL commands only see ciphertext.
 - **Smart Hybrid Stream Relay (`GET /api/v1/stream?t=<ticket>`, `RELAY_MODE=hybrid`):** Encrypts upstream URLs and required `Referer`/`Origin` headers inside AES-256-GCM tickets, always relays manifests/subtitles/keys and header-locked or source-identifying streams in memory with zero disk writes, and offloads verified anonymous CORS-safe HTTPS video segments directly to edge CDNs (keeping Cloudflare Proxy & 2 GB RAM Pterodactyl containers safe at scale, with automatic `&p=1` backend-tunnel failover if a viewer's ISP blocks an external CDN).
 - **Pterodactyl Ready (`elfura-pterodactyl.zip`):** [Download the deployment ZIP](https://github.com/themithology/Elfura/blob/arena/46d1e7b8-elfura/elfura-pterodactyl.zip?raw=1), upload it to `/home/container` in Pterodactyl's **Files** tab, and click **Unarchive** (flat-root archive — extracts directly into `/home/container` with pre-built `dist/` and zero heavy `node_modules`). Edit `.env` (or Startup variables) with `ELFURA_SECRET`, `TMDB_API_BASE`, and `ALLOWED_ORIGINS`, then click **Start**.
@@ -458,6 +468,6 @@ Five adapters are registered for production traffic: `source-1` (Citadel/RiveStr
 
 The source website check and operator health panel are scoped to the same five adapters. Sources 1–4 use Node networking by default. Source 5 uses optional `wreq-js@3.2.0` for the catalogue page's TLS fingerprint; if the package is missing, it falls back to Node fetch and may not pass the upstream challenge. An optional Lovable Dumb Broker is available for source-adapter catalogue/discovery requests when both `BROKER_URL` and `FETCH_KEY` are set on the resolver (or the local resolving process). It is off by default; partial or invalid configuration fails closed for broker-eligible requests. The key is sent only as `x-key` over HTTPS and must remain server-side. Requests that explicitly require `redirect: manual` or `redirect: error` stay direct because Dumb Broker follows redirects. TMDB credentials, media-URL liveness checks, browser traffic, and `/api/v1/stream` remain direct; no global fetch interceptor or proxy pool is installed.
 
-Source 5 only attempts TV season 1 when TMDB confirms Japanese animation and the exact episode title matches the page; movies, other seasons, uncertain identity, unsafe player frames, and unsafe manifest URLs fail closed. It does not add client parameters or alter AniList navigation. The previous live qualification passed once (run [46179684881](https://github.com/themithology/Elfura/actions/runs/46179684881)) after two earlier live failures, so it is not a stability guarantee. The separate approved-source baseline (run [46177473879](https://github.com/themithology/Elfura/actions/runs/46177473879)) still had two unresolved relay-byte failures; Source 5 does not claim to fix them.
+Source 5 only attempts TV season 1 when TMDB confirms Japanese animation and the exact episode title matches the page; movies, other seasons, uncertain identity, unsafe player frames, and unsafe manifest URLs fail closed. The embed accepts optional `anilist` and `anilistEpisode` inputs: the first can disambiguate identity, while the second supplies AniList's absolute episode number independently of TMDB's season-local number. They do not add or prioritize a source. The previous live qualification passed once (run [46179684881](https://github.com/themithology/Elfura/actions/runs/46179684881)) after two earlier live failures, so it is not a stability guarantee. The separate approved-source baseline (run [46177473879](https://github.com/themithology/Elfura/actions/runs/46177473879)) still had two unresolved relay-byte failures; Source 5 does not claim to fix them.
 
 Website attribution and banning use the browser's `Referer` origin on embed requests. This is best-effort, not authentication: referrers can be absent or spoofed, direct API users are not covered, and already-playing streams are not immediately disconnected. Missing referrers appear as unknown. Use proper authenticated, origin-bound integration credentials and network policy if strong access control is required.
