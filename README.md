@@ -42,16 +42,15 @@ Playback tokens use one shared secret. Configure a stable `ELFURA_SECRET` for
 Roxy login and tokens that survive restarts; if it is absent, cluster mode uses
 a private per-boot key and keeps the Roxy login disabled.
 
-For source discovery, prefer a configured `ELFURA_RESOLVER_URL`. If none is
-configured, `cluster.js` starts one private resolver by default so source
-coalescing and per-title cooldowns are shared instead of duplicated by the web
-workers. Set `ELFURA_CLUSTER_SHARED_RESOLVER=0` (or explicitly set
-`ELFURA_RESOLVER_AUTOSTART=0`) only if you intentionally want each worker to
-resolve locally; that makes cooldowns process-local and can repeat provider
-requests. `ELFURA_CLUSTER_SHARED_RESOLVER=1` overrides that opt-out. The legacy
-single-process `node index.js` still uses `ELFURA_RESOLVER_AUTOSTART=1` to opt
-into an additional resolver. This app serves
-ordinary HTTP (no WebSocket routes).
+For a single-server install, source discovery runs inside the HTTP workers by
+default; `node cluster.js` does **not** start a separate resolver process or
+require another port. Each worker keeps its own source health/cache state. If
+you deliberately want an extra shared resolver process on the same host, set
+`ELFURA_CLUSTER_SHARED_RESOLVER=1`. For a separately hosted resolver, configure
+`ELFURA_RESOLVER_URL` on the media server and run `node index.js --resolver` on
+the private resolver host. The legacy single-process `node index.js` also
+resolves locally by default; `ELFURA_RESOLVER_AUTOSTART=1` opts into an extra
+resolver child there. This app serves ordinary HTTP (no WebSocket routes).
 
 ### Public landing site
 
@@ -301,19 +300,22 @@ The project is **one build** that runs in **two roles**. You deploy the same
 `elfura-pterodactyl.zip` either once or twice depending on how much isolation you
 want. There is no separate resolver package to download.
 
-| Role | Command | Does | Never does |
+| Role | Command | Does | Notes |
 | --- | --- | --- | --- |
-| **Media server (clustered)** | `node cluster.js` | Two HTTP workers serve embeds, player, relay and catalogue; primary shares admin state and rate limits | Scrapes providers (when a resolver is configured) |
-| **Media server (single process)** | `node index.js` | Legacy one-process deployment | — |
-| **Resolver** | `node index.js --resolver` | Scrapes providers, keeps per-source health, answers `/resolver/api/*` | Serves video, serves embeds, exposes a player |
+| **Media server (clustered)** | `node cluster.js` | Two HTTP workers serve embeds, player, relay, catalogue and resolve sources locally by default | No resolver child or extra port by default; primary shares admin state and rate limits |
+| **Media server (single process)** | `node index.js` | Serves the site and resolves sources in-process | One-process option |
+| **Resolver (optional)** | `node index.js --resolver` | Scrapes providers, keeps per-source health, answers `/resolver/api/*` | Only for an explicitly enabled same-host child or a private two-server layout |
 
-They share `ELFURA_SECRET` so a stream ticket minted by the resolver opens in the
-media server. The player, the relay and the ticket format are identical in every
-layout below — that is the point of the seam.
+When a separate resolver is deliberately enabled, it shares `ELFURA_SECRET` with
+the media server so minted stream tickets open there. The player, relay and ticket
+format stay the same in every layout — that is the point of the seam.
 
-#### Layout A — one server (simplest, and fine)
+#### Layout A — one server (default)
 
-One Pterodactyl server. One startup command. Everything in one process.
+One Pterodactyl server runs the website, player, relay and source adapters. Use
+`node index.js` for one process or `node cluster.js` for two HTTP workers; both
+resolve sources locally by default. No separate resolver process, resolver URL,
+or extra port is required.
 
 ```ini
 # .env / Startup variables
@@ -322,25 +324,14 @@ TMDB_API_BASE=https://your-tmdb.example
 ALLOWED_ORIGINS=https://your-site.example
 ```
 
-Do nothing else. Resolution happens in-process. Per-source health and the kill
-switch work exactly the same. **This is a supported deployment, not a degraded
-one.**
+Do nothing else. Per-source health and the kill switch work the same. **This is
+a supported deployment, not a degraded one.**
 
-If you later want the scraping isolated but still only own one server, add:
-
-```ini
-ELFURA_RESOLVER_AUTOSTART=1
-```
-
-The media server starts the resolver itself on `SERVER_PORT + 3`, bound to
-`127.0.0.1` only, and supervises it. You still have **one** Pterodactyl server;
-you now have two processes inside it. If the resolver dies, video keeps serving
-and the dashboard tells you.
-
-> RAM: two Node processes in a 500 MB container is tight. Each is capped at
-> 384 MB old-space, so they cannot both peak, but if you see restarts after
-> enabling this, that is the first thing to check. If in doubt, stay on Layout A
-> without autostart, or move to Layout B.
+If you later choose to isolate source discovery on the same host, explicitly opt
+in: set `ELFURA_CLUSTER_SHARED_RESOLVER=1` with `node cluster.js`, or
+`ELFURA_RESOLVER_AUTOSTART=1` with `node index.js`. That starts a private child
+on `SERVER_PORT + 3`, bound to loopback. It is optional; leave it off for the
+normal one-server setup.
 
 #### Layout B — two servers (full isolation)
 
@@ -426,8 +417,9 @@ it is there deliberately, not by accident.
 
 | Variable | Meaning |
 | --- | --- |
-| `ELFURA_RESOLVER_AUTOSTART` | `1` starts a resolver from the media server (Layout A+). Ignored if `ELFURA_RESOLVER_URL` is set. |
-| `ELFURA_RESOLVER_URL` | Base URL of the resolver (Layout B). Unset means "resolve in this process". Must be a private address. |
+| `ELFURA_CLUSTER_SHARED_RESOLVER` | Set to `1` to opt `node cluster.js` into a same-host resolver child. Unset/`0` means local resolution in the HTTP workers. |
+| `ELFURA_RESOLVER_AUTOSTART` | Set to `1` to opt legacy `node index.js` into a same-host resolver child. Ignored if `ELFURA_RESOLVER_URL` is set. |
+| `ELFURA_RESOLVER_URL` | Base URL of an explicitly separate resolver (Layout B). Unset means local resolution. Must be a private address. |
 | `ELFURA_RESOLVER_LISTEN` | Address the resolver binds. Default `127.0.0.1`. Set to the private IP in Layout B. |
 | `ELFURA_RESOLVER_PORT` | Resolver port. Default `SERVER_PORT + 3`. |
 | `ELFURA_RESOLVER_TOKEN` | Resolver API token. Falls back to `ELFURA_SECRET`, so usually nothing to set. |

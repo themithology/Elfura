@@ -600,25 +600,26 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
     // and this carries no title ids, stream URLs or tokens - only counts and
     // timings. Rate-limited by its own small window so it cannot be used as a
     // load generator (it samples the event loop for two seconds).
-    // Test the resolver link FROM HERE, which is the only place the answer
-    // matters. The operator can open the resolver's port in a browser and it
-    // works, while this process still cannot reach it - a different network
-    // path, a different DNS view, a firewall rule that only allows the public
-    // address. Opening it on the box you are typing in proves nothing.
+    // Probe a configured resolver FROM HERE, which is the only network path
+    // that matters. In single-server mode there is no remote URL by design, so
+    // report the in-process resolver as healthy instead of telling operators to
+    // configure a second process they do not need.
     if (method === 'GET' && pathname === '/api/v1/resolver-test') {
       const allowOrigin = resolveAllowedOrigin(req, cfg.allowedOrigins);
       const target = resolverConfig();
       if (!target) {
+        const local = resolver.kind === 'local';
         sendJson(
           res,
           200,
           {
-            ok: false,
+            ok: local,
             configured: false,
+            mode: resolver.kind,
             reason: resolverFallbackReason(),
-            detail:
-              'This node has no usable resolver URL, so it is resolving locally (or refusing to). ' +
-              'Fix ELFURA_RESOLVER_URL first - a link test would prove nothing.',
+            detail: local
+              ? 'Source discovery is running in this server; no separate resolver is required.'
+              : `Resolver is misconfigured and local resolving is disabled: ${resolverFallbackReason()}`,
           },
           allowOrigin,
         );

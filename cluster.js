@@ -245,8 +245,10 @@ async function main() {
 
   const externalResolver = String(process.env.ELFURA_RESOLVER_URL || '').trim();
   const clusterResolverOverride = process.env.ELFURA_CLUSTER_SHARED_RESOLVER;
-  const sharedResolverDisabled = clusterResolverOverride === '0' ||
-    (clusterResolverOverride !== '1' && process.env.ELFURA_RESOLVER_AUTOSTART === '0');
+  // A single-server cluster resolves in its HTTP workers by default. Only an
+  // explicit cluster-specific opt-in starts the extra local resolver process.
+  // ELFURA_RESOLVER_AUTOSTART remains for the legacy `node index.js` launcher.
+  const sharedResolverDisabled = clusterResolverOverride !== '1';
   let managedResolverUrl = '';
   if (!externalResolver && !sharedResolverDisabled) {
     const resolverPort = resolverModule.resolverPort(cfg);
@@ -259,7 +261,8 @@ async function main() {
       console.error('[elfura-cluster] shared resolver did not become healthy within 10s; workers will start and retry through the configured resolver');
     }
   } else if (!externalResolver) {
-    console.warn('[elfura-cluster] shared resolver was explicitly disabled: provider discovery and per-title cooldowns are worker-local and may issue duplicate provider requests; configure ELFURA_RESOLVER_URL or set ELFURA_CLUSTER_SHARED_RESOLVER=1');
+    const mode = clusterResolverOverride === '0' ? 'explicitly disabled' : 'disabled by default';
+    console.log(`[elfura-cluster] shared resolver ${mode}; HTTP workers resolve locally with per-worker caches. Set ELFURA_CLUSTER_SHARED_RESOLVER=1 to opt in.`);
   }
 
   const forkSlot = (slot) => {

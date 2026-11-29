@@ -80,10 +80,11 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         license_text = archive.read(anime_salt_license).decode('utf-8')
         assert 'MIT License' in license_text and 'nyyrox2/Zenkai' in license_text, 'upstream identity-map attribution is missing'
 
-    env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(port), ELFURA_CLUSTER_WORKERS='2', ELFURA_RESOLVER_URL='http://127.0.0.1:1')
+    env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(port), ELFURA_CLUSTER_WORKERS='2')
     for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
         env[flag] = '1'
-    env.pop('ELFURA_SECRET', None); env.pop('ROXY_DATA_DIR', None)
+    for flag in ('ELFURA_SECRET', 'ROXY_DATA_DIR', 'ELFURA_RESOLVER_URL', 'ELFURA_RESOLVER_TOKEN', 'ELFURA_RESOLVER_AUTOSTART', 'ELFURA_RESOLVER_PORT', 'ELFURA_CLUSTER_SHARED_RESOLVER'):
+        env.pop(flag, None)
     process = subprocess.Popen(['node', 'cluster.js'], cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     base = f'http://127.0.0.1:{port}'
     try:
@@ -99,6 +100,9 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert health['sourceCount'] == 5, f'expected five configured sources, got {health.get("sourceCount")}'
         assert not re.search(r'source-\d+', json.dumps(health)), 'public health must not expose source IDs'
         assert not re.search(r'animesalt|ravok\.buzz', json.dumps(health), re.I), 'public health must not expose provider names or upstream hosts'
+        resolver_probe = json.load(urllib.request.urlopen(base + '/api/v1/resolver-test'))
+        assert resolver_probe['configured'] is False, 'single-server cluster must not configure a loopback resolver sidecar by default'
+        assert resolver_probe['ok'] is True and resolver_probe['mode'] == 'local', 'the resolver probe must report healthy in-process resolution'
         page = urllib.request.urlopen(base + '/roxy')
         assert page.status == 200
         page_text = page.read().decode('utf-8')
@@ -123,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert status('/api/v1/egress') == 404
         assert status('/diagnose/egress') == 404
 
-        print('✓ ZIP upgrade preserves operator data, starts the five-source two-worker runtime, keeps Source 5 TLS optional, and omits legacy egress/proxy payloads.')
+        print('✓ ZIP upgrade preserves operator data, starts the five-source two-worker single-server runtime without a resolver sidecar, keeps Source 5 TLS optional, and omits legacy egress/proxy payloads.')
     finally:
         process.terminate()
         try: process.wait(timeout=5)
