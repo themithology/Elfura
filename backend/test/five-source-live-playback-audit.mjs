@@ -79,10 +79,29 @@ function safeFailure(error, currentStage) {
 function newCounters() {
   return {
     playbackApi: [],
+    pendingPlaybackBodies: [],
     relay: [],
     apiFailures: [],
     pageErrors: [],
   };
+}
+
+function safePlaybackErrorCategory(body, status, contentType) {
+  if (!contentType.includes('json') || !body || typeof body !== 'object') return `http-${status}-non-json`;
+  const knownReasons = new Set([
+    'resolver-down', 'lookup-failed', 'no-sources', 'resolver-unavailable',
+    'resolver-misconfigured', 'rate-limited', 'request-forbidden',
+  ]);
+  if (typeof body.reason === 'string' && knownReasons.has(body.reason)) return body.reason;
+  const error = typeof body.error === 'string' ? body.error.toLowerCase() : '';
+  if (/misconfigured/.test(error) && /resolver/.test(error)) return 'resolver-misconfigured';
+  if (/source backend is down|resolver.{0,24}down/.test(error)) return 'resolver-down';
+  if (/resolver.{0,24}unreachable/.test(error)) return 'resolver-unavailable';
+  if (/could not be resolved|lookup-failed/.test(error)) return 'lookup-failed';
+  if (/no playable streams|no sources/.test(error)) return 'no-sources';
+  if (/rate limit/.test(error)) return 'rate-limited';
+  if (/forbidden/.test(error)) return 'request-forbidden';
+  return `http-${status}-json`;
 }
 
 async function snapshot(page) {
@@ -196,7 +215,14 @@ async function runViewer({ source, sample, profile, viewer, concurrentClients })
         const status = response.status();
         const contentType = String(response.headers()['content-type'] || '').split(';')[0].toLowerCase();
         if (url.pathname === '/api/v1/playback') {
-          counters.playbackApi.push({ status, elapsedMs: Date.now() - startedAt });
+          const entry = { status, elapsedMs: Date.now() - startedAt, errorCategory: null };
+          counters.playbackApi.push(entry);
+          if (status >= 400) {
+            const pending = response.json()
+              .then((body) => { entry.errorCategory = safePlaybackErrorCategory(body, status, contentType); })
+              .catch(() => { entry.errorCategory = safePlaybackErrorCategory(null, status, contentType); });
+            counters.pendingPlaybackBodies.push(pending);
+          }
         }
         if (url.pathname === '/api/v1/stream') {
           counters.relay.push({ status, contentType });
@@ -247,9 +273,10 @@ async function runViewer({ source, sample, profile, viewer, concurrentClients })
     const before = await snapshot(page);
     row.actualSource = before?.sourceId || null;
     row.candidateSources = before?.candidateSourceIds || [];
-    row.audio = viewer === 1 ? await measureAudio(page) : null;
     await page.waitForTimeout(playbackSeconds * 1000);
+    row.audio = viewer === 1 ? await measureAudio(page) : null;
     const after = await snapshot(page);
+    await Promise.all(counters.pendingPlaybackBodies);
     const progressSeconds = Math.round(Math.max(0, (after?.time || 0) - (before?.time || 0)) * 100) / 100;
     const streamResponses = counters.relay;
     const successResponses = streamResponses.filter((entry) => entry.status >= 200 && entry.status < 300);
@@ -258,6 +285,7 @@ async function runViewer({ source, sample, profile, viewer, concurrentClients })
       !/(?:text\/html|application\/json|application\/xml|text\/xml|mpegurl)/.test(entry.contentType));
     const relayFailures = streamResponses.filter((entry) => entry.status < 200 || entry.status >= 300);
     row.playbackApiStatuses = counters.playbackApi.map((entry) => entry.status);
+    row.apiErrorCategories = counters.playbackApi.map((entry) => entry.errorCategory).filter(Boolean);
     row.relayStatuses = streamResponses.map((entry) => entry.status).slice(0, 20);
     row.relayManifests = manifestResponses.length;
     row.relayMediaResponses = mediaResponses.length;
@@ -287,8 +315,10 @@ async function runViewer({ source, sample, profile, viewer, concurrentClients })
       else row.failure = 'end-to-end-check-failed';
     }
   } catch (error) {
+    await Promise.all(counters.pendingPlaybackBodies);
     row.apiFailures = counters.apiFailures.slice(0, 12);
     row.playbackApiStatuses = counters.playbackApi.map((entry) => entry.status);
+    row.apiErrorCategories = counters.playbackApi.map((entry) => entry.errorCategory).filter(Boolean);
     row.relayStatuses = counters.relay.map((entry) => entry.status).slice(0, 20);
     const playbackHttpFailure = counters.playbackApi.find((entry) => entry.status >= 400);
     const relayHttpFailure = counters.relay.find((entry) => entry.status >= 400);
@@ -344,6 +374,7 @@ function profileSummary(source, sample, profile, rows) {
     actualSources: [...new Set(rows.map((row) => row.actualSource).filter(Boolean))],
     candidateSources: [...new Set(rows.flatMap((row) => row.candidateSources || []))],
     playbackApiStatusCounts: statusCounts(rows.flatMap((row) => row.playbackApiStatuses || [])),
+    playbackApiErrorCategories: statusCounts(rows.flatMap((row) => row.apiErrorCategories || [])),
     relayStatusCounts: statusCounts(rows.flatMap((row) => row.relayStatuses || [])),
     relayManifests: rows.reduce((sum, row) => sum + (row.relayManifests || 0), 0),
     relayMediaResponses: rows.reduce((sum, row) => sum + (row.relayMediaResponses || 0), 0),
@@ -355,6 +386,7 @@ function profileSummary(source, sample, profile, rows) {
       failure: row.failure,
       stage: row.stage,
       playbackApiStatuses: row.playbackApiStatuses,
+      playbackApiErrorCategories: row.apiErrorCategories,
       relayStatuses: row.relayStatuses,
       actualSource: row.actualSource,
       candidateSources: row.candidateSources,
@@ -366,7 +398,9 @@ function profileSummary(source, sample, profile, rows) {
 
 async function emitResult(result) {
   const level = result.failed === 0 ? 'notice' : 'error';
-  const label = `${result.source} - ${result.title} - ${result.profile}`;
+  const label = result.profile === 'aggregate'
+    ? `${result.source} - all titles and loads`
+    : `${result.source} - ${result.title} - ${result.profile}`;
   console.log(`::${level} title=${label}::${JSON.stringify(result)}`);
 }
 
@@ -378,8 +412,19 @@ try {
   });
 
   for (const source of sources) {
-    // Run the concurrent burst before the single-viewer baseline. This prevents
-    // this audit's own baseline from warming these titles before the stress run.
+    const sourceSummaries = [];
+    // Capture the one-viewer baseline first, then apply the concurrent burst to
+    // the same titles. This matches a ramp-up test and records warmed-cache load.
+    for (const sample of source.titles) {
+      const row = await runViewer({
+        source, sample, profile: 'low-1', viewer: 1, concurrentClients: 1,
+      });
+      allResults.push(row);
+      const summary = profileSummary(source, sample, 'low-1', [row]);
+      summaries.push(summary);
+      sourceSummaries.push(summary);
+    }
+
     const firstTitleViewers = Math.max(1, Math.min(highConcurrency - 1, Math.ceil(highConcurrency * 0.6)));
     const viewerDistribution = [firstTitleViewers, highConcurrency - firstTitleViewers];
     const highJobs = source.titles.flatMap((sample, index) =>
@@ -393,17 +438,20 @@ try {
       const rows = highRows.filter((row) => row.title === sample.label);
       const summary = profileSummary(source, sample, `high-${highConcurrency}`, rows);
       summaries.push(summary);
-      await emitResult(summary);
+      sourceSummaries.push(summary);
     }
-    for (const sample of source.titles) {
-      const row = await runViewer({
-        source, sample, profile: 'low-1', viewer: 1, concurrentClients: 1,
-      });
-      allResults.push(row);
-      const summary = profileSummary(source, sample, 'low-1', [row]);
-      summaries.push(summary);
-      await emitResult(summary);
-    }
+
+    await emitResult({
+      source: source.id,
+      title: 'all configured titles',
+      profile: 'aggregate',
+      viewers: sourceSummaries.reduce((sum, summary) => sum + summary.viewers, 0),
+      played: sourceSummaries.reduce((sum, summary) => sum + summary.played, 0),
+      failed: sourceSummaries.reduce((sum, summary) => sum + summary.failed, 0),
+      profilesPassing: sourceSummaries.filter((summary) => summary.failed === 0).length,
+      profilesTotal: sourceSummaries.length,
+      results: sourceSummaries,
+    });
   }
 } finally {
   await browser?.close().catch(() => {});
