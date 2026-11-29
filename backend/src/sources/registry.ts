@@ -19,6 +19,7 @@ import { normalizeLang } from './lang.js';
 import { candidateEvidence, cachedCandidateEvidence, cachedCandidateEvidenceAgeMs, diagnoseCandidatePlayback, verifyAndFilterCandidatesDetailed } from './liveness.js';
 import { durationFits, durationToleranceSec } from './duration.js';
 import { installNetTap, summarizeNet, tapRequests } from './net-tap.js';
+import { createResolverDiscoveryFetch } from './dumb-broker.js';
 import { selectPlaybackCandidates, MAX_LISTED_SOURCES, MAX_SEPARATE_DUBS } from './selection.js';
 // Raised for a 4 GB container (was 256). One row is a resolved title's
 // candidates; 1024 of those is the difference between every viewer in a
@@ -98,7 +99,11 @@ export class SourceRegistry {
         // APPROVED_SOURCES cannot serve traffic. The five-source contract verifies
         // this exact manifest, adapter parsing, and Vidly's origin-scoped tickets;
         // live media-byte verification runs separately in GitHub Actions.
-        this.adapters = APPROVED_SOURCES.map((source) => source.create());
+        // The optional Dumb Broker is injected only into adapter catalogue requests.
+        // Candidate liveness probes, TMDB credentials, and the playback relay keep
+        // their existing direct transports and security boundaries.
+        const discoveryFetch = createResolverDiscoveryFetch();
+        this.adapters = APPROVED_SOURCES.map((source) => source.create(discoveryFetch));
     }
     /**
      * Which adapters are off, and which environment variable turned each one off.

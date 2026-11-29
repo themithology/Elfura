@@ -94,6 +94,18 @@ rule('the streaming node never scrapes when a resolver is configured', () => {
   assert.doesNotMatch(proxy, /options\.local\.resolve/, 'the proxy must never delegate to local');
 });
 
+rule('Dumb Broker stays opt-in and discovery-only', () => {
+  const broker = read('backend/src/sources/dumb-broker.ts');
+  const registry = read('backend/src/sources/registry.ts');
+  assert.match(broker, /BROKER_URL|Dumb Broker/);
+  assert.match(broker, /'x-key': fetchKey/);
+  assert.doesNotMatch(broker, /globalThis\.fetch\s*=/, 'the broker must not replace global fetch');
+  assert.match(registry, /createResolverDiscoveryFetch/);
+  for (const file of ['backend/src/relay.ts', 'backend/src/restricted-fetch.ts', 'backend/src/sources/liveness.ts', 'backend/src/tmdb.ts']) {
+    assert.doesNotMatch(read(file), /DumbBroker|createResolverDiscoveryFetch|BROKER_URL|FETCH_KEY/, `${file} stays on its existing direct transport`);
+  }
+});
+
 rule('one resolver call, no retry, no health check', () => {
   const proxy = read('backend/src/playback-resolver.ts');
   // Anchor on the resilient factory: several resolvers define resolve(), and

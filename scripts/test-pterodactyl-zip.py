@@ -44,6 +44,11 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         names = set(archive.namelist())
         runtime_package = json.loads(archive.read('package.json'))
         assert 'cluster.js' in names, 'cluster launcher is required for the Pterodactyl main file'
+        assert 'dist/backend/sources/dumb-broker.js' in names, 'the resolver-only Dumb Broker client must ship with the build'
+        env_example = archive.read('.env.example').decode('utf-8')
+        assert 'BROKER_URL=https://middlegay.lovable.app' in env_example, 'the optional broker URL belongs in deployment guidance'
+        assert re.search(r'^# FETCH_KEY=', env_example, re.M), 'the broker key must be documented as a server-side secret'
+        assert not re.search(r'^(?!#)\s*FETCH_KEY\s*=\s*\S+', env_example, re.M), 'no broker key may be configured in the deployment archive'
         assert runtime_package.get('scripts', {}).get('start') == 'node cluster.js', 'npm start must use the cluster launcher'
         assert runtime_package.get('optionalDependencies', {}).get('wreq-js') == '3.2.0', 'Source 5 TLS transport must remain optional and version-pinned'
         assert 'wreq-js' not in runtime_package.get('dependencies', {}), 'the TLS client must not be required for boot'

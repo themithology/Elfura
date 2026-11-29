@@ -58,7 +58,7 @@ export const APPROVED_SOURCES = [
     {
         id: 'source-1',
         envFlag: 'ELFURA_CITADEL_ENABLED',
-        create: () => createCitadelAdapter(),
+        create: (fetchImpl?: typeof fetch) => createCitadelAdapter({ fetchImpl }),
         website: { name: 'RiveStream', url: 'https://www.rivestream.app' },
         // Probed on GitHub runners on 2026-11-24: both titles resolved and both
         // returned real segment bytes, twice, with no browser involved. They are the
@@ -71,7 +71,7 @@ export const APPROVED_SOURCES = [
     {
         id: 'source-2',
         envFlag: 'ELFURA_GREYBOX_ENABLED',
-        create: () => createGreyboxAdapter(),
+        create: (fetchImpl?: typeof fetch) => createGreyboxAdapter({ fetchImpl }),
         website: { name: 'Greybox', url: 'https://greyboxtv.duckdns.org' },
         // The research harness only ever fetched the payload's first (relay) URL;
         // the provider's own /api/media rows were never tried. These titles are the
@@ -85,7 +85,7 @@ export const APPROVED_SOURCES = [
     {
         id: 'source-3',
         envFlag: 'ELFURA_NXSHA_ENABLED',
-        create: () => createNxshaAdapter(),
+        create: (fetchImpl?: typeof fetch) => createNxshaAdapter({ fetchImpl }),
         website: { name: 'Nxsha', url: 'https://nxsha.space' },
         // Measured on a runner 2026-11-25 across four titles: zero media objects
         // shared with source-1 or source-2, and anime rows where the other two had
@@ -101,7 +101,7 @@ export const APPROVED_SOURCES = [
     {
         id: 'source-4',
         envFlag: 'ELFURA_VIDLY_ENABLED',
-        create: () => createVidlyAdapter(),
+        create: (fetchImpl?: typeof fetch) => createVidlyAdapter({ fetchImpl }),
         website: { name: 'Vidly', url: 'https://vidly.pro' },
         // Measured on a runner 2026-11-25: the manifest URL is in the watch page
         // markup, with no token and no decryption, on img./gzip.rousav.tech — hosts
@@ -123,7 +123,7 @@ export const APPROVED_SOURCES = [
     {
         id: 'source-5',
         envFlag: 'ELFURA_ANIMESALT_ENABLED',
-        create: () => createAnimesaltAdapter(),
+        create: (fetchImpl?: typeof fetch) => createAnimesaltAdapter({ fetchImpl }),
         website: { name: 'AnimeSalt', url: 'https://animesalt.cx' },
         // Qualified through the live registry, sealed relay, and Chromium for
         // Naruto and Jujutsu Kaisen S1E1/E2. This lane refuses movies, non-Japanese

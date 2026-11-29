@@ -189,6 +189,7 @@ export function createCitadelAdapter(options = {}) {
     const env = sourceEnv();
     const apiBase = options.apiBase ?? (env.ELFURA_CITADEL_API?.trim() || DEFAULT_API);
     const referer = options.referer ?? DEFAULT_REFERER;
+    const fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     return {
         id: 'source-1',
         label: 'Source 1',
@@ -202,7 +203,7 @@ export function createCitadelAdapter(options = {}) {
                 ? AbortSignal.any([query.signal, AbortSignal.timeout(PROVIDER_TIMEOUT_MS)])
                 : AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
             try {
-                const response = await fetch(url, {
+                const response = await fetchImpl(url, {
                     headers: {
                         'User-Agent': UA,
                         Accept: 'application/json, text/plain, */*',

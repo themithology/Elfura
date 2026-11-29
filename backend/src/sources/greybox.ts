@@ -280,6 +280,7 @@ export function greyboxUrl(query, origin = DEFAULT_ORIGIN) {
 export function createGreyboxAdapter(options = {}) {
     const env = sourceEnv();
     const origin = (options.origin ?? env.ELFURA_GREYBOX_ORIGIN?.trim() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
+    const fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     // The API is one endpoint aggregating upstreams, so a 429 applies to the
     // source, not just the title that happened to trigger it. This shared cooldown
     // also prevents concurrent viewers from turning one refusal into a request storm.
@@ -317,7 +318,7 @@ export function createGreyboxAdapter(options = {}) {
             const ask = async () => {
                 let response;
                 try {
-                    response = await fetch(url, { headers, signal });
+                    response = await fetchImpl(url, { headers, signal });
                 }
                 catch (error) {
                     // A timeout is "nothing came back", which the caller may retry once.
