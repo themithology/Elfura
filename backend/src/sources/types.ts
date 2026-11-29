@@ -42,6 +42,7 @@ export interface SourceQuery {
   resolveMetaFallback?: () => Promise<{
     title?: string;
     rawTitle?: string;
+    originalTitle?: string;
     episodeName?: string;
     genres?: string[];
     year?: string;

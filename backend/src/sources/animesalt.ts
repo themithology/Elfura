@@ -199,20 +199,40 @@ export function createAnimesaltAdapter(options = {}) {
         ) {
           return finishEmpty('not-confirmed-japanese-animation');
         }
-        const slug = animesaltTitleSlug(meta.rawTitle ?? query.title ?? '');
+        // A catalogue can use TMDB's original title instead of its localized name.
+        // Keep this alias list to two routes so discovery stays within its deadline.
+        const slugs = [...new Set([meta.rawTitle, meta.originalTitle, query.title]
+          .filter((title) => typeof title === 'string' && title.trim())
+          .map((title) => animesaltTitleSlug(title))
+          .filter(Boolean))].slice(0, 2);
         const episodeName = meta.episodeName ?? '';
-        if (!slug || !episodeName) return finishEmpty('metadata-unavailable');
+        if (!slugs.length || !episodeName) return finishEmpty('metadata-unavailable');
 
         stage = 'episode-page';
-        const pageUrl = `${ANIMESALT_SITE_ORIGIN}/episode/${slug}-1x${episode}/`;
-        const page = await fetchPage(pageUrl, signal);
-        if (!page || page.status !== 200 || !page.text) {
-          return finishEmpty(page?.status ? `episode-page-http-${page.status}` : 'episode-page-unavailable');
+        let pageHtml = '';
+        let pageMiss = 'episode-page-unavailable';
+        for (const slug of slugs) {
+          try {
+            const page = await fetchPage(`${ANIMESALT_SITE_ORIGIN}/episode/${slug}-1x${episode}/`, signal);
+            if (!page || page.status !== 200 || !page.text) {
+              pageMiss = page?.status ? `episode-page-http-${page.status}` : 'episode-page-unavailable';
+              continue;
+            }
+            if (!animesaltMatchesEpisodeTitle(page.text, episodeName)) {
+              pageMiss = 'episode-title-unconfirmed';
+              continue;
+            }
+            pageHtml = page.text;
+            break;
+          } catch (error) {
+            if (signal.aborted) throw error;
+            pageMiss = 'episode-page-unavailable';
+          }
         }
-        if (!animesaltMatchesEpisodeTitle(page.text, episodeName)) return finishEmpty('episode-title-unconfirmed');
+        if (!pageHtml) return finishEmpty(pageMiss);
 
         stage = 'player-frame';
-        const player = animesaltFindPlayer(page.text);
+        const player = animesaltFindPlayer(pageHtml);
         if (!player) return finishEmpty('player-frame-unavailable');
         const playerUrl = new URL(player);
         const playerId = playerUrl.pathname.split('/').filter(Boolean).at(-1);

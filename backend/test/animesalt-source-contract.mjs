@@ -12,6 +12,7 @@ import {
   createAnimesaltAdapter,
 } from '../../dist/backend/sources/animesalt.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
+import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
 
 const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
 assert.deepEqual(approvedSourceIds(), EXPECTED_SOURCE_IDS);
@@ -58,6 +59,47 @@ const meta = {
   originalLanguage: 'ja',
   genres: ['Animation'],
 };
+
+// TMDB's localized display name can differ from the title used in a catalogue
+// route. Keep the original title as a second, provider-neutral lookup alias.
+const tmdbConfig = loadBackendConfig({
+  ELFURA_SECRET: 'source-5-metadata-contract-secret',
+  TMDB_API_BASE: 'https://tmdb-fixture.invalid/3',
+  TMDB_API_KEY: 'fixture-key',
+}).tmdb;
+const originalFetch = globalThis.fetch;
+const previousDisableFallback = process.env.TMDB_DISABLE_FALLBACK;
+let tmdbMeta;
+try {
+  process.env.TMDB_DISABLE_FALLBACK = '1';
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/3/tv/990000001') {
+      return Response.json({
+        name: 'TMDB Display Title',
+        original_name: 'Naruto',
+        original_language: 'ja',
+        genres: [{ name: 'Animation' }],
+        first_air_date: '2002-10-03',
+        images: { logos: [] },
+      });
+    }
+    if (url.pathname === '/3/tv/990000001/season/1/episode/1') {
+      return Response.json({ name: 'Enter: Naruto Uzumaki!' });
+    }
+    throw new Error(`unexpected TMDB fixture request ${url.pathname}`);
+  };
+  tmdbMeta = await fetchTmdbMetadata(tmdbConfig, {
+    type: 'tv', tmdbId: '990000001', season: 1, episode: 1,
+  });
+  assert.equal(tmdbMeta.rawTitle, 'TMDB Display Title');
+  assert.equal(tmdbMeta.originalTitle, 'Naruto');
+} finally {
+  globalThis.fetch = originalFetch;
+  if (previousDisableFallback === undefined) delete process.env.TMDB_DISABLE_FALLBACK;
+  else process.env.TMDB_DISABLE_FALLBACK = previousDisableFallback;
+}
+
 let pageCalls = 0;
 let playerCalls = 0;
 const adapter = createAnimesaltAdapter({
@@ -97,6 +139,45 @@ assert.equal(valid.candidates[0].quality, 'auto');
 assert.equal(valid.candidates[0].audioLang, undefined, 'languages must come from live manifest evidence');
 assert.equal(pageCalls, 1);
 assert.equal(playerCalls, 1);
+
+const aliasPaths = [];
+let aliasPlayerCalls = 0;
+const aliasAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  fetchPage: async (url) => {
+    const path = new URL(url).pathname;
+    aliasPaths.push(path);
+    if (path === '/episode/tmdb-display-title-1x1/') return { status: 404, text: '' };
+    assert.equal(path, '/episode/naruto-1x1/');
+    return { status: 200, text: pageHtml };
+  },
+  fetchImpl: async () => {
+    aliasPlayerCalls++;
+    return Response.json({ videoSource: 'https://media.example/master.m3u8' });
+  },
+});
+const aliasResult = await aliasAdapter.resolve({
+  type: 'tv', tmdbId: '990000001', season: 1, episode: 1,
+  resolveMetaFallback: async () => tmdbMeta,
+});
+assert.equal(aliasResult.candidates.length, 1, 'the original-title route recovers a miss on TMDB’s display-title slug');
+assert.deepEqual(aliasPaths, ['/episode/tmdb-display-title-1x1/', '/episode/naruto-1x1/']);
+assert.equal(aliasPlayerCalls, 1, 'the fallback page still passes exact episode-title validation before player lookup');
+
+let rejectedAliasPlayerCalls = 0;
+const rejectedAliasAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  fetchPage: async (url) => new URL(url).pathname === '/episode/tmdb-display-title-1x1/'
+    ? { status: 404, text: '' }
+    : { status: 200, text: '<title>My Name is Konohamaru - Anime Salt</title>' },
+  fetchImpl: async () => { rejectedAliasPlayerCalls++; throw new Error('wrong episode must not reach player API'); },
+});
+const rejectedAlias = await rejectedAliasAdapter.resolve({
+  type: 'tv', tmdbId: '990000001', season: 1, episode: 1,
+  resolveMetaFallback: async () => tmdbMeta,
+});
+assert.deepEqual(rejectedAlias.candidates, []);
+assert.equal(rejectedAliasPlayerCalls, 0, 'title aliases must still prove the exact requested episode');
 
 const cfg = loadBackendConfig({ ELFURA_SECRET: 'source-5-contract-secret', OPENSUBTITLES_ENABLED: '0' });
 const registry = new SourceRegistry(cfg);
