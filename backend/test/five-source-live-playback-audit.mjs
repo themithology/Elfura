@@ -381,17 +381,8 @@ function profileSummary(source, sample, profile, rows) {
     relayFailures: rows.reduce((sum, row) => sum + (row.relayFailures || 0), 0),
     apiFailures: statusCounts(apiFailures.map((failure) => `${failure.path}:${failure.status}`)),
     audio,
-    failures: rows.filter((row) => !row.ok).map((row) => ({
-      viewer: row.viewer,
-      failure: row.failure,
-      stage: row.stage,
-      playbackApiStatuses: row.playbackApiStatuses,
-      playbackApiErrorCategories: row.apiErrorCategories,
-      relayStatuses: row.relayStatuses,
-      actualSource: row.actualSource,
-      candidateSources: row.candidateSources,
-      video: row.video,
-    })),
+    failedClientBreakdown: statusCounts(rows.filter((row) => !row.ok).map((row) =>
+      `${row.failure}:${(row.apiErrorCategories || []).join(',') || 'no-api-error-category'}`)),
     failureReasons: [...new Set(rows.filter((row) => !row.ok).map((row) => row.failure))],
   };
 }
@@ -450,7 +441,7 @@ try {
       failed: sourceSummaries.reduce((sum, summary) => sum + summary.failed, 0),
       profilesPassing: sourceSummaries.filter((summary) => summary.failed === 0).length,
       profilesTotal: sourceSummaries.length,
-      results: sourceSummaries,
+      results: sourceSummaries.map(({ source: _source, ...summary }) => summary),
     });
   }
 } finally {
