@@ -287,10 +287,15 @@ async function runViewer({ source, sample, profile, viewer, concurrentClients })
       else row.failure = 'end-to-end-check-failed';
     }
   } catch (error) {
-    row.failure = safeFailure(error, row.stage);
     row.apiFailures = counters.apiFailures.slice(0, 12);
     row.playbackApiStatuses = counters.playbackApi.map((entry) => entry.status);
     row.relayStatuses = counters.relay.map((entry) => entry.status).slice(0, 20);
+    const playbackHttpFailure = counters.playbackApi.find((entry) => entry.status >= 400);
+    const relayHttpFailure = counters.relay.find((entry) => entry.status >= 400);
+    if (playbackHttpFailure) row.failure = `playback-api-${playbackHttpFailure.status}`;
+    else if (relayHttpFailure) row.failure = `relay-http-${relayHttpFailure.status}`;
+    else if (row.stage === 'decoded-video' && counters.playbackApi.some((entry) => entry.status >= 200 && entry.status < 300) && counters.relay.length === 0) row.failure = 'no-playable-candidate-or-relay-request';
+    else row.failure = safeFailure(error, row.stage);
     row.relayManifests = counters.relay.filter((entry) => entry.status >= 200 && entry.status < 300 && /mpegurl|x-mpegurl/.test(entry.contentType)).length;
     row.relayMediaResponses = counters.relay.filter((entry) => entry.status >= 200 && entry.status < 300 && !/(?:text\/html|application\/json|application\/xml|text\/xml|mpegurl)/.test(entry.contentType)).length;
     row.relayFailures = counters.relay.filter((entry) => entry.status < 200 || entry.status >= 300).length;
@@ -308,28 +313,59 @@ async function runViewer({ source, sample, profile, viewer, concurrentClients })
   return row;
 }
 
+function statusCounts(values) {
+  return values.reduce((counts, status) => {
+    const key = String(status);
+    counts[key] = (counts[key] || 0) + 1;
+    return counts;
+  }, {});
+}
+
 function profileSummary(source, sample, profile, rows) {
-  const played = rows.filter((row) => row.ok).length;
+  const playedRows = rows.filter((row) => row.ok);
   const starts = rows.map((row) => row.playerStartMs).filter(Number.isFinite).sort((a, b) => a - b);
-  const medianStartMs = starts.length
-    ? starts[Math.floor((starts.length - 1) / 2)]
-    : null;
+  const progress = playedRows.map((row) => row.video?.progressSeconds).filter(Number.isFinite).sort((a, b) => a - b);
+  const median = (values) => values.length ? values[Math.floor((values.length - 1) / 2)] : null;
+  const apiFailures = rows.flatMap((row) => row.apiFailures || []);
+  const audio = rows.filter((row) => row.audio?.available).map((row) => ({
+    viewer: row.viewer,
+    tracks: row.audio.tracks,
+    rms: row.audio.rms,
+  }));
   return {
     source: source.id,
     title: sample.label,
     profile,
     viewers: rows.length,
-    played,
-    failed: rows.length - played,
-    medianPlayerStartMs: medianStartMs,
+    played: playedRows.length,
+    failed: rows.length - playedRows.length,
+    medianPlayerStartMs: median(starts),
+    medianPlaybackProgressSec: median(progress),
+    actualSources: [...new Set(rows.map((row) => row.actualSource).filter(Boolean))],
+    candidateSources: [...new Set(rows.flatMap((row) => row.candidateSources || []))],
+    playbackApiStatusCounts: statusCounts(rows.flatMap((row) => row.playbackApiStatuses || [])),
+    relayStatusCounts: statusCounts(rows.flatMap((row) => row.relayStatuses || [])),
+    relayManifests: rows.reduce((sum, row) => sum + (row.relayManifests || 0), 0),
+    relayMediaResponses: rows.reduce((sum, row) => sum + (row.relayMediaResponses || 0), 0),
     relayFailures: rows.reduce((sum, row) => sum + (row.relayFailures || 0), 0),
+    apiFailures: statusCounts(apiFailures.map((failure) => `${failure.path}:${failure.status}`)),
+    audio,
+    failures: rows.filter((row) => !row.ok).map((row) => ({
+      viewer: row.viewer,
+      failure: row.failure,
+      stage: row.stage,
+      playbackApiStatuses: row.playbackApiStatuses,
+      relayStatuses: row.relayStatuses,
+      actualSource: row.actualSource,
+      candidateSources: row.candidateSources,
+      video: row.video,
+    })),
     failureReasons: [...new Set(rows.filter((row) => !row.ok).map((row) => row.failure))],
   };
 }
 
 async function emitResult(result) {
-  const isProfile = Number.isInteger(result.failed);
-  const level = isProfile ? (result.failed === 0 ? 'notice' : 'error') : (result.ok ? 'notice' : 'error');
+  const level = result.failed === 0 ? 'notice' : 'error';
   const label = `${result.source} - ${result.title} - ${result.profile}`;
   console.log(`::${level} title=${label}::${JSON.stringify(result)}`);
 }
@@ -353,7 +389,6 @@ try {
     );
     const highRows = await Promise.all(highJobs.map(runViewer));
     allResults.push(...highRows);
-    for (const row of highRows) await emitResult(row);
     for (const sample of source.titles) {
       const rows = highRows.filter((row) => row.title === sample.label);
       const summary = profileSummary(source, sample, `high-${highConcurrency}`, rows);
@@ -365,7 +400,6 @@ try {
         source, sample, profile: 'low-1', viewer: 1, concurrentClients: 1,
       });
       allResults.push(row);
-      await emitResult(row);
       const summary = profileSummary(source, sample, 'low-1', [row]);
       summaries.push(summary);
       await emitResult(summary);
@@ -385,7 +419,6 @@ const totals = {
   profiles: summaries.length,
   passed: summaries.filter((summary) => summary.failed === 0).length,
   failed: summaries.filter((summary) => summary.failed > 0).length,
-  summaries,
 };
 console.log(`::notice title=Five-source playback audit summary::${JSON.stringify(totals)}`);
 if (process.env.GITHUB_STEP_SUMMARY) {
