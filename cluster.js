@@ -139,9 +139,15 @@ function internalResolverAddress(host, port) {
   return `http://${connectHost}:${port}`;
 }
 
-async function waitForResolver(url, timeoutMs = 10_000) {
+async function waitForResolver(url, timeoutMs = 10_000, child = null) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) {
+    // A child that has already exited cannot become healthy. Return immediately
+    // so startup can choose the in-process path instead of waiting ten seconds
+    // and then sending every worker to a dead loopback URL.
+    if (child && (child.exitCode !== null || child.signalCode !== null || child.__elfuraSpawnFailed)) {
+      return false;
+    }
     try {
       const response = await fetch(`${url}/resolver/api/health`, { signal: AbortSignal.timeout(500) });
       if (response.ok && (await response.json()).ok === true) return true;
@@ -196,6 +202,7 @@ async function main() {
   let resolverRestartTimer = null;
   let resolverFailures = 0;
   let resolverStartedAt = 0;
+  let resolverStartupFallbackToLocal = false;
 
   cluster.schedulingPolicy = cluster.SCHED_RR;
   cluster.setupPrimary({
@@ -210,7 +217,7 @@ async function main() {
   });
 
   const spawnResolver = () => {
-    if (stopping || resolverChild) return;
+    if (stopping || resolverChild || resolverStartupFallbackToLocal) return;
     resolverStartedAt = Date.now();
     const env = {
       ...process.env,
@@ -230,11 +237,12 @@ async function main() {
     const current = resolverChild;
     console.log(`[elfura-cluster] started shared discovery resolver (pid ${current.pid ?? 'pending'})`);
     current.on('error', (error) => {
+      current.__elfuraSpawnFailed = true;
       console.error(`[elfura-cluster] resolver spawn failed: ${error.message}`);
     });
     current.on('exit', (code, signal) => {
       if (resolverChild === current) resolverChild = null;
-      if (stopping) return;
+      if (stopping || resolverStartupFallbackToLocal) return;
       const ranFor = Date.now() - resolverStartedAt;
       resolverFailures = ranFor > 30_000 ? 0 : resolverFailures + 1;
       const delay = Math.min(RESTART_MAX_MS, RESTART_BASE_MS * 2 ** Math.min(resolverFailures, 5));
@@ -255,10 +263,29 @@ async function main() {
     const bindHost = String(process.env.ELFURA_RESOLVER_LISTEN || '127.0.0.1').trim() || '127.0.0.1';
     if (!process.env.ELFURA_RESOLVER_LISTEN) process.env.ELFURA_RESOLVER_LISTEN = '127.0.0.1';
     process.env.ELFURA_RESOLVER_PORT = String(resolverPort);
-    managedResolverUrl = internalResolverAddress(bindHost, resolverPort);
+    const candidateResolverUrl = internalResolverAddress(bindHost, resolverPort);
     spawnResolver();
-    if (!(await waitForResolver(managedResolverUrl))) {
-      console.error('[elfura-cluster] shared resolver did not become healthy within 10s; workers will start and retry through the configured resolver');
+    const candidateChild = resolverChild;
+    if (await waitForResolver(candidateResolverUrl, 10_000, candidateChild)) {
+      managedResolverUrl = candidateResolverUrl;
+      console.log('[elfura-cluster] shared resolver is healthy; workers will use it');
+    } else if (process.env.ELFURA_RESOLVER_ALLOW_LOCAL === '0') {
+      // Strict split mode is an explicit operator decision. Keep using the
+      // configured loopback resolver so the failure remains visible as 503.
+      managedResolverUrl = candidateResolverUrl;
+      console.error('[elfura-cluster] shared resolver did not become healthy within 10s; ELFURA_RESOLVER_ALLOW_LOCAL=0 keeps workers in strict resolver mode');
+    } else {
+      // This is an optional same-machine optimization, not a requirement for a
+      // one-server install. Never strand every worker behind a dead localhost
+      // URL when the in-process registry can still resolve sources.
+      resolverStartupFallbackToLocal = true;
+      managedResolverUrl = '';
+      if (resolverRestartTimer) {
+        clearTimeout(resolverRestartTimer);
+        resolverRestartTimer = null;
+      }
+      if (resolverChild && !resolverChild.killed) resolverChild.kill('SIGTERM');
+      console.error('[elfura-cluster] shared resolver did not become healthy within 10s; falling back to in-process source resolution');
     }
   } else if (!externalResolver) {
     const mode = clusterResolverOverride === '0' ? 'explicitly disabled' : 'disabled by default';

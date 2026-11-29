@@ -46,11 +46,14 @@ For a single-server install, source discovery runs inside the HTTP workers by
 default; `node cluster.js` does **not** start a separate resolver process or
 require another port. Each worker keeps its own source health/cache state. If
 you deliberately want an extra shared resolver process on the same host, set
-`ELFURA_CLUSTER_SHARED_RESOLVER=1`. For a separately hosted resolver, configure
-`ELFURA_RESOLVER_URL` on the media server and run `node index.js --resolver` on
-the private resolver host. The legacy single-process `node index.js` also
-resolves locally by default; `ELFURA_RESOLVER_AUTOSTART=1` opts into an extra
-resolver child there. This app serves ordinary HTTP (no WebSocket routes).
+`ELFURA_CLUSTER_SHARED_RESOLVER=1`. If that optional child fails its startup
+health check, the cluster falls back to in-process resolution unless
+`ELFURA_RESOLVER_ALLOW_LOCAL=0` explicitly requests strict mode. For a separately
+hosted resolver, configure `ELFURA_RESOLVER_URL` on the media server and run
+`node index.js --resolver` on the private resolver host. The legacy
+single-process `node index.js` also resolves locally by default;
+`ELFURA_RESOLVER_AUTOSTART=1` opts into an extra resolver child there. This app
+serves ordinary HTTP (no WebSocket routes).
 
 ### Public landing site
 
@@ -423,6 +426,7 @@ it is there deliberately, not by accident.
 | `ELFURA_RESOLVER_LISTEN` | Address the resolver binds. Default `127.0.0.1`. Set to the private IP in Layout B. |
 | `ELFURA_RESOLVER_PORT` | Resolver port. Default `SERVER_PORT + 3`. |
 | `ELFURA_RESOLVER_TOKEN` | Resolver API token. Falls back to `ELFURA_SECRET`, so usually nothing to set. |
+| `ELFURA_RESOLVER_ALLOW_LOCAL` | `0` disables local fallback if an opted-in same-host resolver child fails its startup health check. Local resolution is otherwise the single-server default. |
 | `ELFURA_RESOLVER_ALLOW_PUBLIC` | `1` permits a public resolver URL. Off by default, on purpose. |
 | `ELFURA_RESOLVER_VERBOSE` | `1` makes the resolver log its port and source count (off by default so a shared panel console stays quiet). |
 | `BROKER_URL` + `FETCH_KEY` | Optional Lovable Dumb Broker for source-adapter discovery only. Set both on the resolver process; the key is sent in `x-key` over HTTPS and must never reach browser code. |
