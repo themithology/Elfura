@@ -42,6 +42,11 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
     # package is intentionally not bundled, so an install failure cannot block boot.
     with zipfile.ZipFile(bundle) as archive:
         names = set(archive.namelist())
+        build_info = json.loads(archive.read('build-info.json'))
+        source_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], cwd=root, text=True).strip()
+        assert build_info.get('commit', '').removesuffix('-dirty') == source_commit, 'bundle build stamp must identify the source revision, not the previous archive build'
+        cluster_launcher = archive.read('cluster.js').decode('utf-8')
+        assert 'falling back to in-process source resolution' in cluster_launcher, 'cluster bundle must fail open to local resolution when its optional child is unhealthy'
         runtime_package = json.loads(archive.read('package.json'))
         assert 'cluster.js' in names, 'cluster launcher is required for the Pterodactyl main file'
         assert 'dist/backend/sources/dumb-broker.js' in names, 'the resolver-only Dumb Broker client must ship with the build'

@@ -256,24 +256,42 @@ def write_entry(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
     zf.writestr(info, data)
 
 
+def build_commit_stamp() -> str:
+    """Stamp the source revision, ignoring the archive being generated itself."""
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True
+        )
+        generated_outputs = {OUT_ZIP.name, OUT_ZIP.name + ".tmp"}
+        dirty_entries = []
+        for entry in status.splitlines():
+            # Porcelain v1 prefixes each path with a two-character status and a
+            # space. Exclude only the generated archive and its atomic temp file;
+            # source edits and untracked tests still mark the build as dirty.
+            path = entry[3:].strip()
+            if path not in generated_outputs:
+                dirty_entries.append(entry)
+        if dirty_entries:
+            commit += "-dirty"
+        return commit
+    except Exception:
+        return "unknown"
+
+
 def main() -> None:
+    # Calculate this before opening the temporary ZIP. Otherwise the temp file
+    # itself appears as an untracked change and every generated build is stamped
+    # dirty, even from a clean checkout.
+    build_info = json.dumps({"commit": build_commit_stamp()}) + "\n"
     tmp_zip = OUT_ZIP.with_suffix(".zip.tmp")
     with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         # Ship `.env.example` ONLY — never write `.env` at the archive root so
         # unarchiving on Pterodactyl preserves any existing `/home/container/.env`.
-        # Build stamp so the running server can report exactly which commit
-        # it booted from (health + diagnostics) — ends stale-deploy confusion.
-        try:
-            commit = subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
-            ).strip()
-            if subprocess.check_output(
-                ["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True
-            ).strip():
-                commit += "-dirty"
-        except Exception:
-            commit = "unknown"
-        build_info = json.dumps({"commit": commit}) + "\n"
+        # Build stamp lets the running server report exactly which source revision
+        # it booted from (health + diagnostics).
         write_entry(zf, "build-info.json", build_info.encode("utf-8"))
 
         write_entry(zf, ".env.example", (ROOT / ".env.example").read_bytes())
