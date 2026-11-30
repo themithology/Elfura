@@ -32,23 +32,22 @@ assert.equal(source1[0].claimedAudioLang, 'hi');
 
 const source2 = greyboxCandidates({ sources: [
   { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
+  { url: '/api/media?fixture=unlabelled', type: 'hls', quality: '720p' },
 ] });
-assert.equal(source2.candidates.length, 1);
+assert.equal(source2.candidates.length, 2, 'Source 2 keeps safe rows even when the provider omits a language label');
 assert.equal(source2.candidates[0].claimedAudioLang, 'hi');
+assert.equal(source2.candidates[1].claimedAudioLang, undefined, 'missing language stays unknown instead of being guessed');
+assert.equal(source2.candidates[1].quality, '720p');
 
-// A 429 is final for that request. Respect Retry-After and apply a shared
-// source cooldown so concurrent titles cannot amplify the provider's refusal.
+// A 429 ends that one lookup, but it must not suppress later Source 2 requests.
 const greyboxAdapter = createGreyboxAdapter({ origin: 'https://greybox.fixture' });
 assert.equal(greyboxAdapter.discoveryTimeoutMs, 12_000, 'the measured cold aggregator response gets a bounded longer window');
 const originalFetch = globalThis.fetch;
-const originalNow = Date.now;
-let fakeNow = originalNow();
 let greyboxFetches = 0;
-Date.now = () => fakeNow;
 globalThis.fetch = async () => {
   greyboxFetches += 1;
   if (greyboxFetches === 1) {
-    return new Response('throttled', { status: 429, headers: { 'retry-after': '5' } });
+    return new Response('throttled', { status: 429, headers: { 'retry-after': '900' } });
   }
   return new Response(JSON.stringify({ sources: [
     { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
@@ -60,38 +59,15 @@ try {
   assert.equal(firstGreyboxResolve.candidates.length, 0, 'a 429 is not offered as an empty-title result');
   assert.equal(greyboxFetches, 1, 'Source 2 does not retry a 429 inside the same call');
 
-  const cooledTitleResolve = await greyboxAdapter.resolve(title);
-  assert.equal(cooledTitleResolve.candidates.length, 0, 'Retry-After is observed for the throttled title');
+  const repeatedTitleResolve = await greyboxAdapter.resolve(title);
+  assert.equal(repeatedTitleResolve.candidates.length, 1, 'the next lookup can recover the same title');
+  assert.equal(greyboxFetches, 2, 'a Retry-After header does not create a local request hold');
+
   const otherTitleResolve = await greyboxAdapter.resolve({ type: 'movie', tmdbId: '551' });
-  assert.equal(otherTitleResolve.candidates.length, 0, 'the provider cooldown also covers other titles');
-  assert.equal(greyboxFetches, 1, 'no title re-asks Greybox during its shared cooldown');
-
-  fakeNow += 5_001;
-  const recoveredTitleResolve = await greyboxAdapter.resolve(title);
-  assert.equal(recoveredTitleResolve.candidates.length, 1, 'Source 2 resumes after Retry-After');
-  assert.equal(greyboxFetches, 2);
-
-  const fallbackAdapter = createGreyboxAdapter({ origin: 'https://greybox.fallback-fixture' });
-  let fallbackFetches = 0;
-  globalThis.fetch = async () => {
-    fallbackFetches += 1;
-    return fallbackFetches === 1
-      ? new Response('throttled', { status: 429 })
-      : new Response(JSON.stringify({ sources: [
-        { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
-      ] }), { headers: { 'content-type': 'application/json' } });
-  };
-  await fallbackAdapter.resolve(title);
-  fakeNow += 44_999;
-  await fallbackAdapter.resolve({ type: 'movie', tmdbId: '552' });
-  assert.equal(fallbackFetches, 1, 'a missing Retry-After falls back to the bounded default cooldown');
-  fakeNow += 2;
-  const fallbackRecovered = await fallbackAdapter.resolve(title);
-  assert.equal(fallbackRecovered.candidates.length, 1);
-  assert.equal(fallbackFetches, 2, 'the source is usable again after the fallback cooldown');
+  assert.equal(otherTitleResolve.candidates.length, 1, 'other titles continue to use Source 2 after a 429');
+  assert.equal(greyboxFetches, 3);
 } finally {
   globalThis.fetch = originalFetch;
-  Date.now = originalNow;
 }
 
 const nxRow = {

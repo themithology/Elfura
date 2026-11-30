@@ -16,15 +16,18 @@ const rows = greyboxCandidates({ sources: [
   { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
   { url: '/api/media?fixture=english', type: 'hls', language: 'eng', quality: '1080p' },
   { url: '/api/media?fixture=telugu', type: 'hls', language: 'tel', quality: '720p' },
+  { url: '/api/media?fixture=unlabelled', type: 'hls', quality: '480p' },
 ] });
 assert.deepEqual(rows.languages.sort(), ['en', 'hi', 'te']);
-assert.deepEqual(rows.candidates.map(row => row.claimedAudioLang), ['hi', 'en', 'te']);
+assert.deepEqual(rows.candidates.map(row => row.claimedAudioLang), ['hi', 'en', 'te', undefined]);
 assert(rows.candidates.every(row => !row.availableAudioLangs?.length && !row.multiAudio),
   'title-wide languages must not be attached to individual single-language streams');
 
 const adapter = { id: 'source-2', label: 'Greybox', traits: [] };
 const selected = selectPlaybackCandidates(rows.candidates.map(candidate => ({ adapter, candidate })), 'hi');
 assert.equal(selected[0].candidate.claimedAudioLang, 'hi', 'the requested solo-language row should rank first');
+assert(selected.some(entry => entry.candidate.url === rows.candidates[3].url),
+  'the unlabeled raw stream remains available as an unknown-language fallback');
 const untaggedClaim = { ...rows.candidates[0], audioLang: 'und' };
 assert.equal(selectPlaybackCandidates([{ adapter, candidate: untaggedClaim }], 'hi')[0].candidate.claimedAudioLang, 'hi',
   'an untagged measured language must not erase the row-level claim');
@@ -39,6 +42,13 @@ const ticket = openStreamTicket(cfg.secret, ticketValue);
 assert.equal(ticket?.l, 'hi', 'a standalone provider language claim must reach the manifest rewriter');
 assert.equal(ticket?.lang, undefined, 'the ticket uses the relay schema key `l`');
 assert.equal(ticket?.k, 'm', 'HLS choices must be marked as manifests so the relay rewrites query-shaped playlists');
+
+const unknownOption = registry.sealCandidate(adapter, rows.candidates[3], 2, new Map(), '/api/v1/stream');
+const unknownTicket = openStreamTicket(cfg.secret, new URL(unknownOption.url, 'https://elfura.test').searchParams.get('t'));
+assert.equal(unknownTicket?.u, 'https://greyboxtv.duckdns.org/api/media?fixture=unlabelled',
+  'the otherwise-discarded Source 2 row is retained behind the normal stream relay');
+assert.equal(unknownTicket?.k, 'm', 'unlabelled Source 2 HLS is still treated as a manifest, not passed through raw');
+assert.equal(unknownTicket?.l, undefined, 'the relay does not invent a language for an unlabelled stream');
 
 // Exercise the exact switching path: the provider URL has no `.m3u8` suffix
 // and returns a generic content type. The ticket kind is what lets the relay
@@ -207,4 +217,4 @@ try {
   else globalThis.window = previousWindow;
 }
 
-console.log('✓ Solo-language rows remain selectable, correctly labeled and fast; conflicting manifests are still rejected.');
+console.log('✓ Source 2 language rows stay selectable, unlabeled HLS stays relayed, and conflicting manifest audio is rejected.');

@@ -17,25 +17,6 @@ const MAX_ROWS = 40;
 const PROVIDER_TIMEOUT_MS = 12_000;
 const MAX_BODY_BYTES = 512_000;
 /**
- * A 429 is not an empty title. The last live measurements still returned 429
- * after both 900ms and 6s, so blindly retrying the same endpoint only adds load
- * and extends the provider's block. Prefer its Retry-After header; otherwise
- * pause this source briefly before trying any title again.
- */
-const THROTTLE_MEMORY_MS = 45_000;
-const MAX_RETRY_AFTER_MS = 15 * 60_000;
-
-function greyboxRetryAfterMs(response) {
-    const raw = response.headers?.get?.('retry-after')?.trim() ?? '';
-    if (!raw) return 0;
-    const seconds = Number(raw);
-    if (Number.isFinite(seconds) && seconds >= 0) {
-        return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1000));
-    }
-    const date = Date.parse(raw);
-    return Number.isFinite(date) ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, date - Date.now())) : 0;
-}
-/**
  * A relay/proxy front in front of somebody else's media.
  *
  * Deliberately narrow: greybox's own `/api/media` proxy is not one of these.
@@ -199,10 +180,9 @@ export function greyboxCandidates(body, origin = DEFAULT_ORIGIN) {
                     languages.add(code);
             }
         }
-        // A row with no readable language is not offered: it could win a
-        // language-filtered race by accident and then play the wrong audio.
-        if (!lang)
-            continue;
+        // Keep safe streams even when the provider omits or mangles its language
+        // label. Unknown audio is a fallback, not a reason to hide the row; the
+        // manifest probe can still discover its real audio and rendition data.
         seen.add(url);
         const height = Number(raw.height);
         const quality = rowQuality(raw.quality, raw.height);
@@ -225,7 +205,7 @@ export function greyboxCandidates(body, origin = DEFAULT_ORIGIN) {
             type,
             quality,
             ...(Number.isFinite(height) && height >= 200 ? { qualityLadder: [height], qualityOptions: 1 } : {}),
-            claimedAudioLang: lang,
+            ...(lang ? { claimedAudioLang: lang } : {}),
             // `languages` is title-level coverage across separate rows, not the
             // audio tracks inside this one stream. Do not advertise every dubbed
             // row as a multi-audio manifest; liveness will fill this only when
@@ -281,10 +261,6 @@ export function createGreyboxAdapter(options = {}) {
     const env = sourceEnv();
     const origin = (options.origin ?? env.ELFURA_GREYBOX_ORIGIN?.trim() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
     const fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
-    // The API is one endpoint aggregating upstreams, so a 429 applies to the
-    // source, not just the title that happened to trigger it. This shared cooldown
-    // also prevents concurrent viewers from turning one refusal into a request storm.
-    let providerThrottledUntil = 0;
     return {
         id: 'source-2',
         label: 'Source 2',
@@ -297,12 +273,6 @@ export function createGreyboxAdapter(options = {}) {
             const url = greyboxUrl(query, origin);
             if (!url)
                 return { candidates: [] };
-            const now = Date.now();
-            if (providerThrottledUntil > now) {
-                const waitSeconds = Math.ceil((providerThrottledUntil - now) / 1000);
-                console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: provider throttled; not re-asking for ${waitSeconds}s`);
-                return { candidates: [] };
-            }
             // The registry hands a lane that declares `aggregator` a signal sized by
             // `discoveryTimeoutMs`. Composing our own shorter deadline on top of it is
             // what made a measured 7.4s lane report TimeoutError, so the caller's
@@ -328,9 +298,8 @@ export function createGreyboxAdapter(options = {}) {
                     throw error;
                 }
                 if (response.status === 429) {
-                    const retryAfterMs = greyboxRetryAfterMs(response);
                     await response.body?.cancel().catch(() => { });
-                    return { status: 429, retryAfterMs, body: null };
+                    return { status: 429, body: null };
                 }
                 if (!response.ok) {
                     await response.body?.cancel().catch(() => { });
@@ -349,13 +318,9 @@ export function createGreyboxAdapter(options = {}) {
                     answer = await ask();
                 }
                 if (answer?.status === 429) {
-                    // A 429 is already a final provider answer; retrying it inside this
-                    // same call amplifies load and commonly extends the rate limit.
-                    // Retry-After wins when supplied, otherwise use a short bounded
-                    // source-wide cooldown.
-                    const cooldownMs = answer.retryAfterMs || THROTTLE_MEMORY_MS;
-                    providerThrottledUntil = Math.max(providerThrottledUntil, Date.now() + cooldownMs);
-                    console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: THROTTLED — cooling down for ${Math.ceil(cooldownMs / 1000)}s`);
+                    // Do not retry inside this call or put Source 2 into a local
+                    // cooldown. A later playback request is allowed to ask again.
+                    console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: HTTP 429; this lookup ended, but Source 2 remains eligible on the next request`);
                     return { candidates: [] };
                 }
                 if (!answer) {

@@ -1,0 +1,29 @@
+name: Greybox API JSON diagnostic
+
+# Manual/live-code changes only. The action reports sanitized response shapes
+# and adapter decisions; it never emits upstream URLs or the response body.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/src/sources/greybox.ts'
+      - 'scripts/probe-greybox.mjs'
+      - '.github/workflows/greybox-api-diagnostic.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+      - name: Inspect real Greybox JSON and Source 2 parser coverage
+        run: node scripts/probe-greybox.mjs
