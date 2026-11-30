@@ -22,6 +22,7 @@
 import type Hls from 'hls.js';
 import type { MediaPlayerClass, MediaInfo } from 'dashjs';
 import { dashHevcDefinitelyUnsupported } from './dash-codecs';
+import { hlsCodecSetIsHevcOnly, hlsHevcDefinitelyUnsupported } from './hls-codecs';
 import { playbackTimeouts } from './playback-timing';
 
 type HlsCtor = typeof Hls;
@@ -313,7 +314,7 @@ export class ElfuraPlayer {
   private resolveAbort: AbortController | null = null;
   private exhaustedRecoveryAttempted = false;
   private exhaustedRecoveryInFlight = false;
-  private hevcSupportedCache: boolean | null = null;
+  private codecSupportCache = new Map<string, boolean>();
   private destroyed = false;
 
   constructor(options: ElfuraPlayerOptions = {}, search = window.location.search) {
@@ -975,40 +976,40 @@ export class ElfuraPlayer {
     }
   }
 
-  private supportsHevc(): boolean {
-    if (this.hevcSupportedCache !== null) return this.hevcSupportedCache;
+  /** Unknown capability stays eligible; only a definitive browser rejection skips a codec. */
+  private supportsMimeType(mime: string): boolean {
+    let detectorAvailable = false;
     try {
       const ms = (globalThis as unknown as { MediaSource?: { isTypeSupported?: (t: string) => boolean } }).MediaSource;
       if (ms && typeof ms.isTypeSupported === 'function') {
-        const ok =
-          ms.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
-          ms.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"') ||
-          Boolean(this.video.canPlayType?.('video/mp4; codecs="hvc1.1.6.L93.B0"'));
-        this.hevcSupportedCache = ok;
-        return ok;
+        detectorAvailable = true;
+        if (ms.isTypeSupported(mime)) return true;
       }
       if (typeof this.video.canPlayType === 'function') {
-        const nativeHls = this.video.canPlayType('application/vnd.apple.mpegurl');
-        if (nativeHls) {
-          const ok = Boolean(this.video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"'));
-          this.hevcSupportedCache = ok;
-          return ok;
-        }
+        detectorAvailable = true;
+        if (this.video.canPlayType(mime)) return true;
       }
     } catch {
-      /* ignore capability probe failure */
+      /* capability APIs can be absent or throw; preserve the candidate */
+      return true;
     }
-    this.hevcSupportedCache = true;
-    return true;
+    return !detectorAvailable;
+  }
+
+  private supportsHevc(codecSet: string): boolean {
+    const key = codecSet.trim().toLowerCase();
+    if (!key) return true;
+    const cached = this.codecSupportCache.get(key);
+    if (cached !== undefined) return cached;
+    const supported = this.supportsMimeType(`video/mp4; codecs="${codecSet}"`);
+    this.codecSupportCache.set(key, supported);
+    return supported;
   }
 
   private dashHasDefinitelyUnsupportedHevc(manifest: string): boolean {
-    if (this.supportsHevc()) return false;
-    const ms = (globalThis as unknown as { MediaSource?: { isTypeSupported?: (t: string) => boolean } }).MediaSource;
-    if (!ms || typeof ms.isTypeSupported !== 'function' || typeof this.video.canPlayType !== 'function') return false;
-    return dashHevcDefinitelyUnsupported(manifest, mime =>
-      ms.isTypeSupported!(mime) || Boolean(this.video.canPlayType(mime)),
-    );
+    // Test exact advertised codecs; a generic HEVC profile being supported does
+    // not prove that a different profile in this manifest will play.
+    return dashHevcDefinitelyUnsupported(manifest, mime => this.supportsMimeType(mime));
   }
 
   /** 0 = multi-quality ABR ladder, 1 = known single quality, 2 = unknown quality. */
@@ -1106,12 +1107,9 @@ export class ElfuraPlayer {
       const lines = text.split(/\r?\n/);
       const streamInfLines = lines.filter((l) => /^#EXT-X-STREAM-INF\b/i.test(l.trim()));
 
-      // Reject HEVC-only streams before attaching hls.js when the device/browser MSE lacks HEVC hardware decode
-      if (
-        streamInfLines.length > 0 &&
-        streamInfLines.every((l) => /\bCODECS="[^"]*\b(?:hvc1|hev1)\b/i.test(l)) &&
-        !this.supportsHevc()
-      ) {
+      // Check the exact advertised profile and audio/video codec set. A generic
+      // HEVC profile may probe true while this stream's profile is unsupported.
+      if (hlsHevcDefinitelyUnsupported(text, mime => this.supportsMimeType(mime))) {
         return { ok: false, loadFailed: true, rttMs: rtt };
       }
 
@@ -3226,8 +3224,10 @@ export class ElfuraPlayer {
       // Guard against HEVC-only levels on MSE engines without hardware HEVC support
       const hasPlayableCodec =
         data.levels.length === 0 ||
-        this.supportsHevc() ||
-        data.levels.some((l) => !/\b(?:hvc1|hev1)\b/i.test(String(l.videoCodec || l.codecSet || '')));
+        data.levels.some((level) => {
+          const codecSet = String(level.codecSet || level.videoCodec || '').trim();
+          return !hlsCodecSetIsHevcOnly(codecSet) || this.supportsHevc(codecSet);
+        });
       if (!hasPlayableCodec) {
         this.handleFatal(Hls.ErrorTypes.MEDIA_ERROR, url, true);
         return;
@@ -3403,7 +3403,7 @@ export class ElfuraPlayer {
     // inspect the manifest before attaching the engine and fall back only when
     // every advertised video representation is definitively HEVC. A timeout or
     // unknown/mixed manifest remains eligible rather than being discarded.
-    if (this.currentSource?.traits?.includes('hevcFirst') && !this.supportsHevc()) {
+    if (this.currentSource?.traits?.includes('hevcFirst')) {
       try {
         const headers: Record<string, string> = {};
         if (cfg.pltoken && this.isBackendOwnedUrl(url)) headers['X-Playback-Token'] = String(cfg.pltoken);

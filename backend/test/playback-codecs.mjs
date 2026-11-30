@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {dashIsHevcOnly,dashHevcCodecs,dashHevcDefinitelyUnsupported} from '../../src/core/dash-codecs.ts';
+import {hlsCodecSetIsHevcOnly,hlsHevcCodecSets,hlsHevcDefinitelyUnsupported} from '../../src/core/hls-codecs.ts';
 import {playbackTimeouts} from '../../src/core/playback-timing.ts';
 const adaptation=(attrs,reps)=>`<AdaptationSet ${attrs}>${reps.map(a=>`<Representation ${a}/>`).join('')}</AdaptationSet>`;
 const audio=adaptation('mimeType="audio/mp4" codecs="mp4a.40.2"',['id="audio"']);
@@ -20,4 +21,17 @@ assert.equal(dashHevcDefinitelyUnsupported('<MPD/>',()=>false),false);
 assert.deepEqual(playbackTimeouts(['slowManifest']),{manifest:12000,level:12000,fragment:15000,startup:15000});
 assert.deepEqual(playbackTimeouts(['hevcFirst']),{manifest:12000,level:12000,fragment:15000,startup:15000});
 assert.deepEqual(playbackTimeouts(['aggregator']),{manifest:5500,level:5500,fragment:7000,startup:10000});
-console.log('DASH codec guards and trait-driven playback timing passed');
+
+const hlsHevc=`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS="hvc1.1.6.L93.90,mp4a.40.2"\nvariant.m3u8\n`;
+assert.equal(hlsCodecSetIsHevcOnly('hvc1.1.6.L93.90,mp4a.40.2'),true);
+assert.deepEqual(hlsHevcCodecSets(hlsHevc),['hvc1.1.6.L93.90,mp4a.40.2']);
+let probedMime='';
+assert.equal(hlsHevcDefinitelyUnsupported(hlsHevc,mime=>{probedMime=mime;return false}),true);
+assert.equal(probedMime,'video/mp4; codecs="hvc1.1.6.L93.90,mp4a.40.2"','the advertised profile and audio codec are probed exactly');
+assert.equal(hlsHevcDefinitelyUnsupported(hlsHevc,()=>true),false,'a supported exact codec stays eligible');
+assert.equal(hlsHevcDefinitelyUnsupported(hlsHevc,()=>{throw Error('probe unavailable')}),false,'unknown capability stays eligible');
+const hlsMixed=`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS="hvc1.1.6.L93.90,mp4a.40.2"\nhevc.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS="avc1.64001f,mp4a.40.2"\navc.m3u8\n`;
+assert.equal(hlsHevcCodecSets(hlsMixed),null,'a manifest with an AVC fallback is not rejected as HEVC-only');
+assert.equal(hlsHevcDefinitelyUnsupported('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvariant.m3u8\n',()=>false),false,'missing codec metadata is inconclusive');
+assert.equal(hlsHevcCodecSets('#EXTM3U\n#EXTINF:4.0,\nsegment.ts\n'),null,'media playlists are left to the engine');
+console.log('HLS/DASH codec guards and trait-driven playback timing passed');
