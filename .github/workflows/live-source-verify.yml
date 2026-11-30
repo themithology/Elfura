@@ -39,13 +39,26 @@ jobs:
             episode: '1'
             title: 'Fight Club'
             sources: 'source-1,source-2,source-4,combined'
-          - name: game-of-thrones-s1e1-source-1-2-4
+          - name: game-of-thrones-s1e1-source-1-4-and-combined
             type: tv
             tmdb: '1399'
             season: '1'
             episode: '1'
             title: 'Game of Thrones S1E1'
-            sources: 'source-1,source-2,source-4,combined'
+            sources: 'source-1,source-4,combined'
+          # Greybox declares a bounded 12s cold-discovery window. Keep its
+          # byte check separate so that exception does not relax the 9s gates
+          # for the other sources or the combined playback path.
+          - name: game-of-thrones-s1e1-source-2
+            type: tv
+            tmdb: '1399'
+            season: '1'
+            episode: '1'
+            title: 'Game of Thrones S1E1 Source 2'
+            sources: 'source-2'
+            resolveBudget: '12000'
+            resolveTimeout: '15000'
+            maxResolve: '12000'
           - name: naruto-s1e1-nxsha-and-combined
             type: tv
             tmdb: '46260'
