@@ -17,10 +17,11 @@ const out=[];
 try {
  for(const mode of ['slow-media','retry-late-api']) {
   browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
-  const page=await browser.newPage();const start=Date.now();let combined=0;
+  const page=await browser.newPage();const start=Date.now();let combined=0;let lateResponseScheduledAt=0;let resolveRetryCombined;
+  const retryCombinedSeen=new Promise(resolve=>{resolveRetryCombined=resolve;});
   await page.route('**/api/v1/playback**',async route=>{
-   const group=new URL(route.request().url()).searchParams.get('source');if(!group)combined++;
-   if(mode==='retry-late-api'&&combined===1&&!group){setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),25000);return;}
+   const group=new URL(route.request().url()).searchParams.get('source');if(!group){combined++;if(mode==='retry-late-api'&&combined>=2)resolveRetryCombined();}
+   if(mode==='retry-late-api'&&combined===1&&!group){lateResponseScheduledAt=Date.now();setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),25000);return;}
    if(mode==='retry-late-api')return route.fulfill({status:404,contentType:'application/json',body:'{"error":"No sources"}'});
    if(!group){setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),8000);return;}
    return route.fulfill({status:404,contentType:'application/json',body:'{}'});
@@ -38,8 +39,10 @@ try {
    throw error;
   }
   const elapsed=Date.now()-start;
-  const slow=await page.evaluate(()=>({loading:document.querySelector('.elf-loading-screen')?.dataset.visible,unavailable:document.querySelector('.elf-shell')?.dataset.unavailable,title:document.querySelector('.elf-unavailable-title')?.textContent,source:window.__elfura.player.currentSource?.sourceId||null}));
-  if(elapsed<19000||elapsed>28000||slow.loading!=='false'||slow.unavailable==='true'||!slow.title?.includes('Taking longer'))throw Error(`slow state incorrect: ${JSON.stringify({elapsed,slow})}`);
+  const slow=await page.evaluate(()=>({loading:document.querySelector('.elf-loading-screen')?.dataset.visible,unavailable:document.querySelector('.elf-shell')?.dataset.unavailable,screen:document.querySelector('.elf-unavailable-screen')?.dataset.visible,title:document.querySelector('.elf-unavailable-title')?.textContent,source:window.__elfura.player.currentSource?.sourceId||null}));
+  if(slow.loading!=='false'||slow.screen!=='true')throw Error(`initial unavailable state missing: ${JSON.stringify({elapsed,slow})}`);
+  if(mode==='slow-media'&&(elapsed<19000||elapsed>28000||slow.unavailable==='true'||!slow.title?.includes('Taking longer')))throw Error(`slow media notice incorrect: ${JSON.stringify({elapsed,slow})}`);
+  if(mode==='retry-late-api'&&!lateResponseScheduledAt)throw Error('late response was not scheduled');
   let after;
   if(mode==='slow-media') {
    await page.waitForFunction(()=>window.__elfura.player.video.currentTime>0.1,null,{timeout:10000});
@@ -47,10 +50,12 @@ try {
    if(after.source!=='source-3'||after.visible!=='false')throw Error('slow valid stream did not resume');
   } else {
    await page.click('.elf-state-retry');
-   await page.waitForFunction(()=>document.querySelector('.elf-shell')?.dataset.unavailable==='true',null,{timeout:5000});
-   await page.waitForTimeout(Math.max(0,28000-(Date.now()-start)));
-   after=await page.evaluate(()=>({unavailable:document.querySelector('.elf-shell')?.dataset.unavailable,source:window.__elfura.player.currentSource?.sourceId||null}));
-   if(after.unavailable!=='true'||after.source)throw Error('stale result resurrected retry');
+   await Promise.race([retryCombinedSeen,new Promise((_,reject)=>setTimeout(()=>reject(new Error('retry playback request was not observed')),5000))]);
+   await page.waitForFunction(()=>document.querySelector('.elf-shell')?.dataset.unavailable==='true'&&document.querySelector('.elf-unavailable-screen')?.dataset.visible==='true',null,{timeout:5000});
+   const waitUntil=lateResponseScheduledAt+26000;
+   await page.waitForTimeout(Math.max(0,waitUntil-Date.now()));
+   after=await page.evaluate(()=>({unavailable:document.querySelector('.elf-shell')?.dataset.unavailable,screen:document.querySelector('.elf-unavailable-screen')?.dataset.visible,source:window.__elfura.player.currentSource?.sourceId||null}));
+   if(after.unavailable!=='true'||after.screen!=='true'||after.source)throw Error(`stale result resurrected retry: ${JSON.stringify(after)}`);
   }
   out.push({mode,elapsed,slow,after});await browser.close();browser=null;
  }

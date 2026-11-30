@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import { appendFile } from 'node:fs/promises';
 import { createBackendServer } from '../../dist/backend/index.js';
 import { approvedSourceIds } from '../../dist/backend/sources/index.js';
+import { openStreamTicket, sealStreamTicket } from '../../dist/backend/security.js';
 
 const AUDIT_LANG = process.env.AUDIT_LANG || '';
 const EXPECT_LANG = process.env.AUDIT_EXPECT_LANG || '';
@@ -44,11 +45,12 @@ const browserHeaders = {
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
 };
 
+const auditSecret = crypto.createHash('sha256').update('rezero-live-audit-only').digest();
 const { server } = createBackendServer({
   host: '127.0.0.1',
   port: 0,
   isProd: true,
-  secret: crypto.createHash('sha256').update('rezero-live-audit-only').digest(),
+  secret: auditSecret,
   allowedOrigins: ['https://audit.elfura.invalid'],
   requireToken: false,
   bindTokenIp: false,
@@ -92,10 +94,16 @@ async function fetchManifest(url, attempt = 0) {
   if (!res.ok) {
     let relayError = '';
     try { relayError = String(JSON.parse(text)?.error ?? ''); } catch { /* upstream bodies are never logged */ }
-    if (relayError === `upstream responded ${res.status}`) throw new Error(`upstream manifest HTTP ${res.status}`);
-    if (relayError === 'invalid or expired stream ticket') throw new Error(`relay ticket rejected HTTP ${res.status}`);
-    if (relayError === 'blocked unsafe redirect') throw new Error(`relay blocked upstream redirect HTTP ${res.status}`);
-    throw new Error(`manifest HTTP ${res.status}`);
+    const message = relayError === `upstream responded ${res.status}`
+      ? `upstream manifest HTTP ${res.status}`
+      : relayError === 'invalid or expired stream ticket'
+        ? `relay ticket rejected HTTP ${res.status}`
+        : relayError === 'blocked unsafe redirect'
+          ? `relay blocked upstream redirect HTTP ${res.status}`
+          : `manifest HTTP ${res.status}`;
+    const error = new Error(message);
+    error.relayUrl = url;
+    throw error;
   }
   const contentType = String(res.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('text/html')) throw new Error('manifest returned HTML');
@@ -194,7 +202,9 @@ async function auditHls(url, checks, depth = 0, stats = { audioTracks: 0 }) {
         await auditHls(childUrl, checks, depth + 1, stats);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        throw new Error(`${isAudio ? 'audio playlist' : 'variant playlist'}: ${message}`);
+        const wrapped = new Error(`${isAudio ? 'audio playlist' : 'variant playlist'}: ${message}`);
+        if (error && typeof error === 'object' && 'relayUrl' in error) wrapped.relayUrl = error.relayUrl;
+        throw wrapped;
       }
       checks.push(isAudio ? 'audio-playlist+segment' : 'variant+segment');
     }
@@ -282,6 +292,55 @@ async function auditOption(option) {
   return { checks, audioTracks: stats.audioTracks };
 }
 
+/**
+ * If Nxsha's media host returns 403 through the real relay, compare only a few
+ * non-secret Referer/Origin shapes. The report contains statuses and a playlist
+ * bit only; it never emits the upstream host, URL, headers, or ticket.
+ */
+const nxshaHeaderProbes = new Map();
+async function diagnoseNxsha403(option, optionIndex, failingRelayUrl) {
+  const key = String(option.fingerprint || option.id || optionIndex);
+  if (nxshaHeaderProbes.has(key)) return nxshaHeaderProbes.get(key);
+  const promise = (async () => {
+    try {
+      const streamUrl = new URL(failingRelayUrl || option.url, apiBase);
+      if (streamUrl.origin !== apiBase || streamUrl.pathname !== '/api/v1/stream') return;
+      const sealed = streamUrl.searchParams.get('t') || '';
+      const ticket = openStreamTicket(auditSecret, sealed);
+      if (!ticket || !ticket.u) return;
+      const mediaOrigin = new URL(ticket.u).origin;
+      const variants = [
+        ['site-referer', { Referer: 'https://nxsha.space/' }],
+        ['media-referer', { Referer: `${mediaOrigin}/` }],
+        ['site-origin', { Origin: 'https://nxsha.space' }],
+        ['media-origin', { Origin: mediaOrigin }],
+        ['site-referer+origin', { Referer: 'https://nxsha.space/', Origin: 'https://nxsha.space' }],
+        ['media-referer+origin', { Referer: `${mediaOrigin}/`, Origin: mediaOrigin }],
+      ];
+      const outcomes = [];
+      const { exp: _exp, ...unsignedTicket } = ticket;
+      for (const [name, extraHeaders] of variants) {
+        try {
+          const probe = sealStreamTicket(auditSecret, {
+            ...unsignedTicket,
+            h: { ...(ticket.h || {}), ...extraHeaders },
+          });
+          const response = await fetchWithTimeout(`${apiBase}/api/v1/stream?t=${encodeURIComponent(probe)}`);
+          const body = await response.text();
+          outcomes.push(`${name}=${response.status}${body.trimStart().startsWith('#EXTM3U') ? '-playlist' : ''}`);
+        } catch (error) {
+          outcomes.push(`${name}=error-${error instanceof Error ? error.name : 'Error'}`);
+        }
+      }
+      annotate('notice', 'Source3HeaderProbe', `${TITLE_LABEL} option#${optionIndex}: ${outcomes.join(', ')}`);
+    } catch (error) {
+      annotate('notice', 'Source3HeaderProbe', `${TITLE_LABEL} option#${optionIndex}: diagnostic failed (${error instanceof Error ? error.name : 'Error'})`);
+    }
+  })();
+  nxshaHeaderProbes.set(key, promise);
+  return promise;
+}
+
 /** Emit a GitHub Actions annotation so CI failure reasons are visible via API. */
 function annotate(level, title, message) {
   const clean = String(message).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
@@ -354,6 +413,9 @@ try {
           candidateFailuresForSource++;
           if (REQUIRE_ALL_OPTIONS) failed++;
           const message = error instanceof Error ? error.message : String(error);
+          if (option.sourceId === 'source-3' && message.includes('upstream manifest HTTP 403')) {
+            await diagnoseNxsha403(option, options.indexOf(option) + 1, error?.relayUrl);
+          }
           report.push({ id: option.id, label: option.label, type: option.type, ok: false, error: message });
           console.error(`[fail] ${option.id} ${option.label}: ${message}`);
           annotate(REQUIRE_ALL_OPTIONS ? 'error' : 'warning', 'ElfuraVerify', `${TITLE_LABEL} ${option.id} ${option.label}: ${message}`);
