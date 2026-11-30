@@ -39,11 +39,15 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert hashlib.sha256(stale.read_bytes()).digest() == hashlib.sha256(archive.read('dist/backend/index.js')).digest(), 'old backend was not overwritten'
     assert (target / '.env').read_text() == 'ELFURA_SECRET=test-deploy-password\nALLOWED_ORIGINS=*\n'
     assert (target / 'data/roxy.json').read_text() == persisted
+    tls_probe = subprocess.run(
+        ['node', '--input-type=module', '-e', 'const client = await import("wreq-js"); if (typeof client.fetch !== "function") throw new Error("fetch export missing");'],
+        cwd=tmp, check=False, capture_output=True, text=True, timeout=30,
+    )
+    assert tls_probe.returncode == 0, f'Source 5 TLS runtime failed to load from the extracted ZIP: {tls_probe.stderr[-1000:]}'
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
-    # Panels may run `npm install` at boot. Required runtime payload is local;
-    # Source 5 advertises wreq-js only as an optional TLS transport. The native
-    # package is intentionally not bundled, so an install failure cannot block boot.
+    # The ZIP must carry Source 5's pinned TLS client and Linux x64 native
+    # bindings so AnimeSalt works without relying on an egg's npm-install step.
     with zipfile.ZipFile(bundle) as archive:
         names = set(archive.namelist())
         build_info = json.loads(archive.read('build-info.json'))
@@ -62,15 +66,22 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert re.search(r'^# FETCH_KEY=', env_example, re.M), 'the broker key must be documented as a server-side secret'
         assert not re.search(r'^(?!#)\s*FETCH_KEY\s*=\s*\S+', env_example, re.M), 'no broker key may be configured in the deployment archive'
         assert runtime_package.get('scripts', {}).get('start') == 'node cluster.js', 'npm start must use the cluster launcher'
-        assert runtime_package.get('optionalDependencies', {}).get('wreq-js') == '3.2.0', 'Source 5 TLS transport must remain optional and version-pinned'
-        assert 'wreq-js' not in runtime_package.get('dependencies', {}), 'the TLS client must not be required for boot'
+        assert runtime_package.get('optionalDependencies', {}).get('wreq-js') == '3.2.0', 'other platforms may install the pinned Source 5 TLS transport'
+        assert 'wreq-js' not in runtime_package.get('dependencies', {}), 'the TLS client must not be required for server boot'
+        wreq_module = 'node_modules/wreq-js/dist/wreq-js.js'
+        wreq_license = 'node_modules/wreq-js/LICENSE'
+        linux_gnu_manifest = 'node_modules/@wreq-js/binding-linux-x64-gnu/package.json'
+        linux_gnu_binary = 'node_modules/@wreq-js/binding-linux-x64-gnu/wreq-js.linux-x64-gnu.node'
+        assert wreq_module in names and wreq_license in names, 'the Source 5 TLS module and its license must ship in the ZIP'
+        assert linux_gnu_manifest in names and linux_gnu_binary in names, 'Pterodactyl Linux x64 GNU must include the native TLS binding'
+        assert archive.getinfo(linux_gnu_binary).file_size > 5_000_000, 'Source 5 native binding is missing or truncated'
+        assert 'node_modules/@wreq-js/binding-linux-x64-musl/wreq-js.linux-x64-musl.node' in names, 'Alpine Pterodactyl should also have the musl TLS binding'
         for name in names:
             if name.endswith('/package.json'):
                 manifest = json.loads(archive.read(name))
                 assert not manifest.get('scripts'), f'{name} still declares lifecycle scripts: {manifest["scripts"]}'
         for prefix in (
             'node_modules/undici/', 'vendor/undici/',
-            'node_modules/wreq-js/', 'node_modules/@wreq-js/',
             'node_modules/tweetnacl/', 'vendor/tweetnacl/',
             'cloudflare-worker/',
         ):
@@ -139,7 +150,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert status('/api/v1/egress') == 404
         assert status('/diagnose/egress') == 404
 
-        print('✓ ZIP upgrade preserves operator data, starts the five-source two-worker single-server runtime without a resolver sidecar, keeps Source 5 TLS optional, and omits legacy egress/proxy payloads.')
+        print('✓ ZIP upgrade preserves operator data, starts the two-worker runtime, loads bundled Source 5 TLS on Linux x64, and omits legacy egress/proxy payloads.')
     finally:
         process.terminate()
         try: process.wait(timeout=5)

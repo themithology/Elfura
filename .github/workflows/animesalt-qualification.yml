@@ -13,6 +13,8 @@ on:
       - 'backend/test/fixture-anime-priority.mjs'
       - 'package.json'
       - 'package-lock.json'
+      - 'scripts/build-pterodactyl-zip.py'
+      - 'scripts/test-pterodactyl-zip.py'
       - 'src/**'
       - '.github/workflows/animesalt-qualification.yml'
 

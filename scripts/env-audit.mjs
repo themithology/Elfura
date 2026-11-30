@@ -40,8 +40,8 @@ TMDB_API_KEY=
 # ELFURA_NXSHA_ENABLED=0
 # ELFURA_VIDLY_ENABLED=0
 # ELFURA_ANIMESALT_ENABLED=0
-# Source 5 uses optional wreq-js@3.2.0 for the site page when installed; no
-# source-specific transport is required for server boot.
+# The Pterodactyl ZIP bundles wreq-js@3.2.0 and Linux x64 bindings for Source 5.
+# The runtime package remains optional for other platforms; boot never depends on it.
 `;
 
 if (ARGS.has('--print')) {

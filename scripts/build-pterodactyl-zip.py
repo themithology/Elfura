@@ -17,11 +17,20 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 OUT_ZIP = ROOT / "elfura-pterodactyl.zip"
 ANIMESALT_MAP_LICENSE = ROOT / "backend" / "src" / "sources" / "animesalt-data" / "LICENSE.txt"
+WREQ_JS_ROOT = ROOT / "node_modules" / "wreq-js"
+WREQ_BINDING_ROOT = ROOT / "node_modules" / "@wreq-js"
+WREQ_LINUX_BINDINGS = ("binding-linux-x64-gnu", "binding-linux-x64-musl")
 
 if not (DIST_DIR / "embed.html").is_file() or not (DIST_DIR / "backend" / "index.js").is_file():
     raise SystemExit("dist/ is incomplete — run `npm run build` first.")
 if not ANIMESALT_MAP_LICENSE.is_file():
     raise SystemExit("AnimeSalt mapping license is missing; refusing to bundle the identity map without its notice.")
+if not (WREQ_JS_ROOT / "dist" / "wreq-js.js").is_file() or not (WREQ_JS_ROOT / "LICENSE").is_file():
+    raise SystemExit("Source 5's wreq-js runtime is not installed; run `npm ci --no-audit --no-fund` before building the Pterodactyl ZIP.")
+for binding_name in WREQ_LINUX_BINDINGS:
+    binding_manifest = WREQ_BINDING_ROOT / binding_name / "package.json"
+    if not binding_manifest.is_file():
+        raise SystemExit(f"Source 5's {binding_name} TLS binding is missing; install optional dependencies before building the Pterodactyl ZIP.")
 
 # The real root entrypoint is shipped, not a generated shim: it sets the Node
 # memory flags this deployment depends on, and a shim would silently drop them.
@@ -69,8 +78,8 @@ RUNTIME_PACKAGE_JSON = json.dumps(
             # compiled `node index.js` entrypoint.
             "typescript": "file:./vendor/ts-shim",
         },
-        # Optional native TLS client used only for Source 5's catalogue page.
-        # Its failure must not stop the server or the other four source adapters.
+        # Bundled for Linux x64 Pterodactyl so Source 5 works without a panel
+        # install step; retained as optional for other supported install targets.
         "optionalDependencies": {
             "wreq-js": "3.2.0",
         },
@@ -256,6 +265,59 @@ def write_entry(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
     zf.writestr(info, data)
 
 
+def write_wreq_runtime(zf: zipfile.ZipFile) -> None:
+    """Bundle the pinned Source 5 TLS client and available Linux x64 bindings."""
+    source_manifest = json.loads((WREQ_JS_ROOT / "package.json").read_text(encoding="utf-8"))
+    if source_manifest.get("version") != "3.2.0":
+        raise SystemExit("Pterodactyl ZIP expects wreq-js@3.2.0; update the pinned runtime manifest and tests together.")
+    runtime_manifest = {
+        key: source_manifest[key]
+        for key in ("name", "version", "type", "main", "exports", "license")
+        if key in source_manifest
+    }
+    write_entry(
+        zf,
+        "node_modules/wreq-js/package.json",
+        (json.dumps(runtime_manifest, indent=2) + "\n").encode("utf-8"),
+    )
+    for relative in (
+        "LICENSE",
+        "dist/wreq-js.js",
+        "dist/wreq-js.cjs",
+        "dist/wreq-js.d.ts",
+    ):
+        source = WREQ_JS_ROOT / relative
+        if not source.is_file():
+            raise SystemExit(f"Source 5's bundled wreq-js runtime is incomplete: {relative} is missing.")
+        write_entry(zf, f"node_modules/wreq-js/{relative}", source.read_bytes())
+
+    included = 0
+    for binding_name in WREQ_LINUX_BINDINGS:
+        source_root = WREQ_BINDING_ROOT / binding_name
+        source_manifest_path = source_root / "package.json"
+        if not source_manifest_path.is_file():
+            raise SystemExit(f"Source 5's {binding_name} TLS binding disappeared during packaging.")
+        binding_manifest = json.loads(source_manifest_path.read_text(encoding="utf-8"))
+        if binding_manifest.get("version") != "3.2.0":
+            raise SystemExit(f"Source 5 binding {binding_name} is not pinned to 3.2.0.")
+        binary_name = binding_manifest.get("main")
+        binary = source_root / str(binary_name or "")
+        if not binary.is_file():
+            raise SystemExit(f"Source 5 native binding is incomplete: {binary_name} is missing.")
+        safe_manifest = {
+            key: binding_manifest[key]
+            for key in ("name", "version", "main", "os", "cpu", "libc", "license")
+            if key in binding_manifest
+        }
+        prefix = f"node_modules/@wreq-js/{binding_name}"
+        write_entry(zf, f"{prefix}/package.json", (json.dumps(safe_manifest, indent=2) + "\n").encode("utf-8"))
+        write_entry(zf, f"{prefix}/{binary_name}", binary.read_bytes())
+        included += 1
+
+    if included == 0:
+        raise SystemExit("Source 5's native TLS binding was not added to the Pterodactyl ZIP.")
+
+
 def build_commit_stamp() -> str:
     """Stamp the source revision, ignoring the archive being generated itself."""
     try:
@@ -322,6 +384,10 @@ def main() -> None:
         for prefix in ("vendor/ts-shim", "node_modules/typescript"):
             write_entry(zf, f"{prefix}/package.json", TS_SHIM_PKG_JSON.encode("utf-8"))
             write_entry(zf, f"{prefix}/index.cjs", TS_SHIM_INDEX_CJS.encode("utf-8"))
+
+        # Source 5 needs AnimeSalt's TLS fingerprint support on a stock Pterodactyl
+        # install. Bundle the pinned JS client and Linux x64 bindings; no npm step.
+        write_wreq_runtime(zf)
 
         for file_path in sorted(DIST_DIR.rglob("*")):
             if file_path.is_file():
