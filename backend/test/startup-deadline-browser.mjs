@@ -12,7 +12,7 @@ execFileSync(ffmpeg.path,['-loglevel','error','-filter_threads','1','-threads','
 const media=readFileSync(path.join(tmp,'segment.ts'));
 const {server}=createBackendServer({isProd:false,requireToken:false});await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base=`http://127.0.0.1:${server.address().port}`;let browser;
-const stream={id:'source-3:1',sourceId:'source-3',label:'Source 3',type:'hls',url:'/fixture/slow.m3u8',quality:'auto',fingerprint:'slow-1',audioTracks:[],subtitles:[]};
+const stream={id:'source-3:1',sourceId:'source-3',label:'Source 3',type:'hls',url:'/fixture/slow.m3u8',quality:'auto',fingerprint:'slow-1',audioTracks:[],subtitles:[],traits:['slowManifest']};
 const out=[];
 try {
  for(const mode of ['slow-media','retry-late-api']) {
@@ -22,12 +22,12 @@ try {
    const group=new URL(route.request().url()).searchParams.get('source');if(!group)combined++;
    if(mode==='retry-late-api'&&combined===1&&!group){setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),25000);return;}
    if(mode==='retry-late-api')return route.fulfill({status:404,contentType:'application/json',body:'{"error":"No sources"}'});
-   if(!group){setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),4000);return;}
+   if(!group){setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),8000);return;}
    return route.fulfill({status:404,contentType:'application/json',body:'{}'});
   });
   await page.route('**/fixture/**',route=>{
    if(new URL(route.request().url()).pathname.endsWith('.m3u8'))return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:'#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:8\n#EXTINF:8,\nsegment.ts\n#EXT-X-ENDLIST\n'});
-   setTimeout(()=>route.fulfill({status:200,contentType:'video/mp2t',body:media}).catch(()=>{}),18500);
+   setTimeout(()=>route.fulfill({status:200,contentType:'video/mp2t',body:media}).catch(()=>{}),12500);
   });
   await page.goto(`${base}/embed/movie/693134?autoplay=1&muted=1`,{waitUntil:'domcontentloaded',timeout:20000});
   try {
