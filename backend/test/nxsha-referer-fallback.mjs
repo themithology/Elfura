@@ -40,7 +40,9 @@ globalThis.fetch = async (input, init = {}) => {
   if (url === segmentUrl) {
     const bytes = Buffer.alloc(188 * 3);
     for (let offset = 0; offset < bytes.length; offset += 188) bytes[offset] = 0x47;
-    return new Response(bytes, { headers: { 'content-type': 'video/mp2t' } });
+    const headers = { 'content-type': 'video/mp2t' };
+    if (new Headers(init.headers).has('origin')) headers['access-control-allow-origin'] = '*';
+    return new Response(bytes, { headers });
   }
   return new Response('not found', { status: 404 });
 };
@@ -53,7 +55,7 @@ try {
       allowOrigin: '*',
       ticketParam: params.get('t') || '',
       streamPath: '/api/v1/stream',
-      relayMode: 'full',
+      relayMode: 'hybrid',
     });
   });
   await new Promise((resolve, reject) => {
@@ -82,12 +84,17 @@ try {
   const childTicket = openStreamTicket(secret, new URL(childLine, base).searchParams.get('t'));
   assert.equal(childTicket?.h?.Referer, siteReferer, 'the successful fallback header propagates to child playlists');
   assert.equal(childTicket?.rf, undefined, 'child requests use the learned header directly, without another fallback marker');
+  assert.equal(childTicket?.fp, 1, 'fallback descendants stay relayed so CDN offload cannot drop the Referer');
 
   const afterMasterFetch = calls.length;
   const cached = await get(markedTicket);
   assert.equal(cached.status, 200);
   assert.equal(calls.length, afterMasterFetch, 'fallback manifests are cached under the headers that worked');
-  await cached.text();
+  const cachedBody = await cached.text();
+  const cachedChildLine = cachedBody.split(/\r?\n/).find((line) => line.startsWith('/api/v1/stream?t='));
+  assert(cachedChildLine, 'a cached fallback manifest still rewrites its child');
+  const cachedChildTicket = openStreamTicket(secret, new URL(cachedChildLine, base).searchParams.get('t'));
+  assert.equal(cachedChildTicket?.fp, 1, 'cached fallback manifests keep descendants relayed too');
 
   const childResponse = await get(new URL(childLine, base).searchParams.get('t'));
   assert.equal(childResponse.status, 200, 'the child manifest is fetched with the propagated Referer');
@@ -101,13 +108,14 @@ try {
   await segmentResponse.arrayBuffer();
   assert(calls.some((call) => call.url === segmentUrl && call.referer === siteReferer), 'the cross-origin media request keeps the working Referer');
 
-  const beforeBare = calls.length;
+  const beforeBareFetches = calls.filter((call) => call.url === bareUrl).length;
   const bareTicket = sealStreamTicket(secret, { u: bareUrl, k: 'm', rf: siteReferer });
   const bareResponse = await get(bareTicket);
   assert.equal(bareResponse.status, 200, 'a valid bare host still works');
   await bareResponse.text();
-  assert.equal(calls.length, beforeBare + 1, 'a successful bare request does not incur a Referer retry');
-  assert.equal(calls.at(-1).referer, null, 'the fallback header is not added unless needed');
+  const bareCalls = calls.filter((call) => call.url === bareUrl);
+  assert.equal(bareCalls.length, beforeBareFetches + 1, 'a successful bare request does not incur a Referer retry');
+  assert.equal(bareCalls.at(-1).referer, null, 'the fallback header is not added unless needed');
 
   const beforeUnmarked = calls.length;
   const unmarkedTicket = sealStreamTicket(secret, { u: unmarkedUrl, k: 'm' });

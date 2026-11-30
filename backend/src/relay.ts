@@ -1028,7 +1028,6 @@ export async function handleStreamRelay(
   const relayMode = opts.relayMode ?? 'hybrid';
   const forceProxy = relayMode === 'full' || !!opts.forceProxy || ticket.fp === 1 || ticket.ro !== undefined;
   const requireHttpsOffload = opts.requireHttpsOffload ?? true;
-  const manifestRelayOpts = { relayMode, forceProxy, requireHttpsOffload, restrictedOrigin: ticket.ro, restrictedExpiry: ticket.ro ? ticket.exp : undefined };
 
   const cacheManifest = req.method === 'GET' && ticket.k === 'm' && !req.headers.range;
   const baseManifestCacheKey = cacheManifest ? buildManifestCacheKey(ticket.u, ticket.h) : '';
@@ -1038,6 +1037,15 @@ export async function handleStreamRelay(
       ? (ticket.h ?? {})
       : withReferer(ticket.h ?? {}, fallbackReferer)
     : undefined;
+  const manifestRelayOpts = {
+    relayMode,
+    // Keep children and segments on the relay whenever the fallback Referer is
+    // active; direct CDN offload cannot attach the server-side site header.
+    forceProxy: forceProxy || (!!fallbackReferer && headerReferer(ticket.h) === fallbackReferer),
+    requireHttpsOffload,
+    restrictedOrigin: ticket.ro,
+    restrictedExpiry: ticket.ro ? ticket.exp : undefined,
+  };
   const fallbackManifestCacheKey =
     cacheManifest && fallbackTicketHeaders
       ? buildManifestCacheKey(ticket.u, fallbackTicketHeaders)
@@ -1066,6 +1074,7 @@ export async function handleStreamRelay(
       if (fallbackCached) {
         manifestCacheKey = fallbackManifestCacheKey;
         ticketHeaders = fallbackTicketHeaders;
+        manifestRelayOpts.forceProxy = true;
         await sendRewrittenManifest(
           res,
           fallbackCached.kind,
@@ -1133,6 +1142,7 @@ export async function handleStreamRelay(
       if (upstreamRes.ok) {
         ticketHeaders = fallbackTicketHeaders;
         manifestCacheKey = fallbackManifestCacheKey || baseManifestCacheKey;
+        manifestRelayOpts.forceProxy = true;
       }
     }
 
