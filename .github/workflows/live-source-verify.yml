@@ -32,13 +32,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: fight-club-movie-source-1-2-4
+          - name: fight-club-movie-source-1-4-and-combined
             type: movie
             tmdb: '550'
             season: '1'
             episode: '1'
             title: 'Fight Club'
-            sources: 'source-1,source-2,source-4,combined'
+            sources: 'source-1,source-4,combined'
+          - name: fight-club-movie-source-2
+            type: movie
+            tmdb: '550'
+            season: '1'
+            episode: '1'
+            title: 'Fight Club Source 2'
+            sources: 'source-2'
+            resolveBudget: '12000'
+            resolveTimeout: '15000'
+            maxResolve: '12000'
           - name: game-of-thrones-s1e1-source-1-4-and-combined
             type: tv
             tmdb: '1399'
