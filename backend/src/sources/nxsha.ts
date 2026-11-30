@@ -103,6 +103,7 @@ function hostOfRow(row) {
 const MAX_BODY_BYTES = 1_000_000;
 const PROVIDER_TIMEOUT_MS = 8000;
 const MAX_LANE_NAME_LENGTH = 128;
+const UNKNOWN_AUDIO_MODE_CONFLICTS = new WeakSet();
 
 /**
  * Parse the live server list without an allowlist. Repeated exact identifiers
@@ -216,7 +217,20 @@ function mergeDuplicateCandidate(existing, incoming) {
         merged.claimedAudioLang = langs[0];
     }
     if (existing.quality === 'auto' && incoming.quality !== 'auto') merged.quality = incoming.quality;
-    if (incoming.audioLabel === 'Multi-Audio') merged.audioLabel = 'Multi-Audio';
+    if (incoming.audioLabel === 'Multi-Audio') {
+        merged.audioLabel = 'Multi-Audio';
+        UNKNOWN_AUDIO_MODE_CONFLICTS.delete(merged);
+    }
+    else if (langs.length === 0 && merged.audioLabel !== 'Multi-Audio') {
+        const modeConflict = UNKNOWN_AUDIO_MODE_CONFLICTS.has(existing) || UNKNOWN_AUDIO_MODE_CONFLICTS.has(incoming);
+        const explicitModes = new Set([existing.audioLabel, incoming.audioLabel]
+            .filter((label) => label === 'Dub' || label === 'Sub'));
+        if (modeConflict || explicitModes.size > 1) {
+            delete merged.audioLabel;
+            UNKNOWN_AUDIO_MODE_CONFLICTS.add(merged);
+        }
+        else if (!merged.audioLabel && explicitModes.size === 1) merged.audioLabel = [...explicitModes][0];
+    }
     // Duplicate URLs can be advertised with different per-row headers. Keep the
     // first row's values when present, but do not lose a useful Referer from a
     // later duplicate.

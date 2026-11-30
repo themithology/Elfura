@@ -19,6 +19,7 @@ const advertisedNames = [
   'rive-citadel', 'rive-greybox', 'streamflix', 'k4khdhub-extra',
   'throw-lane', 'http-403-lane', 'bad-envelope-lane', 'invalid-payload-lane',
   'raw-lane', 'same-url-lane', 'empty-lane',
+  'unknown-dub-lane', 'unknown-sub-lane', 'unknown-dub-later-lane',
   ...Array.from({ length: 18 }, (_, index) => `new-server-${index + 1}`),
 ];
 assert(advertisedNames.length > 34);
@@ -72,6 +73,29 @@ const unknownDubSelected = selectPlaybackCandidates([
 ], 'hi');
 assert.equal(unknownDubSelected.length, 1, 'selection does not remove an unknown-language dub');
 assert.equal(unknownDubSelected[0].candidate.claimedAudioLang, undefined);
+const duplicateUnknownDub = nxCandidatesDetailed({ sources: [
+  { url: 'https://cdn.nxsha-fixture.example/duplicate-unknown-dub/master.m3u8', type: 'hls' },
+  { url: 'https://cdn.nxsha-fixture.example/duplicate-unknown-dub/master.m3u8', type: 'hls', label: '1080p | Dub' },
+] }, 'https://nxsha.fixture');
+assert.equal(duplicateUnknownDub.duplicateRows, 1);
+assert.equal(duplicateUnknownDub.candidates.length, 1);
+assert.equal(duplicateUnknownDub.candidates[0].claimedAudioLang, undefined);
+assert.equal(duplicateUnknownDub.candidates[0].audioLabel, 'Dub',
+  'a duplicate unlabeled row must not erase a later explicit unknown-language Dub mode');
+const duplicateUnknownDubSelected = selectPlaybackCandidates([
+  { adapter: { id: 'source-3', label: 'Source 3' }, candidate: duplicateUnknownDub.candidates[0] },
+], 'hi');
+assert.equal(duplicateUnknownDubSelected.length, 1, 'a merged unknown-language dub remains selectable');
+assert.equal(duplicateUnknownDubSelected[0].candidate.audioLabel, 'Dub');
+const conflictingUnknownModes = nxCandidatesDetailed({ sources: [
+  { url: 'https://cdn.nxsha-fixture.example/conflicting-unknown-mode/master.m3u8', type: 'hls', label: 'Dub' },
+  { url: 'https://cdn.nxsha-fixture.example/conflicting-unknown-mode/master.m3u8', type: 'hls', label: 'Sub' },
+  { url: 'https://cdn.nxsha-fixture.example/conflicting-unknown-mode/master.m3u8', type: 'hls', label: 'Dub' },
+] }, 'https://nxsha.fixture');
+assert.equal(conflictingUnknownModes.candidates.length, 1, 'conflicting mode claims do not discard the safe unknown candidate');
+assert.equal(conflictingUnknownModes.candidates[0].claimedAudioLang, undefined);
+assert.equal(conflictingUnknownModes.candidates[0].audioLabel, undefined,
+  'conflicting duplicate Dub/Sub hints do not falsely label one mode');
 const googleHostMedia = parsed.candidates.find(candidate => candidate.url.includes('drive.google.com'));
 assert.equal(googleHostMedia.type, 'mp4');
 assert.equal(googleHostMedia.probeMp4Audio, true, 'hostname/path heuristics do not discard a declared media stream');
@@ -109,6 +133,15 @@ const adapter = createNxshaAdapter({
     if (lane === 'same-url-lane') return Response.json({ _hash: seal({ sources: [
       { url: 'https://cdn.nxsha-fixture.example/shared/master.m3u8', type: 'hls', label: 'Telugu' },
     ] }) });
+    if (lane === 'unknown-dub-lane') return Response.json({ _hash: seal({ sources: [
+      { url: 'https://cdn.nxsha-fixture.example/cross-lane-mode/master.m3u8', type: 'hls', label: 'Dub' },
+    ] }) });
+    if (lane === 'unknown-sub-lane') return Response.json({ _hash: seal({ sources: [
+      { url: 'https://cdn.nxsha-fixture.example/cross-lane-mode/master.m3u8', type: 'hls', label: 'Sub' },
+    ] }) });
+    if (lane === 'unknown-dub-later-lane') return Response.json({ _hash: seal({ sources: [
+      { url: 'https://cdn.nxsha-fixture.example/cross-lane-mode/master.m3u8', type: 'hls', label: 'Dub' },
+    ] }) });
     if (lane === 'streamflix') return Response.json({ _hash: seal({ sources: [
       { url: 'https://streamflix-edge.workers.dev/title/movie.mp4', type: 'mp4', label: 'Hindi' },
     ] }) });
@@ -120,7 +153,7 @@ const diag = [];
 const resolved = await adapter.resolve({ type: 'movie', tmdbId: '579974', diag });
 assert.deepEqual(new Set(requests), new Set(advertisedNames), 'every distinct advertised lane is requested, including Rive, former non-allowlist, and newly advertised lanes');
 assert.equal(requests.length, advertisedNames.length, 'duplicates are queried once, and no advertised lane is dropped by a cap');
-assert.equal(resolved.candidates.length, 6, 'cross-lane duplicate media is merged while the different-language MP4, unknown dub, and all raw-lane options remain');
+assert.equal(resolved.candidates.length, 7, 'cross-lane duplicate media is merged while the different-language MP4, unknown dub, and all raw-lane options remain');
 
 const laneResult = lane => diag.find(entry => entry.lane === lane);
 assert.equal(laneResult('server-list').advertisedCount, serverAds.length);
@@ -140,11 +173,24 @@ assert.equal(laneResult('raw-lane').unlabelledRows, 2, 'the bare Dub row remains
 assert.equal(laneResult('raw-lane').duplicateRows, 1);
 assert.equal(laneResult('raw-lane').rejectedRows, 7);
 assert.equal(laneResult('same-url-lane').crossLaneDuplicateRows, 1);
-assert.equal(laneResult('invalid-advertisement-42').reason, 'invalid-lane-identifier');
+assert.equal(laneResult('invalid-advertisement-45').reason, 'invalid-lane-identifier');
 assert.equal(diag.filter(entry => entry.status === 'excluded-invalid-advertisement').length, 3);
 const mergedShared = resolved.candidates.find(candidate => candidate.url.endsWith('/shared/master.m3u8'));
 assert.deepEqual(mergedShared.diagnosticLanes, ['raw-lane', 'same-url-lane']);
 assert.deepEqual(mergedShared.availableAudioLangs, ['hi', 'en', 'te']);
+assert.equal(laneResult('unknown-dub-lane').crossLaneDuplicateRows, 0);
+assert.equal(laneResult('unknown-sub-lane').crossLaneDuplicateRows, 1);
+assert.equal(laneResult('unknown-dub-later-lane').crossLaneDuplicateRows, 1);
+const crossLaneModeConflict = resolved.candidates.find(candidate => candidate.url.endsWith('/cross-lane-mode/master.m3u8'));
+assert(crossLaneModeConflict, 'conflicting cross-lane mode claims keep the safe media candidate');
+assert.equal(crossLaneModeConflict.claimedAudioLang, undefined);
+assert.equal(crossLaneModeConflict.audioLabel, undefined,
+  'a later duplicate Dub cannot override a prior conflicting Sub/Dub claim');
+assert.deepEqual(crossLaneModeConflict.diagnosticLanes,
+  ['unknown-dub-lane', 'unknown-sub-lane', 'unknown-dub-later-lane']);
+assert.equal(selectPlaybackCandidates([
+  { adapter: { id: 'source-3', label: 'Source 3' }, candidate: crossLaneModeConflict },
+], 'hi').length, 1, 'conflicting language-free mode labels do not suppress the candidate');
 
 // A prolific first server cannot fill the response ceiling before every
 // advertised source and late Nxsha lane gets at least one playback option.
