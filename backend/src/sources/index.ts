@@ -87,12 +87,9 @@ export const APPROVED_SOURCES = [
         envFlag: 'ELFURA_NXSHA_ENABLED',
         create: (fetchImpl?: typeof fetch) => createNxshaAdapter({ fetchImpl }),
         website: { name: 'Nxsha', url: 'https://nxsha.space' },
-        // Measured on a runner 2026-11-25 across four titles: zero media objects
-        // shared with source-1 or source-2, and anime rows where the other two had
-        // none. Its four rive-* lanes are excluded by construction because they ARE
-        // source-1, and of its 30 own scrapers only 6 were observed serving media —
-        // those 6 are the whole allowlist.
-        //
+        // Query the complete server list returned for each title. Historical
+        // title samples are probes only; they never define an allowlist, exclude
+        // rive-* lanes, or cap how many advertised servers are asked.
         probes: [
             { type: 'movie', tmdbId: '550' },
             { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },

@@ -1,0 +1,49 @@
+name: Nxsha full server-lane audit
+
+# This runs on GitHub's network, not the restricted development sandbox. The
+# title spread covers Naruto plus the Indian films/TV titles used to exercise
+# lanes missing from the older sample-only survey.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/src/sources/nxsha.ts'
+      - 'backend/src/sources/liveness.ts'
+      - 'backend/src/sources/selection.ts'
+      - 'backend/test/nxsha-lane-accounting.mjs'
+      - 'backend/test/nxsha-live-lane-audit.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/nxsha-lane-audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: live Nxsha census and per-lane verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+      - name: Enumerate and trace every advertised Nxsha lane
+        run: node backend/test/nxsha-live-lane-audit.mjs
+        env:
+          NODE_ENV: production
+          NXSHA_AUDIT_OUTPUT: ${{ runner.temp }}/nxsha-live-lane-audit.json
+          NXSHA_AUDIT_PREFERRED_LANG: hi
+      - name: Preserve the full per-title, per-lane report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nxsha-live-lane-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/nxsha-live-lane-audit.json
+          if-no-files-found: warn
+          retention-days: 14

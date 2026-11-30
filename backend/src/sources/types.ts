@@ -14,10 +14,29 @@ import type { MediaMetadata } from '../tmdb.js';
 /** Operator diagnostics entry collected during a single resolution (never sent to player clients). */
 export interface DiagEntry {
   adapter: string;
+  /** Internal upstream lane key; the diagnostics endpoint hashes provider keys before returning them. */
   lane: string;
   ok: boolean;
   ms: number;
   detail: string;
+  status?: string;
+  reason?: string | null;
+  advertised?: boolean;
+  advertisementIndex?: number;
+  advertisedCount?: number;
+  distinctLaneCount?: number;
+  invalidAdvertisementCount?: number;
+  duplicateAdvertisementCount?: number;
+  duplicateAdvertisements?: number;
+  rawRows?: number;
+  candidateCount?: number;
+  unlabelledRows?: number;
+  multiAudioClaims?: number;
+  duplicateRows?: number;
+  crossLaneDuplicateRows?: number;
+  languages?: string[];
+  rejected?: Record<string, number>;
+  rejectedRows?: number;
 }
 
 export interface SourceQuery {
@@ -72,6 +91,8 @@ export interface RawStreamCandidate {
   fingerprint?: string;
   /** Internal lane attribution, populated only during operator diagnostics. */
   diagnosticLane?: string;
+  /** All provider lanes that advertised this same URL; internal only. */
+  diagnosticLanes?: string[];
   /** Upstream-reported or adapter-measured edge latency in milliseconds. */
   latencyMs?: number;
   type: 'hls' | 'dash' | 'mp4';

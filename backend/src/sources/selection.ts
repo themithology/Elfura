@@ -120,7 +120,51 @@ export function selectPlaybackCandidates(
       if (!orderedSet.has(item)) { ordered.push(item); orderedSet.add(item); }
     }
   }
-  const selected: typeof single = ordered.slice(0, MAX_LISTED_SOURCES);
+  // Reserve one representative from each contributing Nxsha lane before a
+  // prolific early lane or another source fills the response ceiling. A merged
+  // URL can satisfy several lanes; leftover places remain confidence-ranked.
+  const selected: typeof single = [];
+  const selectedItems = new Set<typeof single[number]>();
+  const coveredNxshaLanes = new Set<string>();
+  const lanesOf = (item: { adapter: SourceAdapter; candidate: RawStreamCandidate }) =>
+    item.adapter.id === 'source-3'
+      ? item.candidate.diagnosticLanes ?? (item.candidate.diagnosticLane ? [item.candidate.diagnosticLane] : [])
+      : [];
+  for (const item of [...multi, ...unverifiedMulti]) {
+    for (const lane of lanesOf(item)) coveredNxshaLanes.add(lane);
+  }
+  const remainingNxshaLanes = new Set<string>();
+  for (const item of ordinarySingle) for (const lane of lanesOf(item)) {
+    if (!coveredNxshaLanes.has(lane)) remainingNxshaLanes.add(lane);
+  }
+  const deferred: typeof single = [];
+  for (const item of ordered) {
+    const lanes = lanesOf(item);
+    if (lanes.length) {
+      const missing = lanes.filter(lane => !coveredNxshaLanes.has(lane));
+      if (!missing.length) {
+        deferred.push(item);
+        continue;
+      }
+      for (const lane of missing) {
+        coveredNxshaLanes.add(lane);
+        remainingNxshaLanes.delete(lane);
+      }
+    } else if (selected.length >= MAX_LISTED_SOURCES - remainingNxshaLanes.size) {
+      deferred.push(item);
+      continue;
+    }
+    selected.push(item);
+    selectedItems.add(item);
+    if (selected.length >= MAX_LISTED_SOURCES) break;
+  }
+  // Fill remaining places with deferred candidates in their original order.
+  for (const item of [...deferred, ...ordered]) {
+    if (selected.length >= MAX_LISTED_SOURCES) break;
+    if (selectedItems.has(item)) continue;
+    selected.push(item);
+    selectedItems.add(item);
+  }
   // Preserve individually labelled dubs like the older working build. They
   // remain separate streams, never synthetic tracks in a multi-audio manifest.
   const languages = new Set(selected.map(item => normalizeLang(singleAudioLanguage(item.candidate)).code).filter(lang => lang !== 'und'));

@@ -245,7 +245,7 @@ export class SourceRegistry {
                                 .update(candidate.url).digest('hex').slice(0, 12),
                             type: candidate.type,
                             claimedAudio: candidate.claimedAudioLang ?? candidate.audioLang ?? null,
-                            claimedMultiAudio: !!candidate.multiAudio,
+                            claimedMultiAudio: candidate.audioLabel === 'Multi-Audio',
                             manifestMultiAudio: !!evidence?.alive && new Set(evidence.discoveredAudioLangs ?? []).size > 1,
                             manifestStatus: evidence?.alive ? 'reachable' : evidence?.confirmedDead ? 'failed' : 'unknown',
                             claimedQuality: /^[a-z0-9 ._-]{1,32}$/i.test(candidate.quality) ? candidate.quality : 'unknown',
@@ -264,6 +264,9 @@ export class SourceRegistry {
                             } : null,
                         };
                     }),
+                    optionsListed: Math.min(raw.length, 20),
+                    optionsTruncated: raw.length > 20,
+                    optionsTruncationReason: raw.length > 20 ? 'operator-report-sample-limit' : null,
                     types: verified.reduce((acc, c) => {
                         acc[c.type] = (acc[c.type] ?? 0) + 1;
                         return acc;
@@ -329,9 +332,20 @@ export class SourceRegistry {
         for (const list of diagnosticCandidates.values())
             for (const v of list)
                 verifiedByUrl.set(v.url, v);
+        const selectedUrlsBySource = new Map();
+        const selectedUrls = new Set();
+        for (const { adapter, candidate } of selectedEntries) {
+            selectedUrls.add(candidate.url);
+            if (!selectedUrlsBySource.has(adapter.id)) selectedUrlsBySource.set(adapter.id, new Set());
+            selectedUrlsBySource.get(adapter.id).add(candidate.url);
+        }
         const lanes = diag.map(entry => {
-            const candidates = (diagnosticRaw.get(entry.adapter) ?? []).filter(c => c.diagnosticLane === entry.lane);
-            const evidence = candidates.map(c => {
+            const candidates = (diagnosticRaw.get(entry.adapter) ?? []).filter(c =>
+                c.diagnosticLane === entry.lane || c.diagnosticLanes?.includes(entry.lane));
+            const uniqueCandidates = [...new Map(candidates.map(c => [c.url, c])).values()];
+            const retainedUrls = new Set((diagnosticCandidates.get(entry.adapter) ?? []).map(c => c.url));
+            const selectedForSource = selectedUrlsBySource.get(entry.adapter) ?? new Set();
+            const evidence = uniqueCandidates.map(c => {
                 const measured = verifiedByUrl.get(c.url)?.measuredThisRequest;
                 if (measured) {
                     return {
@@ -350,10 +364,32 @@ export class SourceRegistry {
                 }
                 return cachedCandidateEvidence(c);
             });
-            return { ...entry, candidateCount: candidates.length, manifestReachable: evidence.filter(e => e?.alive).length,
-                manifestFailed: evidence.filter(e => e?.confirmedDead).length,
+            const manifestFailed = uniqueCandidates.filter(c => diagnosticProbedDead.has(c.url)).length;
+            const retained = uniqueCandidates.filter(c => retainedUrls.has(c.url));
+            const selectedCount = retained.filter(c => selectedForSource.has(c.url)).length;
+            const duplicateUrlElsewhere = retained.filter(c => !selectedForSource.has(c.url) && selectedUrls.has(c.url)).length;
+            const selectionPolicyExcluded = retained.length - selectedCount - duplicateUrlElsewhere;
+            const { lane: privateLane, ...safeEntry } = entry;
+            const laneLabel = entry.adapter === 'source-3'
+                ? `lane-${crypto.createHmac('sha256', this.cfg.secret).update(privateLane).digest('hex').slice(0, 10)}`
+                : privateLane;
+            return {
+                ...safeEntry,
+                lane: laneLabel,
+                candidateCount: entry.candidateCount ?? uniqueCandidates.length,
+                manifestReachable: evidence.filter(e => e?.alive).length,
+                manifestFailed,
                 manifestUnknown: evidence.filter(e => !e || (!e.alive && !e.confirmedDead)).length,
-                manifestMultiAudio: evidence.filter(e => e?.alive && new Set(e.discoveredAudioLangs ?? []).size > 1).length };
+                manifestMultiAudio: evidence.filter(e => e?.alive && new Set(e.discoveredAudioLangs ?? []).size > 1).length,
+                retainedAfterManifestCheck: retained.length,
+                selectedCandidateCount: selectedCount,
+                exclusions: {
+                    rows: entry.rejected ?? {},
+                    manifestConfirmedDead: manifestFailed,
+                    duplicateUrlRepresentedElsewhere: duplicateUrlElsewhere,
+                    notSelectedByPlaybackPolicy: selectionPolicyExcluded,
+                },
+            };
         });
         return { adapters, lanes, selected, playbackChecks, policy: { maxListedSources: MAX_LISTED_SOURCES, maxSeparateDubs: MAX_SEPARATE_DUBS, multiAudioRequiresManifestLanguages: 2, playbackChecksAreServerSide: true, browserPlaybackChecked: false, note: 'A range read confirms the backend can retrieve a small sample media segment. It does not prove browser playback; proxy delivery is reported as planned, not exercised.' } };
     }
@@ -861,8 +897,9 @@ export class SourceRegistry {
                 if (!slot)
                     continue;
                 let added = 0;
+                const candidateLimit = slot.adapter.id === 'source-3' ? Number.POSITIVE_INFINITY : MAX_LANES_PER_SOURCE;
                 for (const cand of slot.result.candidates) {
-                    if (added >= MAX_LANES_PER_SOURCE)
+                    if (added >= candidateLimit)
                         break;
                     if (seenUrls.has(cand.url) || blockedByRuntime.has(cand.url))
                         continue;
@@ -887,7 +924,7 @@ export class SourceRegistry {
             }
             if (appended) {
                 console.info(`[elfura-resolve] ${params.type}/${params.tmdbId}: listed ${appended} extra lane(s) ` +
-                    `beyond the verified set (per-source cap ${MAX_LANES_PER_SOURCE}, verified first).`);
+                    `beyond the verified set (verified first; Source 3 uncapped, other sources capped at ${MAX_LANES_PER_SOURCE}).`);
             }
         }
         // Close the list with wrong-length streams: they are real, they play, and
@@ -1134,7 +1171,11 @@ export class SourceRegistry {
         const candidates = new Map((old?.candidates ?? []).map(c => [c.url, c]));
         for (const candidate of result.candidates)
             candidates.set(candidate.url, candidate);
-        const merged = { ...old, ...result, candidates: [...candidates.values()].slice(0, MAX_LANES_PER_SOURCE) };
+            const mergedCandidates = [...candidates.values()];
+        const retainedCandidates = adapter.id === 'source-3'
+            ? mergedCandidates
+            : mergedCandidates.slice(0, MAX_LANES_PER_SOURCE);
+        const merged = { ...old, ...result, candidates: retainedCandidates };
         // Account for retained payloads as well as title count; enormous provider
         // responses must not pin the heap during a burst of distinct titles.
         let bytes;

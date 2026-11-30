@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createNxshaAdapter } from '../../dist/backend/sources/nxsha.js';
+import {
+  candidateEvidence,
+  diagnoseCandidatePlayback,
+  verifyAndFilterCandidatesDetailed,
+} from '../../dist/backend/sources/liveness.js';
+import { selectPlaybackCandidates } from '../../dist/backend/sources/selection.js';
+
+// A title-spread audit: one anime sample plus Indian films and TV titles that
+// exercised lanes the earlier Hollywood/anime-only surveys never queried.
+const CASES = [
+  { key: 'naruto-s1e1', type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
+  { key: 'rrr', type: 'movie', tmdbId: '579974' },
+  { key: 'kalki-2898-ad', type: 'movie', tmdbId: '801688' },
+  { key: 'jawan', type: 'movie', tmdbId: '872906' },
+  { key: 'baahubali-2', type: 'movie', tmdbId: '350312' },
+  { key: 'pathaan', type: 'movie', tmdbId: '864692' },
+  { key: 'mirzapur-s1e1', type: 'tv', tmdbId: '84105', season: 1, episode: 1 },
+  { key: 'sacred-games-s1e1', type: 'tv', tmdbId: '79352', season: 1, episode: 1 },
+];
+const HASH_SECRET = process.env.ELFURA_SECRET || 'nxsha-live-lane-audit-only';
+const PROBE_BATCH_SIZE = 16;
+const PLAYBACK_CONCURRENCY = 4;
+const langPreference = process.env.NXSHA_AUDIT_PREFERRED_LANG || 'hi';
+
+function fingerprint(candidate) {
+  return crypto.createHmac('sha256', HASH_SECRET).update(candidate.url).digest('hex').slice(0, 12);
+}
+function chunks(items, size) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+function safeProbe(evidence, status) {
+  return {
+    status,
+    alive: evidence?.alive ?? null,
+    confirmedDead: evidence?.confirmedDead ?? null,
+    languages: evidence?.discoveredAudioLangs ?? [],
+    manifestKind: evidence?.manifestKind ?? null,
+    audioRenditions: evidence?.manifestAudioRenditions ?? null,
+    videoVariants: evidence?.manifestVideoVariants ?? null,
+    durationSec: evidence?.durationSec ?? null,
+    rttMs: evidence?.rttMs ?? null,
+  };
+}
+function summarizePlayback(result) {
+  const manifestStatus = result.manifest?.status ?? 'unknown';
+  const mediaStatus = result.media?.status ?? 'unknown';
+  const confirmed = ['ok', 'not-applicable'].includes(manifestStatus) &&
+    ['ok', 'not-applicable'].includes(mediaStatus);
+  return {
+    status: confirmed ? 'bytes-confirmed' : 'not-confirmed',
+    manifest: manifestStatus,
+    media: mediaStatus,
+    failureStage: result.failureStage ?? null,
+    manifestLanguages: result.manifestLanguages ?? [],
+    checks: (result.checks ?? []).map(check => ({
+      stage: check.stage,
+      status: check.status,
+      ...(check.httpStatus !== undefined ? { httpStatus: check.httpStatus } : {}),
+      ...(check.bytes !== undefined ? { bytes: check.bytes } : {}),
+      ...(check.error ? { error: check.error } : {}),
+    })),
+    browserPlaybackChecked: false,
+    delivery: result.delivery ?? null,
+  };
+}
+
+async function runCase(sample) {
+  const adapter = createNxshaAdapter({ requestTimeoutMs: 8000 });
+  const laneDiag = [];
+  const started = Date.now();
+  const resolved = await adapter.resolve({ ...sample, diag: laneDiag, signal: AbortSignal.timeout(30_000) });
+  const serverList = laneDiag.find(entry => entry.lane === 'server-list');
+  const laneEntries = laneDiag.filter(entry => entry.advertised === true && entry.lane !== 'server-list');
+  const advertisedLaneEntries = laneDiag.filter(entry => entry.advertised === true && entry.status !== 'excluded-invalid-advertisement');
+
+  // Internal invariant: every valid advertised lane has one structured outcome,
+  // and every returned candidate is attributable to at least one such lane.
+  const distinctLaneCount = serverList?.distinctLaneCount ?? 0;
+  assert.equal(advertisedLaneEntries.length, distinctLaneCount,
+    `${sample.key}: every valid advertised lane must have a request/result record`);
+  assert.equal(laneDiag.filter(entry => entry.status === 'excluded-invalid-advertisement').length,
+    serverList?.invalidAdvertisementCount ?? 0,
+    `${sample.key}: every malformed server-list entry must have an explicit exclusion`);
+  assert.equal(laneDiag.reduce((sum, entry) => sum + (entry.duplicateAdvertisements ?? 0), 0),
+    serverList?.duplicateAdvertisementCount ?? 0,
+    `${sample.key}: duplicate server advertisements must be accounted for`);
+  for (const entry of advertisedLaneEntries) {
+    const attributed = resolved.candidates.filter(candidate =>
+      candidate.diagnosticLane === entry.lane || candidate.diagnosticLanes?.includes(entry.lane));
+    assert.equal(attributed.length, entry.candidateCount ?? 0,
+      `${sample.key}/${entry.lane}: candidates survive lane merge with attribution intact`);
+    assert(entry.status, `${sample.key}/${entry.lane}: every lane has a result status`);
+  }
+  for (const candidate of resolved.candidates) {
+    assert(candidate.diagnosticLanes?.length, `${sample.key}: candidate ${fingerprint(candidate)} has lane attribution`);
+    for (const lane of candidate.diagnosticLanes) {
+      assert(laneEntries.some(entry => entry.lane === lane), `${sample.key}: ${lane} has a per-lane outcome`);
+    }
+  }
+
+  const candidateByUrl = new Map(resolved.candidates.map(candidate => [candidate.url, candidate]));
+  const probeState = new Map();
+  const verifiedByUrl = new Map();
+  for (const batch of chunks(resolved.candidates, PROBE_BATCH_SIZE)) {
+    const result = await verifyAndFilterCandidatesDetailed(batch, AbortSignal.timeout(6000));
+    for (const candidate of result.candidates) verifiedByUrl.set(candidate.url, candidate);
+    for (const url of result.probedAlive) probeState.set(url, { status: 'manifest-reachable' });
+    for (const url of result.probedDead) probeState.set(url, { status: 'manifest-confirmed-dead', reason: 'manifest-probe-confirmed-dead' });
+    for (const original of batch) {
+      if (probeState.has(original.url)) continue;
+      const checked = result.candidates.find(candidate => candidate.url === original.url);
+      const evidence = checked ? candidateEvidence(checked) : candidateEvidence(original);
+      probeState.set(original.url, evidence
+        ? { status: evidence.alive ? 'manifest-reachable' : evidence.confirmedDead ? 'manifest-confirmed-dead' : 'manifest-inconclusive' }
+        : { status: 'not-probed-in-window', reason: 'liveness-probe-window-expired-or-not-started' });
+    }
+  }
+
+  const selectable = [...verifiedByUrl.values()];
+  const adapterEntry = { id: 'source-3', label: 'Source 3' };
+  const selectedEntries = selectPlaybackCandidates(
+    selectable.map(candidate => ({ adapter: adapterEntry, candidate })),
+    langPreference,
+  );
+  const selectedUrls = new Set(selectedEntries.map(({ candidate }) => candidate.url));
+
+  const playbackByUrl = new Map();
+  const toCheck = resolved.candidates.filter(candidate =>
+    probeState.get(candidate.url)?.status !== 'manifest-confirmed-dead');
+  let cursor = 0;
+  await Promise.all(Array.from({ length: Math.min(PLAYBACK_CONCURRENCY, toCheck.length) }, async () => {
+    while (cursor < toCheck.length) {
+      const candidate = toCheck[cursor++];
+      try {
+        const result = await diagnoseCandidatePlayback(verifiedByUrl.get(candidate.url) ?? candidate);
+        playbackByUrl.set(candidate.url, summarizePlayback(result));
+      } catch (error) {
+        playbackByUrl.set(candidate.url, {
+          status: 'diagnostic-threw',
+          reason: error instanceof Error ? error.name : 'Error',
+          browserPlaybackChecked: false,
+        });
+      }
+    }
+  }));
+
+  const candidateReports = resolved.candidates.map(candidate => {
+    const probe = probeState.get(candidate.url) ?? { status: 'not-probed', reason: 'no-probe-result' };
+    const checked = verifiedByUrl.get(candidate.url);
+    const evidence = checked ? candidateEvidence(checked) : candidateEvidence(candidate);
+    const selected = selectedUrls.has(candidate.url);
+    const playback = playbackByUrl.get(candidate.url) ?? {
+      status: 'skipped-confirmed-dead', reason: probe.reason ?? 'manifest-confirmed-dead',
+      browserPlaybackChecked: false,
+    };
+    return {
+      fingerprint: fingerprint(candidate),
+      lanes: candidate.diagnosticLanes ?? [candidate.diagnosticLane].filter(Boolean),
+      type: candidate.type,
+      quality: candidate.quality,
+      claimedAudio: candidate.claimedAudioLang ?? null,
+      claimedLanguages: candidate.availableAudioLangs ?? [],
+      claimedMultiAudio: candidate.audioLabel === 'Multi-Audio',
+      probe: safeProbe(evidence, probe.status),
+      selectedForPlayback: selected,
+      exclusionReason: selected ? null : probe.status === 'manifest-confirmed-dead'
+        ? 'manifest-confirmed-dead'
+        : 'not-selected-by-playback-policy',
+      playback,
+    };
+  });
+
+  const lanes = laneDiag.map(entry => {
+    const laneCandidates = resolved.candidates.filter(candidate =>
+      candidate.diagnosticLane === entry.lane || candidate.diagnosticLanes?.includes(entry.lane));
+    const laneCandidateReports = candidateReports.filter(candidate => candidate.lanes.includes(entry.lane));
+    const selectedCount = laneCandidateReports.filter(candidate => candidate.selectedForPlayback).length;
+    const failedCount = laneCandidateReports.filter(candidate => candidate.probe.status === 'manifest-confirmed-dead').length;
+    const unknownCount = laneCandidateReports.filter(candidate =>
+      ['not-probed-in-window', 'manifest-inconclusive'].includes(candidate.probe.status)).length;
+    const playbackFailedCount = laneCandidateReports.filter(candidate => candidate.playback.status === 'not-confirmed').length;
+    const { lane, ...rest } = entry;
+    return {
+      lane,
+      ...rest,
+      uniqueCandidateCount: laneCandidates.length,
+      selectedCandidateCount: selectedCount,
+      manifestConfirmedDeadCount: failedCount,
+      manifestUnknownCount: unknownCount,
+      playbackNotConfirmedCount: playbackFailedCount,
+      candidates: laneCandidateReports,
+    };
+  });
+
+  const report = {
+    key: sample.key,
+    request: { type: sample.type, tmdbId: sample.tmdbId, season: sample.season ?? null, episode: sample.episode ?? null },
+    preferredLanguage: langPreference,
+    elapsedMs: Date.now() - started,
+    serverList: serverList ?? null,
+    laneCountAdvertised: distinctLaneCount,
+    laneCountRecorded: advertisedLaneEntries.length,
+    rawCandidateCount: resolved.candidates.length,
+    selectedCandidateCount: selectedEntries.length,
+    candidates: candidateReports,
+    lanes,
+    complete: !!serverList && serverList.status !== 'server-list-failed' &&
+      serverList.status !== 'server-list-invalid' && advertisedLaneEntries.length === distinctLaneCount,
+    note: 'Manifest and media-byte checks run directly against each candidate; this does not claim browser playback or a full /api/v1/stream relay check.',
+  };
+  console.log(`::notice title=NxshaAudit::${sample.key}: advertised=${distinctLaneCount}, recorded=${advertisedLaneEntries.length}, candidates=${resolved.candidates.length}, selected=${selectedEntries.length}`);
+  return report;
+}
+
+const reports = [];
+for (const sample of CASES) {
+  try {
+    reports.push(await runCase(sample));
+  } catch (error) {
+    reports.push({
+      key: sample.key,
+      request: { type: sample.type, tmdbId: sample.tmdbId, season: sample.season ?? null, episode: sample.episode ?? null },
+      complete: false,
+      error: error instanceof Error ? error.name : 'Error',
+      reason: error instanceof Error ? error.message.slice(0, 240) : 'audit-failed',
+      lanes: [],
+      candidates: [],
+    });
+    console.log(`::error title=NxshaAudit::${sample.key}: ${error instanceof Error ? error.name : 'audit-failed'}`);
+  }
+}
+
+const report = {
+  generatedAt: new Date().toISOString(),
+  cases: reports,
+  complete: reports.length === CASES.length && reports.every(sample => sample.complete),
+  summary: {
+    cases: reports.length,
+    completeCases: reports.filter(sample => sample.complete).length,
+    advertisedLaneRecords: reports.reduce((sum, sample) => sum + (sample.laneCountRecorded ?? 0), 0),
+    candidates: reports.reduce((sum, sample) => sum + (sample.rawCandidateCount ?? 0), 0),
+    selectedCandidates: reports.reduce((sum, sample) => sum + (sample.selectedCandidateCount ?? 0), 0),
+  },
+};
+const output = process.env.NXSHA_AUDIT_OUTPUT;
+if (output) {
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  fs.writeFileSync(output, `${JSON.stringify(report, null, 2)}\n`);
+  console.log(`Nxsha live lane audit report written to ${output}`);
+}
+console.log(`NXSHA_AUDIT_SUMMARY ${JSON.stringify(report.summary)}`);
+assert.equal(report.cases.length, CASES.length, 'the complete multilingual title set is always evaluated');
+if (!report.complete) process.exitCode = 1;

@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict';
+import { SourceRegistry } from '../../dist/backend/sources/registry.js';
+import { selectPlaybackCandidates } from '../../dist/backend/sources/selection.js';
+import { loadBackendConfig } from '../../dist/backend/config.js';
+import {
+  advertisedLanes,
+  createNxshaAdapter,
+  nxCandidatesDetailed,
+  openAny,
+  seal,
+} from '../../dist/backend/sources/nxsha.js';
+
+const historical = [
+  'nitro', 'castle', 'watchout', 'awsind', 'vixolity', 'purstream', 'ophim', 'zoko',
+  'k4khdhub', 'k4khdhub-direct', 'movone', 'em-8',
+];
+const advertisedNames = [
+  ...historical,
+  'rive-citadel', 'rive-greybox', 'streamflix', 'k4khdhub-extra',
+  'throw-lane', 'http-403-lane', 'bad-envelope-lane', 'invalid-payload-lane',
+  'raw-lane', 'same-url-lane', 'empty-lane',
+  ...Array.from({ length: 18 }, (_, index) => `new-server-${index + 1}`),
+];
+assert(advertisedNames.length > 34);
+const serverAds = [
+  ...advertisedNames.map(scraper => ({ scraper })),
+  { scraper: 'nitro' }, // Exact duplicate: queried once and counted.
+  {},
+  { scraper: '' },
+  { scraper: `bad\u0000lane` },
+];
+const expectedListing = advertisedLanes(serverAds);
+assert.equal(expectedListing.lanes.length, advertisedNames.length);
+assert.equal(expectedListing.duplicates.find(item => item.lane === 'nitro')?.count, 2);
+assert.equal(expectedListing.invalid.length, 3);
+
+const sourceRows = [
+  {
+    url: 'https://cdn.nxsha-fixture.example/multi/master.m3u8',
+    type: 'hls',
+    label: 'Pulse | 1080p | Multi-Audio | Hindi | English | Tamil',
+  },
+  { url: 'https://cdn.nxsha-fixture.example/unknown/master.m3u8', type: 'hls' },
+  { url: 'https://cdn.nxsha-fixture.example/shared/master.m3u8', type: 'hls', label: 'Hindi' },
+  { url: 'https://cdn.nxsha-fixture.example/shared/master.m3u8', type: 'hls', label: 'English' },
+  { url: 'https://cdn.nxsha-fixture.example/bad-embed', type: 'embed', label: 'Hindi' },
+  { url: 'http://cdn.nxsha-fixture.example/insecure/master.m3u8', type: 'hls', label: 'Hindi' },
+  { url: 'https://drive.google.com/file/d/abc', type: 'mp4', label: 'English' },
+  { url: 'https://cdn.nxsha-fixture.example/poster.jpg', type: 'image', label: 'Hindi' },
+  { url: 'https://user:pass@cdn.nxsha-fixture.example/private/master.m3u8', type: 'hls' },
+  { url: 'https://[invalid-url/master.m3u8', type: 'hls' },
+  { type: 'hls', label: 'Hindi' },
+  null,
+];
+const parsed = nxCandidatesDetailed({ sources: sourceRows }, 'https://nxsha.fixture');
+assert.equal(parsed.rawRows, sourceRows.length);
+assert.equal(parsed.candidates.length, 4, 'multilingual, unlabeled, duplicate-URL, and Drive-labeled media rows survive parsing for real manifest/byte verification');
+assert.equal(parsed.unlabelled, 1, 'the missing language stays unknown instead of excluding its media row');
+assert.equal(parsed.duplicateRows, 1, 'same-lane duplicate URLs are merged, not silently lost');
+const multi = parsed.candidates.find(candidate => candidate.url.endsWith('/multi/master.m3u8'));
+assert.deepEqual(multi.availableAudioLangs, ['hi', 'en', 'ta']);
+assert.equal(multi.audioLabel, 'Multi-Audio');
+const unknown = parsed.candidates.find(candidate => candidate.url.endsWith('/unknown/master.m3u8'));
+assert.equal(unknown.claimedAudioLang, undefined);
+const googleHostMedia = parsed.candidates.find(candidate => candidate.url.includes('drive.google.com'));
+assert.equal(googleHostMedia.type, 'mp4');
+assert.equal(googleHostMedia.probeMp4Audio, true, 'hostname/path heuristics do not discard a declared media stream');
+const shared = parsed.candidates.find(candidate => candidate.url.endsWith('/shared/master.m3u8'));
+assert.deepEqual(shared.availableAudioLangs, ['hi', 'en'], 'same URL with separate language labels retains both claims for manifest verification');
+assert.deepEqual(parsed.rejected, {
+  embed: 1,
+  'non-https': 1,
+  'unknown-media-type': 1,
+  'credentialed-url': 1,
+  'invalid-url': 1,
+  'missing-url': 1,
+  'invalid-row': 1,
+});
+
+const requests = [];
+const adapter = createNxshaAdapter({
+  origin: 'https://nxsha.fixture',
+  requestTimeoutMs: 1000,
+  fetchImpl: async (input) => {
+    const url = new URL(String(input));
+    const opened = openAny(url.searchParams.get('q'));
+    assert(opened, 'every request body is correctly sealed');
+    if (url.pathname === '/api/servers') {
+      return Response.json({ _hash: seal({ servers: serverAds }) });
+    }
+    assert.equal(url.pathname, '/api/sources');
+    const lane = opened.payload.provider;
+    requests.push(lane);
+    if (lane === 'throw-lane') throw new Error('fixture network reset');
+    if (lane === 'http-403-lane') return new Response('forbidden', { status: 403 });
+    if (lane === 'bad-envelope-lane') return Response.json({ _hash: 'not-a-valid-site-envelope' });
+    if (lane === 'invalid-payload-lane') return Response.json({ _hash: seal({ rows: [] }) });
+    if (lane === 'raw-lane') return Response.json({ _hash: seal({ sources: sourceRows }) });
+    if (lane === 'same-url-lane') return Response.json({ _hash: seal({ sources: [
+      { url: 'https://cdn.nxsha-fixture.example/shared/master.m3u8', type: 'hls', label: 'Telugu' },
+    ] }) });
+    if (lane === 'streamflix') return Response.json({ _hash: seal({ sources: [
+      { url: 'https://streamflix-edge.workers.dev/title/movie.mp4', type: 'mp4', label: 'Hindi' },
+    ] }) });
+    return Response.json({ _hash: seal({ sources: [] }) });
+  },
+});
+
+const diag = [];
+const resolved = await adapter.resolve({ type: 'movie', tmdbId: '579974', diag });
+assert.deepEqual(new Set(requests), new Set(advertisedNames), 'every distinct advertised lane is requested, including Rive, former non-allowlist, and newly advertised lanes');
+assert.equal(requests.length, advertisedNames.length, 'duplicates are queried once, and no advertised lane is dropped by a cap');
+assert.equal(resolved.candidates.length, 5, 'cross-lane duplicate media is merged while the different-language MP4 and all raw-lane options remain');
+
+const laneResult = lane => diag.find(entry => entry.lane === lane);
+assert.equal(laneResult('server-list').advertisedCount, serverAds.length);
+assert.equal(laneResult('server-list').distinctLaneCount, advertisedNames.length);
+assert.equal(laneResult('server-list').invalidAdvertisementCount, 3);
+assert.equal(laneResult('server-list').duplicateAdvertisementCount, 1);
+assert.equal(laneResult('throw-lane').status, 'request-failed');
+assert.equal(laneResult('throw-lane').reason, 'Error');
+assert.equal(laneResult('http-403-lane').reason, 'http=403');
+assert.equal(laneResult('bad-envelope-lane').reason, 'key-rotated');
+assert.equal(laneResult('invalid-payload-lane').reason, 'missing-sources-array');
+assert.equal(laneResult('empty-lane').status, 'no-rows');
+assert.equal(laneResult('rive-citadel').status, 'no-rows', 'Rive-family lanes are measured, not pre-excluded');
+assert.equal(laneResult('streamflix').candidateCount, 1, 'a worker hostname and MP4 lane are not dropped by name heuristics');
+assert.equal(laneResult('raw-lane').candidateCount, 4);
+assert.equal(laneResult('raw-lane').unlabelledRows, 1);
+assert.equal(laneResult('raw-lane').duplicateRows, 1);
+assert.equal(laneResult('raw-lane').rejectedRows, 7);
+assert.equal(laneResult('same-url-lane').crossLaneDuplicateRows, 1);
+assert.equal(laneResult('invalid-advertisement-42').reason, 'invalid-lane-identifier');
+assert.equal(diag.filter(entry => entry.status === 'excluded-invalid-advertisement').length, 3);
+const mergedShared = resolved.candidates.find(candidate => candidate.url.endsWith('/shared/master.m3u8'));
+assert.deepEqual(mergedShared.diagnosticLanes, ['raw-lane', 'same-url-lane']);
+assert.deepEqual(mergedShared.availableAudioLangs, ['hi', 'en', 'te']);
+
+// A prolific first server cannot fill the 200-option response before a late
+// advertised server gets even one playback option.
+const source3 = { id: 'source-3', label: 'Source 3' };
+const pressureEntries = Array.from({ length: 205 }, (_, index) => ({
+  adapter: source3,
+  candidate: {
+    key: `https://bulk.nxsha-fixture.example/${index}.m3u8`,
+    url: `https://bulk.nxsha-fixture.example/${index}.m3u8`,
+    type: 'hls', quality: '720p', claimedAudioLang: 'hi', rank: index,
+    diagnosticLane: 'prolific-first-lane', diagnosticLanes: ['prolific-first-lane'],
+  },
+}));
+pressureEntries.push({
+  adapter: source3,
+  candidate: {
+    key: 'https://late.nxsha-fixture.example/master.m3u8',
+    url: 'https://late.nxsha-fixture.example/master.m3u8',
+    type: 'hls', quality: '720p', claimedAudioLang: 'hi', rank: 206,
+    diagnosticLane: 'late-advertised-lane', diagnosticLanes: ['late-advertised-lane'],
+  },
+});
+const pressureSelection = selectPlaybackCandidates(pressureEntries, 'hi');
+assert.equal(pressureSelection.length, 200);
+assert(pressureSelection.some(entry => entry.candidate.diagnosticLane === 'late-advertised-lane'),
+  'lane-aware coverage reserves a response slot for a later Nxsha server');
+const otherSourcePressure = Array.from({ length: 205 }, (_, index) => ({
+  adapter: { id: 'source-1', label: 'Source 1' },
+  candidate: {
+    key: `https://other-source.fixture/${index}.m3u8`,
+    url: `https://other-source.fixture/${index}.m3u8`,
+    type: 'hls', quality: '720p', claimedAudioLang: 'hi', rank: index,
+  },
+}));
+const reservedSelection = selectPlaybackCandidates([
+  ...otherSourcePressure,
+  pressureEntries[0],
+  pressureEntries.at(-1),
+], 'hi');
+assert(reservedSelection.some(entry => entry.candidate.diagnosticLane === 'prolific-first-lane'));
+assert(reservedSelection.some(entry => entry.candidate.diagnosticLane === 'late-advertised-lane'),
+  'Nxsha receives response slots even when earlier sources have more than 200 rows');
+const capRegistry = new SourceRegistry(loadBackendConfig({
+  ELFURA_SECRET: 'nxsha-cap-test-secret',
+  OPENSUBTITLES_ENABLED: '0',
+}));
+const lateWave = { expiresAt: Date.now() + 60_000, entries: new Map(), bytes: 0 };
+capRegistry.finishedLate.set('nxsha-cap-fixture', lateWave);
+capRegistry.recordWaveResult('nxsha-cap-fixture', lateWave, source3, {
+  candidates: Array.from({ length: 205 }, (_, index) => ({
+    url: `https://late-wave.nxsha-fixture.example/${index}.m3u8`,
+    type: 'hls', quality: '720p', rank: index,
+  })),
+});
+assert.equal(lateWave.entries.get('source-3').result.candidates.length, 205,
+  'the registry late-wave merge does not reintroduce a 200-candidate Nxsha cap');
+
+// The public operator diagnostics expose a stable pseudonymous lane key and
+// outcome counts, never an Nxsha server name.
+const registry = new SourceRegistry(loadBackendConfig({
+  ELFURA_SECRET: 'nxsha-diagnostics-test-secret',
+  OPENSUBTITLES_ENABLED: '0',
+}));
+registry.adapters = [{
+  id: 'source-3',
+  label: 'Source 3',
+  enabled: () => true,
+  async resolve(query) {
+    query.diag.push({
+      adapter: 'source-3', lane: 'private-upstream-server-name', ok: false,
+      ms: 12, detail: 'http=403', status: 'request-failed', reason: 'http=403',
+      advertised: true, rawRows: 0, candidateCount: 0, rejected: {}, rejectedRows: 0,
+    });
+    return { candidates: [] };
+  },
+}];
+const diagnostics = await registry.diagnosePlayback({ type: 'movie', tmdbId: '579974' });
+assert.match(diagnostics.lanes[0].lane, /^lane-[a-f0-9]{10}$/);
+assert.equal(diagnostics.lanes[0].status, 'request-failed');
+assert.equal(diagnostics.lanes[0].reason, 'http=403');
+assert.equal(JSON.stringify(diagnostics).includes('private-upstream-server-name'), false);
+
+console.log(`✓ Nxsha lane accounting: ${advertisedNames.length} advertised servers queried, ${resolved.candidates.length} URLs retained, every failed/rejected/deduplicated lane has an explicit result`);

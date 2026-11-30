@@ -4,7 +4,7 @@ import { SourceRegistry } from '../../dist/backend/sources/registry.js';
 import { APPROVED_SOURCES, approvedSourceIds } from '../../dist/backend/sources/index.js';
 import { citadelCandidates } from '../../dist/backend/sources/citadel.js';
 import { createGreyboxAdapter, greyboxCandidates } from '../../dist/backend/sources/greybox.js';
-import { createNxshaAdapter, nxCandidates, openAny, ownLanes, seal } from '../../dist/backend/sources/nxsha.js';
+import { advertisedLanes, createNxshaAdapter, nxCandidates, openAny, seal } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates, createVidlyAdapter } from '../../dist/backend/sources/vidly.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
@@ -89,7 +89,16 @@ const customOriginNxDash = nxCandidates({
 }, 'https://nxsha.fixture');
 assert.equal(customOriginNxDash.length, 1);
 assert.equal(customOriginNxDash[0].fallbackReferer, 'https://nxsha.fixture/');
-assert.deepEqual(ownLanes(['rive-citadel', 'nitro', 'RIVE-shadow']), ['nitro']);
+assert.deepEqual(advertisedLanes([
+  { scraper: 'rive-citadel' }, { scraper: 'nitro' }, { scraper: 'nitro' }, {}, { scraper: '' },
+]), {
+  lanes: ['rive-citadel', 'nitro'],
+  invalid: [
+    { index: 3, reason: 'invalid-lane-identifier' },
+    { index: 4, reason: 'invalid-lane-identifier' },
+  ],
+  duplicates: [{ lane: 'nitro', count: 2 }],
+}, 'all valid advertised lanes remain eligible, including Rive-family entries; only exact duplicates are coalesced and reported');
 
 const nxAdapter = createNxshaAdapter({
   origin: 'https://nxsha.fixture',
@@ -112,22 +121,28 @@ const nxAdapter = createNxshaAdapter({
     }
     assert.equal(requestUrl.pathname, '/api/sources');
     const provider = opened.payload.provider;
-    assert(['nitro', 'castle'].includes(provider));
+    assert(['rive-citadel', 'nitro', 'castle', 'not-allowlisted'].includes(provider));
     nxRequested.push(provider);
-    const row = provider === 'castle'
+    const row = provider === 'castle' || provider === 'rive-citadel'
       ? nxRow
-      : { url: 'https://cdn.nitro.example/master.m3u8', type: 'hls', label: '1080p | Hindi' };
+      : provider === 'nitro'
+        ? { url: 'https://cdn.nitro.example/master.m3u8', type: 'hls', label: '1080p | Hindi' }
+        : { url: 'https://cdn.unlisted.example/master.m3u8', type: 'hls', label: 'English' };
     return Response.json({ _hash: seal({ sources: [row] }) });
   },
 });
 const nxRequested = [];
+const nxDiag = [];
 assert.deepEqual(nxAdapter.traits, ['aggregator']);
 assert.equal(nxAdapter.discoveryTimeoutMs, 12_000);
-const nxResolved = await nxAdapter.resolve({ type: 'movie', tmdbId: '550', signal: AbortSignal.timeout(1000) });
-assert.deepEqual(nxRequested, ['nitro', 'castle'], 'Nxsha asks only available, allowlisted lanes and never its duplicate Rive lanes');
-assert.equal(nxResolved.candidates.length, 2);
+const nxResolved = await nxAdapter.resolve({ type: 'movie', tmdbId: '550', diag: nxDiag, signal: AbortSignal.timeout(1000) });
+assert.deepEqual(nxRequested, ['rive-citadel', 'nitro', 'castle', 'not-allowlisted'], 'Nxsha queries every distinct advertised lane without a legacy allowlist');
+assert.equal(nxResolved.candidates.length, 3, 'an identical URL is retained once across lanes');
+assert.deepEqual(nxResolved.candidates.find(candidate => candidate.url === nxRow.url).diagnosticLanes, ['rive-citadel', 'castle']);
 assert.equal(nxResolved.candidates.find(candidate => candidate.url === nxRow.url).headers.Referer, 'https://nxsha.fixture/');
 assert.equal(nxResolved.candidates.find(candidate => candidate.url === nxRow.url).fallbackReferer, 'https://nxsha.fixture/');
+assert.equal(nxDiag.find(entry => entry.lane === 'castle').crossLaneDuplicateRows, 1, 'cross-lane URL deduplication is accounted against the later lane');
+assert.equal(nxDiag.find(entry => entry.lane === 'not-allowlisted').candidateCount, 1, 'a lane absent from historical allowlists is still parsed');
 
 let nxTimeoutSignalSeen = false;
 let nxTimeoutAbortObserved = false;
