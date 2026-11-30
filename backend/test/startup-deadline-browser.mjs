@@ -39,7 +39,7 @@ try {
   }
   const elapsed=Date.now()-start;
   const slow=await page.evaluate(()=>({loading:document.querySelector('.elf-loading-screen')?.dataset.visible,unavailable:document.querySelector('.elf-shell')?.dataset.unavailable,title:document.querySelector('.elf-unavailable-title')?.textContent,source:window.__elfura.player.currentSource?.sourceId||null}));
-  if(elapsed<19000||elapsed>28000||slow.loading!=='false'||slow.unavailable==='true'||!slow.title?.includes('Taking longer'))throw Error('slow state incorrect');
+  if(elapsed<19000||elapsed>28000||slow.loading!=='false'||slow.unavailable==='true'||!slow.title?.includes('Taking longer'))throw Error(`slow state incorrect: ${JSON.stringify({elapsed,slow})}`);
   let after;
   if(mode==='slow-media') {
    await page.waitForFunction(()=>window.__elfura.player.video.currentTime>0.1,null,{timeout:10000});
