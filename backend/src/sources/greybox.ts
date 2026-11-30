@@ -266,7 +266,7 @@ export function createGreyboxAdapter(options = {}) {
         label: 'Source 2',
         // It fronts several upstreams by design; a manual pick should exhaust its
         // own servers before the player switches groups.
-        traits: ['aggregator'],
+        traits: ['aggregator', 'hevcFirst'],
         discoveryTimeoutMs: PROVIDER_TIMEOUT_MS,
         enabled: () => (env.ELFURA_GREYBOX_ENABLED ?? '1') !== '0',
         async resolve(query) {

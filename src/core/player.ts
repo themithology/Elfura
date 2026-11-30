@@ -22,7 +22,7 @@
 import type Hls from 'hls.js';
 import type { MediaPlayerClass, MediaInfo } from 'dashjs';
 import { dashHevcDefinitelyUnsupported } from './dash-codecs';
-import { hlsCodecSetIsHevcOnly, hlsHevcDefinitelyUnsupported } from './hls-codecs';
+import { hlsCodecSetIsHevcOnly, hlsHevcCodecMimeTypes, hlsHevcDefinitelyUnsupported } from './hls-codecs';
 import { playbackTimeouts } from './playback-timing';
 
 type HlsCtor = typeof Hls;
@@ -976,24 +976,41 @@ export class ElfuraPlayer {
     }
   }
 
-  /** Unknown capability stays eligible; only a definitive browser rejection skips a codec. */
-  private supportsMimeType(mime: string): boolean {
-    let detectorAvailable = false;
+  /**
+   * Probe the engine that will actually play the stream. hls.js/dash.js use
+   * MediaSource; `canPlayType` is only authoritative for native playback and
+   * must not override an MSE rejection (which caused hls.js to reject hvc1).
+   * Unknown capability stays eligible.
+   */
+  private supportsMimeType(mime: string, engine: 'mse' | 'native' = 'mse'): boolean {
     try {
-      const ms = (globalThis as unknown as { MediaSource?: { isTypeSupported?: (t: string) => boolean } }).MediaSource;
-      if (ms && typeof ms.isTypeSupported === 'function') {
-        detectorAvailable = true;
-        if (ms.isTypeSupported(mime)) return true;
+      if (engine === 'native') {
+        return typeof this.video.canPlayType === 'function'
+          ? Boolean(this.video.canPlayType(mime))
+          : true;
       }
-      if (typeof this.video.canPlayType === 'function') {
-        detectorAvailable = true;
-        if (this.video.canPlayType(mime)) return true;
-      }
+      const globals = globalThis as unknown as {
+        MediaSource?: { isTypeSupported?: (t: string) => boolean };
+        ManagedMediaSource?: { isTypeSupported?: (t: string) => boolean };
+        WebKitMediaSource?: { isTypeSupported?: (t: string) => boolean };
+      };
+      // hls.js prefers standard MSE, then ManagedMediaSource when standard MSE
+      // is absent, then WebKitMediaSource. Match that same capability surface.
+      const ms = globals.MediaSource ?? globals.ManagedMediaSource ?? globals.WebKitMediaSource;
+      if (ms && typeof ms.isTypeSupported === 'function') return ms.isTypeSupported(mime);
     } catch {
       /* capability APIs can be absent or throw; preserve the candidate */
       return true;
     }
-    return !detectorAvailable;
+    return true;
+  }
+
+  private supportsHlsMimeType(mime: string): boolean {
+    const Hls = this.HlsClass;
+    const nativeHlsOnly = Hls && !Hls.isSupported() &&
+      typeof this.video.canPlayType === 'function' &&
+      Boolean(this.video.canPlayType('application/vnd.apple.mpegurl'));
+    return this.supportsMimeType(mime, nativeHlsOnly ? 'native' : 'mse');
   }
 
   private supportsHevc(codecSet: string): boolean {
@@ -1001,15 +1018,16 @@ export class ElfuraPlayer {
     if (!key) return true;
     const cached = this.codecSupportCache.get(key);
     if (cached !== undefined) return cached;
-    const supported = this.supportsMimeType(`video/mp4; codecs="${codecSet}"`);
+    const mimes = hlsHevcCodecMimeTypes(codecSet);
+    const supported = !mimes || mimes.every(mime => this.supportsMimeType(mime, 'mse'));
     this.codecSupportCache.set(key, supported);
     return supported;
   }
 
   private dashHasDefinitelyUnsupportedHevc(manifest: string): boolean {
-    // Test exact advertised codecs; a generic HEVC profile being supported does
-    // not prove that a different profile in this manifest will play.
-    return dashHevcDefinitelyUnsupported(manifest, mime => this.supportsMimeType(mime));
+    // Test exact advertised codecs against MSE; `canPlayType` is unrelated to
+    // the SourceBuffers that dash.js creates.
+    return dashHevcDefinitelyUnsupported(manifest, mime => this.supportsMimeType(mime, 'mse'));
   }
 
   /** 0 = multi-quality ABR ladder, 1 = known single quality, 2 = unknown quality. */
@@ -1109,7 +1127,7 @@ export class ElfuraPlayer {
 
       // Check the exact advertised profile and audio/video codec set. A generic
       // HEVC profile may probe true while this stream's profile is unsupported.
-      if (hlsHevcDefinitelyUnsupported(text, mime => this.supportsMimeType(mime))) {
+      if (hlsHevcDefinitelyUnsupported(text, mime => this.supportsHlsMimeType(mime))) {
         return { ok: false, loadFailed: true, rttMs: rtt };
       }
 
@@ -3180,6 +3198,27 @@ export class ElfuraPlayer {
     );
   }
 
+  private async readHlsManifestPrefix(response: Response, limit = 64 * 1024): Promise<string> {
+    const reader = response.body?.getReader();
+    if (!reader) return (await response.text()).slice(0, limit);
+    const decoder = new TextDecoder();
+    let text = '';
+    let bytes = 0;
+    try {
+      while (bytes < limit) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const chunk = value.subarray(0, Math.min(value.byteLength, limit - bytes));
+        bytes += chunk.byteLength;
+        text += decoder.decode(chunk, { stream: true });
+        if (/#EXT-X-STREAM-INF\b[^\r\n]*\r?\n/i.test(text)) break;
+      }
+      return text + decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+
   private async loadHls(url: string, loadSeq = this.engineLoadSeq): Promise<void> {
     const cfg = this.input.config;
     const Hls = await getHls();
@@ -3195,6 +3234,33 @@ export class ElfuraPlayer {
         this.emit('error', { code: 'hls-unsupported', message: 'No MSE and no native HLS' });
       }
       return;
+    }
+
+    // Source 2 (and any future `hevcFirst` lane) gets an MSE preflight before
+    // hls.js attaches. This avoids a known hls.js manifestIncompatibleCodecsError
+    // loop on browsers whose native canPlayType reports HEVC but whose MSE does not.
+    if (this.currentSource?.traits?.includes('hevcFirst') && this.isBackendOwnedUrl(url)) {
+      try {
+        const headers: Record<string, string> = {};
+        if (cfg.pltoken) headers['X-Playback-Token'] = String(cfg.pltoken);
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(2500)
+          : undefined;
+        const response = await fetch(this.decorate(url), { headers, ...(signal ? { signal } : {}) });
+        if (response.ok) {
+          const prefix = await this.readHlsManifestPrefix(response);
+          if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
+          if (hlsHevcDefinitelyUnsupported(prefix, mime => this.supportsMimeType(mime, 'mse'))) {
+            this.handleFatal('unsupported-video-codec', url, true);
+            return;
+          }
+        } else {
+          await response.body?.cancel().catch(() => {});
+        }
+      } catch {
+        // A timeout or failed preflight is inconclusive; hls.js still gets a try.
+      }
+      if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
     }
 
     const timeouts = playbackTimeouts(this.currentSource?.traits);

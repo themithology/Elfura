@@ -87,7 +87,7 @@ try {
    const pixels=await page.evaluate(()=>{const v=window.__elfura.player.video,c=document.createElement('canvas');c.width=64;c.height=36;const x=c.getContext('2d');x.drawImage(v,0,0,64,36);return [...x.getImageData(0,0,64,36).data]});
    row.frameHash=createHash('sha256').update(Buffer.from(pixels)).digest('hex').slice(0,12);row.ok=true;
   }catch(e){row.ok=false;row.step=step;row.error=e.name==='TimeoutError'||e.message==='audit-deadline'?'timeout':e.message==='no candidate'?'no-candidate':e.message==='unexpected-duration'?'unexpected-duration':/browser has been closed|page, context or browser has been closed/i.test(e.message)?'browser-closed':e.name;
-   if(step==='frames')row.state=await deadline(page.evaluate(()=>{const p=window.__elfura?.player,v=p?.video,h=p?.hls;return {time:v?.currentTime??0,width:v?.videoWidth??0,height:v?.videoHeight??0,ready:v?.readyState??0,network:v?.networkState??null,error:v?.error?.code??null,paused:v?.paused??null,srcType:v?.currentSrc?.startsWith('blob:')?'blob':v?.currentSrc?'other':'none',engine:p?.engineKind??null,hasHls:!!h,levels:h?.levels?.length??0,hlsState:h?.streamController?.state??null,sourceSelected:!!p?.currentSource,sourceCount:p?.sources?.length??0,loadSeq:p?.engineLoadSeq??0};}),3000).catch(()=>null);
+   if(step==='frames')row.state=await deadline(page.evaluate(()=>{const p=window.__elfura?.player,v=p?.video,h=p?.hls,c=p?.currentSource;return {time:v?.currentTime??0,width:v?.videoWidth??0,height:v?.videoHeight??0,ready:v?.readyState??0,network:v?.networkState??null,error:v?.error?.code??null,paused:v?.paused??null,srcType:v?.currentSrc?.startsWith('blob:')?'blob':v?.currentSrc?'other':'none',engine:p?.engineKind??null,hasHls:!!h,levels:h?.levels?.length??0,hlsState:h?.streamController?.state??null,sourceSelected:!!c,currentSource:c?{id:c.id,sourceId:c.sourceId,type:c.type,quality:c.quality}:null,failedSources:p?.failedSourceIds?.size??null,sourceCount:p?.sources?.length??0,loadSeq:p?.engineLoadSeq??0};}),3000).catch(()=>null);
   }
   finally{await deadline(page.unroute('**/api/v1/playback**'),4000).catch(()=>{});}
   row.relayCounts=counts;row.playlists=playlists;row.hlsErrors=await page.evaluate(()=>window.__auditHlsErrors??[]).catch(()=>[]);rows.push(row);console.log('browser-sample '+JSON.stringify(row));
@@ -97,8 +97,10 @@ try {
   console.log('::notice title=Episode frame comparison::'+JSON.stringify({source:id,name,distinct:!!e1?.frameHash&&!!e2?.frameHash&&e1.frameHash!==e2.frameHash}));
  }
  console.log('::notice title=Browser sample summary::'+JSON.stringify({source:id,total:rows.length,passed:rows.filter(r=>r.ok).length,nonSilent:rows.filter(r=>r.audioRms>0.0001).length,rows}));
- if(id==='source-2'&&process.env.AUDIT_SHORT==='1'&&!rows.find(r=>r.sample==='Breaking Bad E1')?.ok){
-  throw new Error('Source 2 Breaking Bad E1 did not complete browser playback and seek after trying its alternatives');
+ if(id==='source-2'&&process.env.AUDIT_SHORT==='1'){
+  const required=['Fight Club','Game of Thrones E1','Breaking Bad E1','Naruto E1'];
+  const failed=required.filter(label=>{const row=rows.find(r=>r.sample===label);return !row?.ok||!(row.audioRms>0.0001)});
+  if(failed.length)throw new Error(`Source 2 browser playback/seek/audio failed after trying its alternatives: ${failed.join(', ')}`);
  }
 
 }finally{await browser?.close();await new Promise(r=>server.close(r));globalThis.fetch=orig;}
