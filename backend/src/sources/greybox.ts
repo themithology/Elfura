@@ -15,7 +15,72 @@ const MAX_ROWS = 40;
  * the timeout behavior of any other source.
  */
 const PROVIDER_TIMEOUT_MS = 15_000;
+// Bound distinct-title traffic to the aggregated upstream. Identical requests
+// are already coalesced by SourceRegistry; this gate protects Greybox when a
+// burst contains many different titles. The queue is bounded and respects each
+// caller's discovery deadline, so it cannot grow without limit under overload.
+const MAX_CONCURRENT_LOOKUPS = 8;
+const MAX_QUEUED_LOOKUPS = 128;
 const MAX_BODY_BYTES = 512_000;
+
+/** FIFO, abort-aware gate for Greybox API requests (not a 429 cooldown). */
+export class GreyboxLookupGate {
+    active = 0;
+    waiters = [];
+    constructor(limit = MAX_CONCURRENT_LOOKUPS, maxQueued = MAX_QUEUED_LOOKUPS) {
+        this.limit = Math.max(1, Math.min(64, Math.floor(Number(limit) || 1)));
+        this.maxQueued = Math.max(0, Math.min(4096, Math.floor(Number(maxQueued) || 0)));
+    }
+    lease() {
+        this.active += 1;
+        let released = false;
+        return () => {
+            if (released)
+                return;
+            released = true;
+            this.active = Math.max(0, this.active - 1);
+            this.drain();
+        };
+    }
+    acquire(signal) {
+        if (signal?.aborted)
+            return Promise.resolve(null);
+        if (this.active < this.limit)
+            return Promise.resolve(this.lease());
+        if (this.waiters.length >= this.maxQueued)
+            return Promise.resolve(null);
+        return new Promise((resolve) => {
+            const waiter = { signal, resolve, onAbort: null };
+            waiter.onAbort = () => {
+                const index = this.waiters.indexOf(waiter);
+                if (index !== -1)
+                    this.waiters.splice(index, 1);
+                signal?.removeEventListener('abort', waiter.onAbort);
+                resolve(null);
+            };
+            this.waiters.push(waiter);
+            signal?.addEventListener('abort', waiter.onAbort, { once: true });
+            // Close the race between the first check and installing the listener.
+            if (signal?.aborted)
+                waiter.onAbort();
+        });
+    }
+    drain() {
+        while (this.active < this.limit && this.waiters.length) {
+            const waiter = this.waiters.shift();
+            waiter.signal?.removeEventListener('abort', waiter.onAbort);
+            if (waiter.signal?.aborted) {
+                waiter.resolve(null);
+                continue;
+            }
+            waiter.resolve(this.lease());
+        }
+    }
+    snapshot() {
+        return { active: this.active, waiting: this.waiters.length, limit: this.limit, maxQueued: this.maxQueued };
+    }
+}
+const sharedLookupGate = new GreyboxLookupGate();
 /**
  * A relay/proxy front in front of somebody else's media.
  *
@@ -261,6 +326,9 @@ export function createGreyboxAdapter(options = {}) {
     const env = sourceEnv();
     const origin = (options.origin ?? env.ELFURA_GREYBOX_ORIGIN?.trim() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
     const fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+    // Production adapters share one process-wide cap. Tests may inject an
+    // isolated gate so load and cancellation behavior can be deterministic.
+    const lookupGate = options.lookupGate ?? sharedLookupGate;
     return {
         id: 'source-2',
         label: 'Source 2',
@@ -284,6 +352,12 @@ export function createGreyboxAdapter(options = {}) {
                 Referer: `${origin}/`,
                 Origin: origin,
             };
+            const releaseLookup = await lookupGate.acquire(signal);
+            if (!releaseLookup) {
+                console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: ` +
+                    (signal.aborted ? 'discovery deadline elapsed while waiting for an upstream slot' : 'bounded lookup queue is full'));
+                return { candidates: [] };
+            }
             const ask = async () => {
                 let response;
                 try {
@@ -347,6 +421,9 @@ export function createGreyboxAdapter(options = {}) {
                 const reason = error?.cause?.code ?? error?.name ?? 'error';
                 console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: ${reason}`);
                 return { candidates: [] };
+            }
+            finally {
+                releaseLookup();
             }
         },
     };

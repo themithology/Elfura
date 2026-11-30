@@ -69,6 +69,19 @@ jobs:
             resolveBudget: '15000'
             resolveTimeout: '20000'
             maxResolve: '15000'
+          # Exercise the exact Greybox title reported by the operator. The live
+          # audit checks every option returned for this source through the relay;
+          # transiently denied alternatives are reported without claiming bytes.
+          - name: breaking-bad-s1e1-source-2-all-options
+            type: tv
+            tmdb: '1396'
+            season: '1'
+            episode: '1'
+            title: 'Breaking Bad S1E1 Source 2'
+            sources: 'source-2'
+            resolveBudget: '15000'
+            resolveTimeout: '20000'
+            maxResolve: '15000'
           - name: naruto-s1e1-nxsha-and-combined
             type: tv
             tmdb: '46260'
