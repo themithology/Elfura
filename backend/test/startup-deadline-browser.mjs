@@ -1,4 +1,4 @@
-// Real-browser regression: a slow valid media stream must survive the 9s UI transition.
+// Real-browser regression: a slow valid media stream must survive the 20s slow-connect notice.
 import {createBackendServer} from '../../dist/backend/index.js';
 import {chromium} from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
@@ -20,20 +20,26 @@ try {
   const page=await browser.newPage();const start=Date.now();let combined=0;
   await page.route('**/api/v1/playback**',async route=>{
    const group=new URL(route.request().url()).searchParams.get('source');if(!group)combined++;
-   if(mode==='retry-late-api'&&combined===1&&!group){setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),13000);return;}
+   if(mode==='retry-late-api'&&combined===1&&!group){setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),25000);return;}
    if(mode==='retry-late-api')return route.fulfill({status:404,contentType:'application/json',body:'{"error":"No sources"}'});
    if(!group){setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),4000);return;}
    return route.fulfill({status:404,contentType:'application/json',body:'{}'});
   });
   await page.route('**/fixture/**',route=>{
    if(new URL(route.request().url()).pathname.endsWith('.m3u8'))return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:'#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:8\n#EXTINF:8,\nsegment.ts\n#EXT-X-ENDLIST\n'});
-   setTimeout(()=>route.fulfill({status:200,contentType:'video/mp2t',body:media}).catch(()=>{}),6500);
+   setTimeout(()=>route.fulfill({status:200,contentType:'video/mp2t',body:media}).catch(()=>{}),18500);
   });
   await page.goto(`${base}/embed/movie/693134?autoplay=1&muted=1`,{waitUntil:'domcontentloaded',timeout:20000});
-  await page.waitForFunction(()=>document.querySelector('.elf-unavailable-screen')?.dataset.visible==='true',null,{timeout:11000});
+  try {
+   await page.waitForFunction(()=>document.querySelector('.elf-unavailable-screen')?.dataset.visible==='true',null,{timeout:26000});
+  } catch(error) {
+   const state=await page.evaluate(()=>({loading:document.querySelector('.elf-loading-screen')?.dataset.visible,unavailable:document.querySelector('.elf-unavailable-screen')?.dataset.visible,title:document.querySelector('.elf-unavailable-title')?.textContent,source:window.__elfura?.player?.currentSource?.sourceId||null,time:window.__elfura?.player?.video?.currentTime??0,ready:window.__elfura?.player?.video?.readyState??0})).catch(()=>null);
+   out.push({mode,phase:'slow-notice',state});
+   throw error;
+  }
   const elapsed=Date.now()-start;
   const slow=await page.evaluate(()=>({loading:document.querySelector('.elf-loading-screen')?.dataset.visible,unavailable:document.querySelector('.elf-shell')?.dataset.unavailable,title:document.querySelector('.elf-unavailable-title')?.textContent,source:window.__elfura.player.currentSource?.sourceId||null}));
-  if(elapsed>10500||slow.loading!=='false'||slow.unavailable==='true'||!slow.title?.includes('Taking longer'))throw Error('slow state incorrect');
+  if(elapsed<19000||elapsed>28000||slow.loading!=='false'||slow.unavailable==='true'||!slow.title?.includes('Taking longer'))throw Error('slow state incorrect');
   let after;
   if(mode==='slow-media') {
    await page.waitForFunction(()=>window.__elfura.player.video.currentTime>0.1,null,{timeout:10000});
@@ -42,7 +48,7 @@ try {
   } else {
    await page.click('.elf-state-retry');
    await page.waitForFunction(()=>document.querySelector('.elf-shell')?.dataset.unavailable==='true',null,{timeout:5000});
-   await page.waitForTimeout(Math.max(0,14500-(Date.now()-start)));
+   await page.waitForTimeout(Math.max(0,28000-(Date.now()-start)));
    after=await page.evaluate(()=>({unavailable:document.querySelector('.elf-shell')?.dataset.unavailable,source:window.__elfura.player.currentSource?.sourceId||null}));
    if(after.unavailable!=='true'||after.source)throw Error('stale result resurrected retry');
   }

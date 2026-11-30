@@ -89,7 +89,14 @@ async function fetchManifest(url, attempt = 0) {
     await delay(1500);
     return fetchManifest(url, attempt + 1);
   }
-  if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
+  if (!res.ok) {
+    let relayError = '';
+    try { relayError = String(JSON.parse(text)?.error ?? ''); } catch { /* upstream bodies are never logged */ }
+    if (relayError === `upstream responded ${res.status}`) throw new Error(`upstream manifest HTTP ${res.status}`);
+    if (relayError === 'invalid or expired stream ticket') throw new Error(`relay ticket rejected HTTP ${res.status}`);
+    if (relayError === 'blocked unsafe redirect') throw new Error(`relay blocked upstream redirect HTTP ${res.status}`);
+    throw new Error(`manifest HTTP ${res.status}`);
+  }
   const contentType = String(res.headers.get('content-type') || '').toLowerCase();
   if (contentType.includes('text/html')) throw new Error('manifest returned HTML');
   return text;
