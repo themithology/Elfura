@@ -131,6 +131,7 @@ function summarizePlayback(result) {
 
 async function runCase(sample) {
   const unknownMetadataSamples = [];
+  const unknownRowFieldKeys = new Set();
   const unknownDubSamples = [];
   const unknownDubFingerprints = new Set();
   const seenUnknownMetadata = new Set();
@@ -139,6 +140,7 @@ async function runCase(sample) {
     requestTimeoutMs: 8000,
     onAuditRow: (lane, row) => {
       if (!row || typeof row !== 'object' || Array.isArray(row) || rowLanguages(row).length) return;
+      for (const key of Object.keys(row).slice(0, 32)) unknownRowFieldKeys.add(key.slice(0, 40));
       const { dub, sub } = unknownModeClaims(row);
       unknownModeCounts.rows++;
       if (dub && sub) unknownModeCounts.both++;
@@ -337,6 +339,7 @@ async function runCase(sample) {
     unknownSubRows: unknownModeCounts.sub + unknownModeCounts.both,
     unknownNeitherRows: unknownModeCounts.neither,
     unknownModeCounts,
+    unknownRowFieldKeys: [...unknownRowFieldKeys].sort(),
     unknownDubCandidateFingerprints: unknownDubFingerprints.size,
     unknownDubCandidatesMatched: unknownDubCandidates.length,
     unknownDubCandidatesWithProviderLanguage: unknownDubCandidates.length - unknownDubWithoutProviderLanguage.length,

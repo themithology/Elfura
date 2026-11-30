@@ -82,6 +82,9 @@ jobs:
             resolveBudget: '15000'
             resolveTimeout: '20000'
             maxResolve: '15000'
+          # Nxsha queries every dynamically advertised lane in parallel. Give
+          # this explicit matrix case its declared 12s discovery window; all
+          # other matrix cases keep the default 9s ceiling.
           - name: naruto-s1e1-nxsha-and-combined
             type: tv
             tmdb: '46260'
@@ -89,6 +92,9 @@ jobs:
             episode: '1'
             title: 'Naruto S1E1'
             sources: 'source-3,combined'
+            resolveBudget: '12000'
+            resolveTimeout: '15000'
+            maxResolve: '12000'
           - name: naruto-s1e1-source-5
             type: tv
             tmdb: '46260'

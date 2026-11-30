@@ -1,7 +1,8 @@
 name: Source 1 full row and language audit
 
-# Run live discovery from GitHub's network. The report contains counts and
-# pseudonymous fingerprints only; signed URLs are never written to artifacts.
+# Run live discovery from GitHub's network. The report contains counts,
+# pseudonymous fingerprints, and limited redacted language-label metadata;
+# signed URLs are never written to artifacts.
 on:
   workflow_dispatch:
   push:
