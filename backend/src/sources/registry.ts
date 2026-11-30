@@ -450,8 +450,8 @@ export class SourceRegistry {
         const hasAniListRouteHint = Boolean(params.anilistId || params.anilistEpisode !== undefined);
         const singleSourceFloorMs = hasAniListRouteHint ? 7_000 : SINGLE_SOURCE_BUDGET_MS;
         // A focused recovery request must honor a provider's declared cold-discovery
-        // window. Source 2 measured 7.4s on a cold title, longer than the old 6.5s
-        // focused deadline, so a cold response could be cut off before it arrived.
+        // window. Source 2 measured 10.6s on a cold title, so its own discovery
+        // deadline must exceed that measurement; other adapters keep their own budgets.
         const singleSourceBudgetMs = Math.max(
             singleSourceFloorMs,
             Number.isFinite(requestedDiscoveryMs) ? Math.min(20_000, requestedDiscoveryMs) : 0,

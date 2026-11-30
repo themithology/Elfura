@@ -41,7 +41,7 @@ assert.equal(source2.candidates[1].quality, '720p');
 
 // A 429 ends that one lookup, but it must not suppress later Source 2 requests.
 const greyboxAdapter = createGreyboxAdapter({ origin: 'https://greybox.fixture' });
-assert.equal(greyboxAdapter.discoveryTimeoutMs, 12_000, 'the measured cold aggregator response gets a bounded longer window');
+assert.equal(greyboxAdapter.discoveryTimeoutMs, 15_000, 'the measured 10.6s cold Source 2 response gets its own bounded headroom');
 const originalFetch = globalThis.fetch;
 let greyboxFetches = 0;
 globalThis.fetch = async () => {

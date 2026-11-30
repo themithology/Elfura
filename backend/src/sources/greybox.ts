@@ -5,16 +5,16 @@ const DEFAULT_ORIGIN = 'https://greyboxtv.duckdns.org';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 const MAX_ROWS = 40;
 /**
- * The first call for a cold title was MEASURED at 7.4s (movie/550, 64 KB); a
- * warm one at 245 ms and another at 2991 ms. This lane assembles a 12–21 row
- * payload from several upstreams before it answers, which is exactly why it is
- * declared `aggregator`.
+ * Live GitHub Actions measured a focused cold TV lookup at 10.6s; direct API
+ * response time also varied from 5.4s to 9.4s. This lane assembles a 12–21 row
+ * payload from several upstreams before it answers, which is why it is declared
+ * `aggregator`.
  *
- * The provider returned the cold payload in 7.4s in the measured run. Give this
- * aggregator a bounded 12s discovery window so normal scheduling variance does
- * not turn that measured response into a false timeout.
+ * Give Greybox its own bounded 15s discovery window: enough headroom over the
+ * measured cold lookup, without changing the shared first-response budget or
+ * the timeout behavior of any other source.
  */
-const PROVIDER_TIMEOUT_MS = 12_000;
+const PROVIDER_TIMEOUT_MS = 15_000;
 const MAX_BODY_BYTES = 512_000;
 /**
  * A relay/proxy front in front of somebody else's media.
@@ -274,10 +274,9 @@ export function createGreyboxAdapter(options = {}) {
             if (!url)
                 return { candidates: [] };
             // The registry hands a lane that declares `aggregator` a signal sized by
-            // `discoveryTimeoutMs`. Composing our own shorter deadline on top of it is
-            // what made a measured 7.4s lane report TimeoutError, so the caller's
-            // signal IS the budget here; the local timer exists only for the case
-            // where no caller signal was supplied at all.
+            // `discoveryTimeoutMs`. Composing our own shorter deadline on top of it can
+            // cancel a measured 10.6s cold lookup early, so the caller's signal IS the
+            // budget here; the local timer exists only if no caller signal was supplied.
             const signal = query.signal ?? AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
             const headers = {
                 'User-Agent': UA,
@@ -309,9 +308,9 @@ export function createGreyboxAdapter(options = {}) {
             };
             try {
                 let answer = await ask();
-                // One retry for a cold timeout: the first call for a title is the one
-                // that assembles everything (7.4s measured), and a second attempt
-                // usually lands inside the leash. Only when NOTHING came back — a real
+                // One retry for a cold timeout: the first call for a title assembles
+                // everything (10.6s measured), so only retry if time remains in the
+                // caller's discovery window. Only when NOTHING came back — a real
                 // answer, even an error, is never re-asked.
                 if (answer === null && !signal.aborted) {
                     console.warn(`[elfura-greybox] ${query.type}/${query.tmdbId}: cold timeout, asking once more`);
