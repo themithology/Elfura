@@ -27,8 +27,17 @@ const PROBE_BATCH_SIZE = 16;
 const PLAYBACK_CONCURRENCY = 4;
 const langPreference = process.env.NXSHA_AUDIT_PREFERRED_LANG || 'hi';
 
+const auditOrigin = (process.env.ELFURA_NXSHA_ORIGIN?.trim() || 'https://nxsha.space').replace(/\/+$/, '');
+function fingerprintUrl(value) {
+  try {
+    const normalized = new URL(value, auditOrigin).href;
+    return crypto.createHmac('sha256', HASH_SECRET).update(normalized).digest('hex').slice(0, 12);
+  } catch {
+    return undefined;
+  }
+}
 function fingerprint(candidate) {
-  return crypto.createHmac('sha256', HASH_SECRET).update(candidate.url).digest('hex').slice(0, 12);
+  return fingerprintUrl(candidate.url);
 }
 function laneFingerprint(lane) {
   return crypto.createHmac('sha256', HASH_SECRET).update(`lane:${lane}`).digest('hex').slice(0, 8);
@@ -58,6 +67,27 @@ function unknownMetadata(row) {
   }
   return metadata;
 }
+function unknownModeClaims(row) {
+  // Inspect only explicit audio/label/quality-related fields. A title, lane
+  // name, or other unrelated text must never be used to infer Dub/Sub mode.
+  const entries = Object.entries(row ?? {});
+  const values = entries
+    .filter(([key]) => /(?:lang|audio|label|quality|dub|sub|track)/i.test(key))
+    .map(([, value]) => safeMetadataText(value))
+    .filter(Boolean)
+    .join(' ')
+    .normalize('NFKC');
+  const dub = /\bdub(?:bed)?\b/i.test(values) || entries.some(([key, value]) =>
+    /dub/i.test(key) && value === true);
+  const sub = /\b(?:sub|subbed|subtitled)\b/i.test(values) || entries.some(([key, value]) =>
+    /sub/i.test(key) && value === true);
+  return { dub, sub };
+}
+assert.deepEqual(unknownModeClaims({ label: '1080p | Dub' }), { dub: true, sub: false });
+assert.deepEqual(unknownModeClaims({ audioMode: 'Sub' }), { dub: false, sub: true });
+assert.deepEqual(unknownModeClaims({ dub: true, sub: false }), { dub: true, sub: false });
+assert.deepEqual(unknownModeClaims({ title: 'English Dub', scraper: 'dub-lane' }), { dub: false, sub: false },
+  'the audit never infers audio mode from a title or lane name');
 function chunks(items, size) {
   const out = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -101,17 +131,38 @@ function summarizePlayback(result) {
 
 async function runCase(sample) {
   const unknownMetadataSamples = [];
+  const unknownDubSamples = [];
+  const unknownDubFingerprints = new Set();
   const seenUnknownMetadata = new Set();
+  const unknownModeCounts = { rows: 0, dub: 0, sub: 0, both: 0, neither: 0 };
   const adapter = createNxshaAdapter({
     requestTimeoutMs: 8000,
     onAuditRow: (lane, row) => {
       if (!row || typeof row !== 'object' || Array.isArray(row) || rowLanguages(row).length) return;
+      const { dub, sub } = unknownModeClaims(row);
+      unknownModeCounts.rows++;
+      if (dub && sub) unknownModeCounts.both++;
+      else if (dub) unknownModeCounts.dub++;
+      else if (sub) unknownModeCounts.sub++;
+      else unknownModeCounts.neither++;
       const fields = unknownMetadata(row);
-      if (!Object.keys(fields).length) return;
-      const signature = JSON.stringify(fields);
-      if (seenUnknownMetadata.has(signature) || unknownMetadataSamples.length >= 4) return;
-      seenUnknownMetadata.add(signature);
-      unknownMetadataSamples.push({ lane: laneFingerprint(lane), fields });
+      const rawUrl = typeof row.url === 'string' ? row.url : row.org_uri;
+      const candidateFingerprint = typeof rawUrl === 'string' ? fingerprintUrl(rawUrl) : undefined;
+      if (dub && candidateFingerprint) unknownDubFingerprints.add(candidateFingerprint);
+      if (Object.keys(fields).length) {
+        const signature = JSON.stringify(fields);
+        if (!seenUnknownMetadata.has(signature) && unknownMetadataSamples.length < 4) {
+          seenUnknownMetadata.add(signature);
+          unknownMetadataSamples.push({ lane: laneFingerprint(lane), fields });
+        }
+        if (dub && unknownDubSamples.length < 4) {
+          unknownDubSamples.push({
+            ...(candidateFingerprint ? { fingerprint: candidateFingerprint } : {}),
+            lane: laneFingerprint(lane),
+            fields,
+          });
+        }
+      }
     },
   });
   const laneDiag = [];
@@ -208,6 +259,7 @@ async function runCase(sample) {
       quality: candidate.quality,
       claimedAudio: candidate.claimedAudioLang ?? null,
       claimedLanguages: candidate.availableAudioLangs ?? [],
+      audioLabel: candidate.audioLabel ?? null,
       claimedMultiAudio: candidate.audioLabel === 'Multi-Audio',
       probe: safeProbe(evidence, probe.status),
       selectedForPlayback: selected,
@@ -246,6 +298,25 @@ async function runCase(sample) {
     (candidate.probe.languages ?? []).length > 0);
   const stillUnknownCandidates = unknownClaimCandidates.filter(candidate =>
     !(candidate.probe.languages ?? []).length);
+  const candidateReportsByFingerprint = new Map(candidateReports.map(candidate => [candidate.fingerprint, candidate]));
+  const unknownDubCandidates = candidateReports.filter(candidate => unknownDubFingerprints.has(candidate.fingerprint));
+  const unknownDubWithoutProviderLanguage = unknownDubCandidates.filter(candidate =>
+    !candidate.claimedAudio && !(candidate.claimedLanguages ?? []).length);
+  const unknownDubManifestRecovered = unknownDubWithoutProviderLanguage.filter(candidate =>
+    (candidate.probe.languages ?? []).length > 0);
+  const unknownDubStillUnknown = unknownDubWithoutProviderLanguage.filter(candidate =>
+    !(candidate.probe.languages ?? []).length);
+  const unknownDubSamplesWithEvidence = unknownDubSamples.map(sample => {
+    const candidate = candidateReportsByFingerprint.get(sample.fingerprint);
+    return {
+      ...sample,
+      providerClaimedAudio: candidate?.claimedAudio ?? null,
+      providerClaimedLanguages: candidate?.claimedLanguages ?? [],
+      preservedAudioLabel: candidate?.audioLabel ?? null,
+      manifestLanguages: candidate?.probe.languages ?? [],
+      manifestStatus: candidate?.probe.status ?? 'candidate-not-returned',
+    };
+  });
   const languageSummary = {
     title: sample.key,
     serverListStatus: serverList?.status ?? 'missing',
@@ -261,6 +332,17 @@ async function runCase(sample) {
     unlabelledRows: laneEntries.reduce((sum, entry) => sum + (entry.unlabelledRows ?? 0), 0),
     rejectedRows: laneEntries.reduce((sum, entry) => sum + (entry.rejectedRows ?? 0), 0),
     multiAudioClaims: laneEntries.reduce((sum, entry) => sum + (entry.multiAudioClaims ?? 0), 0),
+    unknownModeRows: unknownModeCounts.rows,
+    unknownDubRows: unknownModeCounts.dub + unknownModeCounts.both,
+    unknownSubRows: unknownModeCounts.sub + unknownModeCounts.both,
+    unknownNeitherRows: unknownModeCounts.neither,
+    unknownModeCounts,
+    unknownDubCandidateFingerprints: unknownDubFingerprints.size,
+    unknownDubCandidatesMatched: unknownDubCandidates.length,
+    unknownDubCandidatesWithProviderLanguage: unknownDubCandidates.length - unknownDubWithoutProviderLanguage.length,
+    unknownDubManifestRecovered: unknownDubManifestRecovered.length,
+    unknownDubStillUnknownAfterManifest: unknownDubStillUnknown.length,
+    unknownDubSamples: unknownDubSamplesWithEvidence,
     unknownMetadataSamples,
   };
   const report = {
