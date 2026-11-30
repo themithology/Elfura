@@ -196,6 +196,8 @@ export interface StreamTicketPayload {
   u: string;
   /** Upstream request headers to attach server-side (Referer, Origin, UA, Cookie). */
   h?: Record<string, string>;
+  /** Retry a manifest with this Referer only after an upstream 403. */
+  rf?: string;
   /** Hint: 'm' = manifest, 's' = subtitle, 'a' = asset/segment, 'k' = encryption key */
   k?: 'm' | 's' | 'a' | 'k';
   /** Optional canonical BCP-47 language hint for single-dub manifests lacking LANGUAGE tags. */

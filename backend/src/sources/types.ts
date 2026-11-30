@@ -77,6 +77,8 @@ export interface RawStreamCandidate {
   type: 'hls' | 'dash' | 'mp4';
   url: string;
   headers?: Record<string, string>;
+  /** Retry a manifest with this site Referer only after the upstream returns 403. */
+  fallbackReferer?: string;
   /** Restrict probe, relay and every HLS child to this exact HTTPS origin. */
   restrictedOrigin?: string;
   quality: string;

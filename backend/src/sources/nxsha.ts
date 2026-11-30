@@ -185,37 +185,36 @@ function rowHeaders(raw) {
  *   + Range                  403
  *   + row headers only       403   <- the API ships `{}` for these rows
  *
- * So Referer alone is the difference between a 403 and a 70 KB playlist, and the
- * API provides no Referer to forward: every castle/vixolity/purstream/ophim row
- * measured carries an EMPTY headers object. The adapter was therefore sending a
- * bare User-Agent and being refused, while the same URL served fine with one
- * extra header. That is not the CDN being dead; it is this lane asking wrongly.
- *
- * The fallback is the provider's own origin, which is where the site's player
- * runs and what a browser would send. It is not a borrowed credential and not a
- * spoof of somebody else: it names the site that handed us the URL.
+ * The live Naruto audit found the same pattern on all three advertised rows:
+ * the current headers returned 403, while `Referer: https://nxsha.space/` returned
+ * a valid playlist; a Referer or Origin based on the media host did not. The API
+ * supplies no Referer for those rows. The fallback is the provider's own origin,
+ * which is what its browser player would send, not a borrowed credential or a
+ * spoof of another site.
  */
 function candidateHeaders(row, origin) {
     const headers = rowHeaders(row.headers) ?? { 'User-Agent': UA };
     if (headers.Referer)
         return headers;
-    // WHICH HOSTS WANT A REFERER IS MEASURED, NOT ASSUMED.
-    //
-    // A blanket Referer fixed castle and BROKE purstream in the same commit:
-    //
-    //   catflix.nxstreamhub.workers.dev  bare 403 -> Referer 200 (70 KB playlist)
-    //   free.finepulfe.xyz               bare 200 -> Referer+Origin+Accept+Range 403
-    //                                                 (an HTML block page, not media)
-    //
-    // purstream's own rows were serving fine with a bare User-Agent, and adding the
-    // header the other host wanted turned its manifest into a 403. So the fallback
-    // is scoped to the host family that was measured to require it. A new host is
-    // tried bare first, which is the safe default: a bare fetch is what already
-    // worked for every host that did not need anything.
+    // Keep the measured host rule for ordinary requests. Other hosts are tried
+    // bare first; the ticket carries a separate site Referer that the relay uses
+    // only after a 403. This preserves hosts that succeed without a Referer and
+    // repairs the hotlink-protected rows without a blanket header change.
     const REFERER_REQUIRED = /(?:^|\.)nxstreamhub\.workers\.dev$/i;
     if (REFERER_REQUIRED.test(hostOfRow(row)))
         headers.Referer = `${origin}/`;
     return headers;
+}
+function siteFallbackReferer(origin) {
+    try {
+        const site = new URL(origin);
+        if (site.protocol !== 'https:' || site.username || site.password)
+            return undefined;
+        return `${site.origin}/`;
+    }
+    catch {
+        return undefined;
+    }
 }
 /** The host a row points at, without constructing a URL twice. */
 function hostOfRow(row) {
@@ -313,6 +312,7 @@ export function qualityOf(raw) {
  * that does not need a network.
  */
 export function nxCandidates(payload, origin = DEFAULT_ORIGIN) {
+    const fallbackReferer = siteFallbackReferer(origin);
     const rows = Array.isArray(payload?.sources) ? payload.sources : [];
     const out = [];
     const seen = new Set();
@@ -383,6 +383,7 @@ export function nxCandidates(payload, origin = DEFAULT_ORIGIN) {
             // Later rows are later lanes in the site's own reliability order.
             rank: 30 + out.length,
             ...(headers ? { headers } : {}),
+            ...(fallbackReferer ? { fallbackReferer } : {}),
             // The row's own label, when it names exactly one language, is the claim.
             // When it names several ("Hindi | English") there is no single claim to
             // make: `availableAudioLangs` carries the set and `multiAudio` is NOT set,

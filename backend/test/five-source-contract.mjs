@@ -80,8 +80,15 @@ const source3 = nxCandidates({ sources: [nxRow] });
 assert.equal(source3.length, 1);
 assert.equal(source3[0].claimedAudioLang, 'hi');
 assert.equal(source3[0].headers.Referer, 'https://nxsha.space/');
+assert.equal(source3[0].fallbackReferer, 'https://nxsha.space/', 'Nxsha keeps the site Referer as a 403-only fallback');
 const customOriginSource3 = nxCandidates({ sources: [nxRow] }, 'https://nxsha.fixture');
 assert.equal(customOriginSource3[0].headers.Referer, 'https://nxsha.fixture/', 'source-3 forwards its configured origin, not a hard-coded production origin');
+assert.equal(customOriginSource3[0].fallbackReferer, 'https://nxsha.fixture/', 'the fallback follows a configured Source 3 origin');
+const customOriginNxDash = nxCandidates({
+  sources: [{ ...nxRow, url: 'https://cdn.fixture/master.mpd', type: 'dash' }],
+}, 'https://nxsha.fixture');
+assert.equal(customOriginNxDash.length, 1);
+assert.equal(customOriginNxDash[0].fallbackReferer, 'https://nxsha.fixture/');
 assert.deepEqual(ownLanes(['rive-citadel', 'nitro', 'RIVE-shadow']), ['nitro']);
 
 const nxAdapter = createNxshaAdapter({
@@ -120,6 +127,7 @@ const nxResolved = await nxAdapter.resolve({ type: 'movie', tmdbId: '550', signa
 assert.deepEqual(nxRequested, ['nitro', 'castle'], 'Nxsha asks only available, allowlisted lanes and never its duplicate Rive lanes');
 assert.equal(nxResolved.candidates.length, 2);
 assert.equal(nxResolved.candidates.find(candidate => candidate.url === nxRow.url).headers.Referer, 'https://nxsha.fixture/');
+assert.equal(nxResolved.candidates.find(candidate => candidate.url === nxRow.url).fallbackReferer, 'https://nxsha.fixture/');
 
 let nxTimeoutSignalSeen = false;
 let nxTimeoutAbortObserved = false;
@@ -174,6 +182,15 @@ assert.equal(fetched.candidates.length, 2);
 
 const cfg = loadBackendConfig({ ELFURA_SECRET: 'five-source-contract-secret', OPENSUBTITLES_ENABLED: '0' });
 const registry = new SourceRegistry(cfg);
+const nxshaAdapter = { id: 'source-3', label: 'Source 3', traits: ['aggregator'] };
+const sealedNxsha = registry.sealCandidate(nxshaAdapter, customOriginSource3[0], 1, new Map(), '/api/v1/stream');
+const nxshaTicket = openStreamTicket(cfg.secret, new URL(sealedNxsha.url, 'https://elfura.test').searchParams.get('t'));
+assert.equal(nxshaTicket?.rf, 'https://nxsha.fixture/', 'the Source 3 fallback remains encrypted in its relay ticket');
+assert.equal(sealedNxsha.fallbackReferer, undefined, 'the private fallback hint never crosses into the player response');
+const sealedNxshaDash = registry.sealCandidate(nxshaAdapter, customOriginNxDash[0], 2, new Map(), '/api/v1/stream');
+const nxshaDashTicket = openStreamTicket(cfg.secret, new URL(sealedNxshaDash.url, 'https://elfura.test').searchParams.get('t'));
+assert.equal(nxshaDashTicket?.k, 'm');
+assert.equal(nxshaDashTicket?.rf, undefined, 'the one-time fallback is scoped to HLS, not DASH manifests');
 const sealed = registry.sealCandidate(vidly, fetched.candidates[0], 1, new Map(), '/api/v1/stream');
 const token = new URL(sealed.url, 'https://elfura.test').searchParams.get('t');
 const ticket = openStreamTicket(cfg.secret, token);

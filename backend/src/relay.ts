@@ -132,6 +132,31 @@ function hasSessionBoundAuthHeaders(headers?: Record<string, string>): boolean {
   return false;
 }
 
+function safeFallbackReferer(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 2048 || /[\r\n]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
+    return `${url.origin}/`;
+  } catch {
+    return null;
+  }
+}
+
+function withReferer(headers: Record<string, string>, referer: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== 'referer') out[name] = value;
+  }
+  out.Referer = referer;
+  return out;
+}
+
+function headerReferer(headers?: Record<string, string>): string | undefined {
+  const row = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'referer');
+  return row?.[1];
+}
+
 function segmentOriginBucketKey(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);
@@ -1005,13 +1030,23 @@ export async function handleStreamRelay(
   const requireHttpsOffload = opts.requireHttpsOffload ?? true;
   const manifestRelayOpts = { relayMode, forceProxy, requireHttpsOffload, restrictedOrigin: ticket.ro, restrictedExpiry: ticket.ro ? ticket.exp : undefined };
 
-  const manifestCacheKey =
-    req.method === 'GET' && ticket.k === 'm' && !req.headers.range
-      ? buildManifestCacheKey(ticket.u, ticket.h)
+  const cacheManifest = req.method === 'GET' && ticket.k === 'm' && !req.headers.range;
+  const baseManifestCacheKey = cacheManifest ? buildManifestCacheKey(ticket.u, ticket.h) : '';
+  const fallbackReferer = !ticket.ro && ticket.k === 'm' ? safeFallbackReferer(ticket.rf) : null;
+  const fallbackTicketHeaders = fallbackReferer
+    ? headerReferer(ticket.h) === fallbackReferer
+      ? (ticket.h ?? {})
+      : withReferer(ticket.h ?? {}, fallbackReferer)
+    : undefined;
+  const fallbackManifestCacheKey =
+    cacheManifest && fallbackTicketHeaders
+      ? buildManifestCacheKey(ticket.u, fallbackTicketHeaders)
       : '';
+  let manifestCacheKey = baseManifestCacheKey;
+  let ticketHeaders = ticket.h;
 
-  if (manifestCacheKey) {
-    const cached = getCachedManifest(manifestCacheKey);
+  if (baseManifestCacheKey) {
+    const cached = getCachedManifest(baseManifestCacheKey);
     if (cached && (!ticket.ro || (cached.kind === 'hls' && matchesRestrictedOrigin(cached.finalUrl, ticket.ro)))) {
       await sendRewrittenManifest(
         res,
@@ -1025,6 +1060,25 @@ export async function handleStreamRelay(
         manifestRelayOpts,
       );
       return;
+    }
+    if (fallbackManifestCacheKey && fallbackManifestCacheKey !== baseManifestCacheKey) {
+      const fallbackCached = getCachedManifest(fallbackManifestCacheKey);
+      if (fallbackCached) {
+        manifestCacheKey = fallbackManifestCacheKey;
+        ticketHeaders = fallbackTicketHeaders;
+        await sendRewrittenManifest(
+          res,
+          fallbackCached.kind,
+          fallbackCached.bodyText,
+          fallbackCached.finalUrl,
+          ticketHeaders,
+          opts.secret,
+          streamPath,
+          ticket.l,
+          manifestRelayOpts,
+        );
+        return;
+      }
     }
   }
 
@@ -1067,7 +1121,20 @@ export async function handleStreamRelay(
         AbortSignal.timeout(ticket.k === 'm' ? 12_000 : 25_000),
       ]),
     };
-    const upstreamRes = ticket.ro ? await restrictedFetchWithRedirects(ticket.u, upstreamInit, ticket.ro) : await fetch(ticket.u, upstreamInit);
+    let upstreamRes = ticket.ro
+      ? await restrictedFetchWithRedirects(ticket.u, upstreamInit, ticket.ro)
+      : await fetch(ticket.u, upstreamInit);
+    const originalReferer = headerReferer(ticket.h);
+    if (fallbackReferer && upstreamRes.status === 403 && originalReferer !== fallbackReferer) {
+      await upstreamRes.body?.cancel().catch(() => {});
+      const retryHeaders = withReferer(upstreamHeaders, fallbackReferer);
+      const retryInit: RequestInit = { ...upstreamInit, headers: retryHeaders };
+      upstreamRes = await fetch(ticket.u, retryInit);
+      if (upstreamRes.ok) {
+        ticketHeaders = fallbackTicketHeaders;
+        manifestCacheKey = fallbackManifestCacheKey || baseManifestCacheKey;
+      }
+    }
 
     const finalUrl = upstreamRes.url || ticket.u;
     if (!isSafeUpstreamUrl(finalUrl) || (ticket.ro && !matchesRestrictedOrigin(finalUrl, ticket.ro))) {
@@ -1115,7 +1182,7 @@ export async function handleStreamRelay(
           'hls',
           bodyText,
           finalUrl,
-          ticket.h,
+          ticketHeaders,
           opts.secret,
           streamPath,
           ticket.l,
@@ -1137,7 +1204,7 @@ export async function handleStreamRelay(
           'dash',
           bodyText,
           finalUrl,
-          ticket.h,
+          ticketHeaders,
           opts.secret,
           streamPath,
           ticket.l,
