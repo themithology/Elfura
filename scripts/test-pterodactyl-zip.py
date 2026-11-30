@@ -51,8 +51,24 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
     with zipfile.ZipFile(bundle) as archive:
         names = set(archive.namelist())
         build_info = json.loads(archive.read('build-info.json'))
+        stamped_source = build_info.get('commit', '').removesuffix('-dirty')
         source_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], cwd=root, text=True).strip()
-        assert build_info.get('commit', '').removesuffix('-dirty') == source_commit, 'bundle build stamp must identify the source revision, not the previous archive build'
+        parent_commit = subprocess.run(
+            ['git', 'rev-parse', '--short', 'HEAD^'], cwd=root, text=True,
+            check=False, capture_output=True,
+        ).stdout.strip()
+        changed_paths = subprocess.check_output(
+            ['git', 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'],
+            cwd=root,
+            text=True,
+        ).splitlines()
+        # A generated archive may be committed separately after its build; only
+        # then is the immediate parent an acceptable source revision.
+        zip_only_commit = bool(changed_paths) and set(changed_paths) == {bundle.name}
+        assert (
+            stamped_source == source_commit
+            or (zip_only_commit and stamped_source == parent_commit)
+        ), 'bundle build stamp must identify this source revision, not a stale archive'
         cluster_launcher = archive.read('cluster.js').decode('utf-8')
         assert 'falling back to in-process source resolution' in cluster_launcher, 'the optional same-host child must retain its permitted compatibility fallback'
         assert "ELFURA_RESOLVER_ALLOW_LOCAL === '0'" in cluster_launcher, 'the Pterodactyl cluster launcher must honor strict no-local mode'
