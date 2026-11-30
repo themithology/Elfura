@@ -293,6 +293,7 @@ export function nxCandidatesDetailed(payload, origin = DEFAULT_ORIGIN) {
 
         const langs = rowLanguages(row);
         const multi = claimsMultiAudio(row);
+        const unknownMode = unknownAudioModeLabel(row, langs, multi);
         const headers = candidateHeaders({ ...row, url: url.href }, origin);
         const quality = qualityOf(row.quality ?? row.label);
         const candidate = {
@@ -306,7 +307,9 @@ export function nxCandidatesDetailed(payload, origin = DEFAULT_ORIGIN) {
             ...(type === 'mp4' ? { probeMp4Audio: true } : {}),
             ...(langs.length === 1 ? { claimedAudioLang: langs[0] } : {}),
             ...(langs.length > 1 ? { availableAudioLangs: langs } : {}),
-            ...(multi ? { audioLabel: 'Multi-Audio' } : {}),
+            // Keep an explicit unknown-language Dub/Sub row eligible and visibly
+            // marked as such; this is not used as a language guess or `audioVariant`.
+            ...(multi ? { audioLabel: 'Multi-Audio' } : unknownMode ? { audioLabel: unknownMode } : {}),
         };
         if (langs.length === 0) unlabelled++;
         if (multi || langs.length > 1) multiClaims++;
@@ -384,6 +387,21 @@ export function claimsMultiAudio(row) {
     // separately and the manifest still has to prove the actual audio layout.
     return true;
 }
+/** Preserve an explicit dub/sub mode hint without guessing its language. */
+function unknownAudioModeLabel(row, languages, multi) {
+    if (languages.length || multi)
+        return undefined;
+    const text = [row.label, row.language, row.quality]
+        .filter((value) => typeof value === 'string')
+        .join(' ')
+        .normalize('NFKC');
+    const dub = /\bdub(?:bed)?\b/i.test(text);
+    const sub = /\b(?:sub|subbed|subtitled)\b/i.test(text);
+    // Conflicting mode words are not evidence either way.
+    if (dub === sub)
+        return undefined;
+    return dub ? 'Dub' : 'Sub';
+}
 /** One sealed API call, bounded in size and time. */
 async function ask(origin, endpoint, body, signal, fetchImpl, timeoutMs = PROVIDER_TIMEOUT_MS) {
     const url = `${origin}/api/${endpoint}?q=${encodeURIComponent(seal(body))}`;
@@ -443,6 +461,9 @@ export function createNxshaAdapter(options = {}) {
     const env = sourceEnv();
     const origin = (options.origin ?? env.ELFURA_NXSHA_ORIGIN?.trim() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
     const fetchImpl = options.fetchImpl ?? fetch;
+    // Optional in-process observation hook used only by the live audit; it never
+    // enters playback responses or production diagnostics.
+    const onAuditRow = typeof options.onAuditRow === 'function' ? options.onAuditRow : null;
     const requestTimeoutMs = Number.isSafeInteger(options.requestTimeoutMs) && options.requestTimeoutMs > 0
         ? Math.min(options.requestTimeoutMs, 60_000)
         : PROVIDER_TIMEOUT_MS;
@@ -528,6 +549,11 @@ export function createNxshaAdapter(options = {}) {
                     };
                 }
                 const parsed = nxCandidatesDetailed(answer.payload, origin);
+                if (onAuditRow && Array.isArray(answer.payload.sources)) {
+                    for (const row of answer.payload.sources) {
+                        try { onAuditRow(lane, row); } catch { /* audit observations never alter resolution */ }
+                    }
+                }
                 if (!parsed.payloadValid) {
                     return {
                         lane,

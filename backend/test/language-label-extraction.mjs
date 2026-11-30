@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { extractLanguageCodes, normalizeLang } from '../../dist/backend/sources/lang.js';
-import { rowLanguage as citadelRowLanguage, citadelCandidates } from '../../dist/backend/sources/citadel.js';
+import { rowLanguage as citadelRowLanguage, citadelCandidates, citadelCandidatesDetailed } from '../../dist/backend/sources/citadel.js';
 import { rowLanguage as greyboxRowLanguage, greyboxCandidates } from '../../dist/backend/sources/greybox.js';
 import { rowLanguages as nxshaRowLanguages } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates } from '../../dist/backend/sources/vidly.js';
@@ -87,6 +87,24 @@ assert.equal(citadelConflict.claimedAudioLang, undefined);
 assert(citadel.some(candidate => candidate.url.includes('index_distinct-hindi.')));
 assert(citadel.some(candidate => candidate.url.includes('index_distinct-english.')),
   'separate rendition paths are not collapsed merely because they share a provider identity');
+
+// Source 1's former 40-row slice silently hid later safe renditions. Keep all
+// rows within the already bounded response body, including an unknown-language
+// Dub after the old cutoff so it can be inspected rather than dropped.
+const beyondCapRows = Array.from({ length: 42 }, (_, index) =>
+  signedRow(`beyond-${index}`, index % 2 ? 'Hindi' : 'English', '720p'),
+);
+beyondCapRows.push(signedRow('beyond-unknown-dub', undefined, '1080p Dub'));
+const expandedCitadelRows = [...citadelRows, ...beyondCapRows];
+const expandedCitadel = citadelCandidatesDetailed({ data: { sources: expandedCitadelRows } }, now);
+assert(expandedCitadel.rawRows > 40);
+assert.equal(expandedCitadel.candidates.length, 66, 'all unique safe Source 1 rows are retained, not capped at the first 40');
+assert.equal(expandedCitadel.rowsBeyondFormerCap, 27);
+assert.equal(expandedCitadel.candidatesAddedBeyondFormerCap, 27,
+  'the audit counts safe renditions that the former prefix limit would have hidden');
+const citadelUnknownDub = expandedCitadel.candidates.find(candidate => candidate.url.includes('index_beyond-unknown-dub.'));
+assert(citadelUnknownDub, 'an unknown-language Dub after row 40 remains available for manifest inspection');
+assert.equal(citadelUnknownDub.claimedAudioLang, undefined, 'a bare Dub label is not guessed as English');
 
 const vidlyPage = Array.from({ length: 40 }, (_, index) =>
   `https://img.rousav.tech/hls/film/variant-${index}/master.m3u8`,

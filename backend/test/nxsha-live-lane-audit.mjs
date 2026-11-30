@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createNxshaAdapter } from '../../dist/backend/sources/nxsha.js';
+import { createNxshaAdapter, rowLanguages } from '../../dist/backend/sources/nxsha.js';
 import {
   candidateEvidence,
   diagnoseCandidatePlayback,
@@ -29,6 +29,34 @@ const langPreference = process.env.NXSHA_AUDIT_PREFERRED_LANG || 'hi';
 
 function fingerprint(candidate) {
   return crypto.createHmac('sha256', HASH_SECRET).update(candidate.url).digest('hex').slice(0, 12);
+}
+function laneFingerprint(lane) {
+  return crypto.createHmac('sha256', HASH_SECRET).update(`lane:${lane}`).digest('hex').slice(0, 8);
+}
+function safeMetadataText(value) {
+  let text;
+  try {
+    text = typeof value === 'string' ? value : JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+  if (!text) return undefined;
+  return text
+    .replace(/https?:\/\/[^\s"'<>]+/gi, '[url]')
+    .replace(/(signature|token|api[_-]?key|expires)=([^&\s"'<>]+)/gi, '$1=[redacted]')
+    .replace(/[A-Za-z0-9+/_=-]{64,}/g, '[redacted]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .slice(0, 120);
+}
+function unknownMetadata(row) {
+  const metadata = {};
+  for (const [key, value] of Object.entries(row ?? {})) {
+    if (!/(?:lang|audio|label|quality|dub|sub|track)/i.test(key)) continue;
+    const safe = safeMetadataText(value);
+    if (safe !== undefined) metadata[key.slice(0, 40)] = safe;
+    if (Object.keys(metadata).length >= 6) break;
+  }
+  return metadata;
 }
 function chunks(items, size) {
   const out = [];
@@ -72,7 +100,20 @@ function summarizePlayback(result) {
 }
 
 async function runCase(sample) {
-  const adapter = createNxshaAdapter({ requestTimeoutMs: 8000 });
+  const unknownMetadataSamples = [];
+  const seenUnknownMetadata = new Set();
+  const adapter = createNxshaAdapter({
+    requestTimeoutMs: 8000,
+    onAuditRow: (lane, row) => {
+      if (!row || typeof row !== 'object' || Array.isArray(row) || rowLanguages(row).length) return;
+      const fields = unknownMetadata(row);
+      if (!Object.keys(fields).length) return;
+      const signature = JSON.stringify(fields);
+      if (seenUnknownMetadata.has(signature) || unknownMetadataSamples.length >= 4) return;
+      seenUnknownMetadata.add(signature);
+      unknownMetadataSamples.push({ lane: laneFingerprint(lane), fields });
+    },
+  });
   const laneDiag = [];
   const started = Date.now();
   const resolved = await adapter.resolve({ ...sample, diag: laneDiag, signal: AbortSignal.timeout(30_000) });
@@ -199,12 +240,36 @@ async function runCase(sample) {
     };
   });
 
+  const unknownClaimCandidates = candidateReports.filter(candidate =>
+    !candidate.claimedAudio && !(candidate.claimedLanguages ?? []).length);
+  const manifestRecoveredUnknownCandidates = unknownClaimCandidates.filter(candidate =>
+    (candidate.probe.languages ?? []).length > 0);
+  const stillUnknownCandidates = unknownClaimCandidates.filter(candidate =>
+    !(candidate.probe.languages ?? []).length);
+  const languageSummary = {
+    title: sample.key,
+    serverListStatus: serverList?.status ?? 'missing',
+    serverListReason: serverList?.reason ?? serverList?.detail ?? null,
+    advertised: distinctLaneCount,
+    recorded: advertisedLaneEntries.length,
+    rawRows: laneEntries.reduce((sum, entry) => sum + (entry.rawRows ?? 0), 0),
+    candidates: resolved.candidates.length,
+    providerLanguageKnown: resolved.candidates.length - unknownClaimCandidates.length,
+    unknownLanguageCandidates: unknownClaimCandidates.length,
+    manifestRecoveredUnknown: manifestRecoveredUnknownCandidates.length,
+    unknownAfterManifestProbe: stillUnknownCandidates.length,
+    unlabelledRows: laneEntries.reduce((sum, entry) => sum + (entry.unlabelledRows ?? 0), 0),
+    rejectedRows: laneEntries.reduce((sum, entry) => sum + (entry.rejectedRows ?? 0), 0),
+    multiAudioClaims: laneEntries.reduce((sum, entry) => sum + (entry.multiAudioClaims ?? 0), 0),
+    unknownMetadataSamples,
+  };
   const report = {
     key: sample.key,
     request: { type: sample.type, tmdbId: sample.tmdbId, season: sample.season ?? null, episode: sample.episode ?? null },
     preferredLanguage: langPreference,
     elapsedMs: Date.now() - started,
     serverList: serverList ?? null,
+    languageSummary,
     laneCountAdvertised: distinctLaneCount,
     laneCountRecorded: advertisedLaneEntries.length,
     rawCandidateCount: resolved.candidates.length,
@@ -215,7 +280,7 @@ async function runCase(sample) {
       serverList.status !== 'server-list-invalid' && advertisedLaneEntries.length === distinctLaneCount,
     note: 'Manifest and media-byte checks run directly against each candidate; this does not claim browser playback or a full /api/v1/stream relay check.',
   };
-  console.log(`::notice title=NxshaAudit::${sample.key}: advertised=${distinctLaneCount}, recorded=${advertisedLaneEntries.length}, candidates=${resolved.candidates.length}, selected=${selectedEntries.length}`);
+  console.log(`::notice title=NxshaAudit::${JSON.stringify({ ...languageSummary, selected: selectedEntries.length })}`);
   return report;
 }
 

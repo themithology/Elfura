@@ -41,6 +41,7 @@ const sourceRows = [
     label: 'Pulse | 1080p | Multi-Audio | Hindi | English | Tamil',
   },
   { url: 'https://cdn.nxsha-fixture.example/unknown/master.m3u8', type: 'hls' },
+  { url: 'https://cdn.nxsha-fixture.example/unknown-dub/master.m3u8', type: 'hls', label: '1080p | Dub' },
   { url: 'https://cdn.nxsha-fixture.example/shared/master.m3u8', type: 'hls', label: 'Hindi' },
   { url: 'https://cdn.nxsha-fixture.example/shared/master.m3u8', type: 'hls', label: 'English' },
   { url: 'https://cdn.nxsha-fixture.example/bad-embed', type: 'embed', label: 'Hindi' },
@@ -54,14 +55,23 @@ const sourceRows = [
 ];
 const parsed = nxCandidatesDetailed({ sources: sourceRows }, 'https://nxsha.fixture');
 assert.equal(parsed.rawRows, sourceRows.length);
-assert.equal(parsed.candidates.length, 4, 'multilingual, unlabeled, duplicate-URL, and Drive-labeled media rows survive parsing for real manifest/byte verification');
-assert.equal(parsed.unlabelled, 1, 'the missing language stays unknown instead of excluding its media row');
+assert.equal(parsed.candidates.length, 5, 'multilingual, unlabeled, unknown-language dub, duplicate-URL, and Drive-labeled media rows survive parsing');
+assert.equal(parsed.unlabelled, 2, 'missing and unknown-language dub labels stay unknown instead of excluding their media rows');
 assert.equal(parsed.duplicateRows, 1, 'same-lane duplicate URLs are merged, not silently lost');
 const multi = parsed.candidates.find(candidate => candidate.url.endsWith('/multi/master.m3u8'));
 assert.deepEqual(multi.availableAudioLangs, ['hi', 'en', 'ta']);
 assert.equal(multi.audioLabel, 'Multi-Audio');
 const unknown = parsed.candidates.find(candidate => candidate.url.endsWith('/unknown/master.m3u8'));
 assert.equal(unknown.claimedAudioLang, undefined);
+const unknownDub = parsed.candidates.find(candidate => candidate.url.endsWith('/unknown-dub/master.m3u8'));
+assert(unknownDub, 'an unknown-language dub remains available for manifest inspection');
+assert.equal(unknownDub.claimedAudioLang, undefined, 'a bare Dub label is not guessed to mean English');
+assert.equal(unknownDub.audioLabel, 'Dub', 'the explicit provider mode remains visible without inventing a language');
+const unknownDubSelected = selectPlaybackCandidates([
+  { adapter: { id: 'source-3', label: 'Source 3' }, candidate: unknownDub },
+], 'hi');
+assert.equal(unknownDubSelected.length, 1, 'selection does not remove an unknown-language dub');
+assert.equal(unknownDubSelected[0].candidate.claimedAudioLang, undefined);
 const googleHostMedia = parsed.candidates.find(candidate => candidate.url.includes('drive.google.com'));
 assert.equal(googleHostMedia.type, 'mp4');
 assert.equal(googleHostMedia.probeMp4Audio, true, 'hostname/path heuristics do not discard a declared media stream');
@@ -110,7 +120,7 @@ const diag = [];
 const resolved = await adapter.resolve({ type: 'movie', tmdbId: '579974', diag });
 assert.deepEqual(new Set(requests), new Set(advertisedNames), 'every distinct advertised lane is requested, including Rive, former non-allowlist, and newly advertised lanes');
 assert.equal(requests.length, advertisedNames.length, 'duplicates are queried once, and no advertised lane is dropped by a cap');
-assert.equal(resolved.candidates.length, 5, 'cross-lane duplicate media is merged while the different-language MP4 and all raw-lane options remain');
+assert.equal(resolved.candidates.length, 6, 'cross-lane duplicate media is merged while the different-language MP4, unknown dub, and all raw-lane options remain');
 
 const laneResult = lane => diag.find(entry => entry.lane === lane);
 assert.equal(laneResult('server-list').advertisedCount, serverAds.length);
@@ -125,8 +135,8 @@ assert.equal(laneResult('invalid-payload-lane').reason, 'missing-sources-array')
 assert.equal(laneResult('empty-lane').status, 'no-rows');
 assert.equal(laneResult('rive-citadel').status, 'no-rows', 'Rive-family lanes are measured, not pre-excluded');
 assert.equal(laneResult('streamflix').candidateCount, 1, 'a worker hostname and MP4 lane are not dropped by name heuristics');
-assert.equal(laneResult('raw-lane').candidateCount, 4);
-assert.equal(laneResult('raw-lane').unlabelledRows, 1);
+assert.equal(laneResult('raw-lane').candidateCount, 5);
+assert.equal(laneResult('raw-lane').unlabelledRows, 2, 'the bare Dub row remains unknown but eligible');
 assert.equal(laneResult('raw-lane').duplicateRows, 1);
 assert.equal(laneResult('raw-lane').rejectedRows, 7);
 assert.equal(laneResult('same-url-lane').crossLaneDuplicateRows, 1);

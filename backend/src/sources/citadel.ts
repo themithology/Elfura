@@ -7,8 +7,7 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 /** Citadel's signed CDN. Anything else is a different lane's row. */
 const CITADEL_HOST = /^img\d*\.(?:hscow|fcxmb)\.com$/i;
 const CITADEL_PATH = /^\/(?:my)?(?:hls|hls_mps)\/.+\/index_[a-z0-9_-]+\.m3u8$/i;
-/** Bounded source payload work; every safe row in this window is retained. */
-const MAX_ROWS = 40;
+/** The response body is the work bound; do not silently drop rows after an arbitrary prefix. */
 const MAX_BODY_BYTES = 384_000;
 /** The API assembles its payload; 1037 ms was measured on a runner. */
 const PROVIDER_TIMEOUT_MS = 4000;
@@ -107,7 +106,6 @@ export function citadelCandidates(body, now = Date.now()) {
     if (!Array.isArray(rows))
         return [];
     const parsed = rows
-        .slice(0, MAX_ROWS)
         .flatMap((row, index) => {
         const candidate = parseCitadelRow(row, index, now);
         return candidate ? [candidate] : [];
@@ -144,6 +142,49 @@ export function citadelCandidates(body, now = Date.now()) {
         kept.push(candidate);
     }
     return kept.sort((a, b) => a.rank - b.rank);
+}
+/** Internal live-audit summary; never exposed in the player response. */
+export function citadelCandidatesDetailed(body, now = Date.now()) {
+    const data = body && typeof body === 'object' && !Array.isArray(body) ? body.data : null;
+    const rows = data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.sources)
+        ? data.sources
+        : null;
+    if (!rows) {
+        return {
+            candidates: [], payloadValid: false, rawRows: 0, parsedRows: 0,
+            rejectedRows: 0, unlabelledRows: 0, duplicateRows: 0,
+            conflictingLanguageRenditions: 0, unknownLanguageCandidates: 0,
+            rowsBeyondFormerCap: 0, candidatesAddedBeyondFormerCap: 0, languages: [],
+        };
+    }
+    const parsedRows = rows.flatMap((row, index) => {
+        const parsed = parseCitadelRow(row, index, now);
+        return parsed ? [parsed] : [];
+    });
+    const candidates = citadelCandidates(body, now);
+    const renditionLanguages = new Map();
+    for (const row of parsedRows) {
+        const key = `${row.identity}|${new URL(row.candidate.url).pathname}`;
+        const languages = renditionLanguages.get(key) ?? new Set();
+        if (row.lang !== 'und') languages.add(row.lang);
+        renditionLanguages.set(key, languages);
+    }
+    const firstForty = citadelCandidates({ data: { ...data, sources: rows.slice(0, 40) } }, now);
+    const firstFortyKeys = new Set(firstForty.map(candidate => candidate.key));
+    return {
+        candidates,
+        payloadValid: true,
+        rawRows: rows.length,
+        parsedRows: parsedRows.length,
+        rejectedRows: rows.length - parsedRows.length,
+        unlabelledRows: parsedRows.filter(row => row.lang === 'und').length,
+        duplicateRows: parsedRows.length - candidates.length,
+        conflictingLanguageRenditions: [...renditionLanguages.values()].filter(languages => languages.size > 1).length,
+        unknownLanguageCandidates: candidates.filter(candidate => !candidate.claimedAudioLang).length,
+        rowsBeyondFormerCap: Math.max(0, rows.length - 40),
+        candidatesAddedBeyondFormerCap: candidates.filter(candidate => !firstFortyKeys.has(candidate.key)).length,
+        languages: [...new Set(parsedRows.map(row => row.lang).filter(lang => lang !== 'und'))],
+    };
 }
 async function readJson(response, max) {
     if (!response.ok || !response.body) {
