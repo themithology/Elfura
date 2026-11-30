@@ -212,13 +212,14 @@ export async function buildDiagnoseBundle(options: {
   // ── resolver ──────────────────────────────────────────────────────────────
   const remote = resolverConfig();
   const fallback = resolverFallbackReason();
-  const refusing =
-    !remote && resolverIntended() && process.env.ELFURA_RESOLVER_ALLOW_LOCAL === '0';
+  const refusing = !remote && process.env.ELFURA_RESOLVER_ALLOW_LOCAL === '0';
   const degraded = !remote && resolverIntended() && !refusing;
   let probeResult: { ok: boolean | null; ms: number; detail: string } = {
     ok: null,
     ms: 0,
-    detail: 'not attempted (resolving in this process)',
+    detail: refusing
+      ? 'not attempted (local source discovery is disabled)'
+      : 'not attempted (resolving in this process)',
   };
   if (remote && options.probeResolver) {
     const started = Date.now();

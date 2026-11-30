@@ -110,26 +110,22 @@ export const RESOLVER_AUTH_HEADER = 'x-elfura-resolver-token';
 /**
  * Reads the resolver configuration from the environment.
  *
- * Returns null when this process should resolve locally, which is the default and
- * the only supported mode for a single-container install.
+ * Returns null when there is no usable remote URL. The caller then chooses
+ * local resolution (the single-container default) or refusal (strict split mode).
  */
 /**
- * Why the last resolverConfig() call fell back to local, or '' when it did not.
- *
- * The split between media and resolver used to fail silently: an unset variable,
- * a malformed URL and a refused public URL all produced the same inscrutable
- * `{kind:"local"}` in the panel, and the only symptom was "the split does not
- * help". This records the reason so the panel and the boot log can say which.
+ * Why the last resolverConfig() call did not select a remote resolver, or ''
+ * when it did. The caller may still choose local resolution or strict refusal;
+ * this reason is for the panel and boot log so those states stay distinguishable.
  */
 let lastFallbackReason = '';
 
 /**
  * Whether the operator MEANT to split: a URL was supplied, whatever we made of it.
  *
- * This is the difference between "one container, no resolver configured" (fine,
- * resolve locally) and "I configured a resolver and it was rejected" (NOT fine:
- * silently scraping in the media process burns the CPU the split was meant to
- * free, and looks identical to a healthy install).
+ * This distinguishes a supplied-but-rejected URL from an unset one. The caller
+ * applies ELFURA_RESOLVER_ALLOW_LOCAL: default mode preserves single-server local
+ * discovery; strict streaming mode refuses local scraping for either case.
  */
 export function resolverIntended(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env.ELFURA_RESOLVER_URL ?? '').trim().length > 0;
@@ -143,22 +139,25 @@ export function resolverConfig(env: NodeJS.ProcessEnv = process.env): { url: str
   lastFallbackReason = '';
   const url = (env.ELFURA_RESOLVER_URL ?? '').trim();
   if (!url) {
-    // Not an error: this is the documented single-container default. But when the
-    // operator has clearly meant to split (a token or an autostart is set) it is
-    // almost certainly a mistake, so say so loudly.
+    // This is normal in a single-server install. A token without a URL usually
+    // signals a split-configuration mistake, so make the routing consequence
+    // explicit without assuming whether strict mode permits local discovery.
     lastFallbackReason = 'ELFURA_RESOLVER_URL is not set';
     if ((env.ELFURA_RESOLVER_TOKEN ?? '').trim() || env.ELFURA_RESOLVER_AUTOSTART === '1') {
       console.error(
         '[elfura-resolver] ELFURA_RESOLVER_URL is NOT set, but ELFURA_RESOLVER_TOKEN/autostart is. ' +
-          'This process will resolve sources locally and the resolver node will sit idle. ' +
-          'Set ELFURA_RESOLVER_URL=http://<resolver-ip>:<port>.',
+          'No remote resolver is configured; local discovery is allowed only when ' +
+          'ELFURA_RESOLVER_ALLOW_LOCAL is not 0. Set ELFURA_RESOLVER_URL=http://<resolver-ip>:<port>.',
       );
     }
     return null;
   }
   if (!/^https?:\/\//i.test(url)) {
     lastFallbackReason = `ELFURA_RESOLVER_URL is not an http(s) URL: ${url}`;
-    console.error(`[elfura-resolver] ${lastFallbackReason} - resolving locally instead.`);
+    console.error(
+      `[elfura-resolver] ${lastFallbackReason}; no remote resolver will be used. ` +
+        'ELFURA_RESOLVER_ALLOW_LOCAL controls whether local discovery is permitted.',
+    );
     return null;
   }
   const token = (env.ELFURA_RESOLVER_TOKEN ?? env.ELFURA_SECRET ?? '').trim();
@@ -293,30 +292,16 @@ export class ResolverRefusedError extends Error {
 }
 
 /**
- * Remote first, local only when the remote is genuinely unreachable.
- *
- * The split exists to keep provider scraping off the process that serves video.
- * That is the right default, but it must never be the reason a viewer cannot
- * play: a resolver box that is down, restarting, or firewalled away would
- * otherwise turn into "Couldn't find this title" for every episode on the site.
- *
- * So on an OUTAGE (transport failure: refused, timeout, DNS) this falls back to
- * resolving here and records that it did. It does not fall back when the
- * resolver simply has no sources - that is an answer, not a failure, and
- * answering it locally would double the scraping for nothing.
- *
- * A SLOW answer is also not an outage, and that distinction is what makes the
- * fallback safe. The resolver scrapes with its own adapter timeout; if it takes
- * longer than this client's patience, the call aborts and used to look exactly
- * like a dead resolver - so the media node started scraping the same providers
- * in parallel, every few moments, on the box whose whole job was serving video.
- * A timeout now means "wait for the resolver", never "scrape it yourself".
+ * Remote-only error wrapper. The split exists to keep provider scraping off the
+ * process that serves video, including during a resolver outage or overload.
+ * Any remote failure is reported as backend offline; there is no local resolver
+ * parameter or local retry. A slow answer times out instead of causing the media
+ * node to start the same provider work in parallel.
  */
 /**
- * Raised when the resolver is genuinely down, after a retry and a health check.
- *
- * Distinct from ResolverUnavailableError on purpose: this one reaches a viewer,
- * and the viewer needs an instruction ("switch server"), not a diagnosis.
+ * Raised when a remote resolver call fails or the remote pool has no usable
+ * nodes. Distinct from ResolverUnavailableError on purpose: this one reaches a
+ * viewer, and the viewer needs an instruction ("switch server"), not a diagnosis.
  */
 export class ResolverBackendDownError extends Error {
   constructor(public readonly detail: string) {
@@ -345,9 +330,7 @@ export class ResolverBackendDownError extends Error {
  */
 export function createResilientPlaybackResolver(options: {
   remote: PlaybackResolver;
-  /** Optional local resolver, used ONLY when `remote` is absent. */
-  local?: PlaybackResolver;
-  onFallback?: (detail: string) => void;
+  onFailure?: (detail: string) => void;
   onRecovered?: () => void;
 }): PlaybackResolver & { usingLocalFallback(): boolean } {
   let lastReason = '';
@@ -370,7 +353,7 @@ export function createResilientPlaybackResolver(options: {
         if ((error as { name?: string })?.name === 'InvalidRequestError') throw error;
         failing = true;
         lastReason = error instanceof Error ? error.message : String(error);
-        options.onFallback?.(lastReason);
+        options.onFailure?.(lastReason);
         throw new ResolverBackendDownError(lastReason);
       }
     },

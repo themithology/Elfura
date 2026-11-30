@@ -2,6 +2,7 @@
 """Smoke-test the actual deployment archive over an existing installation."""
 import hashlib
 import http.cookiejar
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,8 +30,10 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
     persisted = '{"events":[],"bans":["https://example.org"]}'
     (target / 'data/roxy.json').write_text(persisted)
     with zipfile.ZipFile(bundle) as archive:
-        assert '.env' not in archive.namelist()
-        assert not any(name.startswith('data/') for name in archive.namelist())
+        archive_names = set(archive.namelist())
+        assert '.env' not in archive_names
+        assert 'deploy/STREAMING.env' not in archive_names and 'deploy/RESOLVER.env' not in archive_names, 'deployment secrets/templates must not be copied into the public ZIP'
+        assert not any(name.startswith('data/') for name in archive_names)
     subprocess.run(['unzip', '-o', '-u', '-q', str(bundle), '-d', tmp], check=True)
     with zipfile.ZipFile(bundle) as archive:
         assert hashlib.sha256(stale.read_bytes()).digest() == hashlib.sha256(archive.read('dist/backend/index.js')).digest(), 'old backend was not overwritten'
@@ -46,11 +50,14 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         source_commit = subprocess.check_output(['git', 'rev-parse', '--short', 'HEAD'], cwd=root, text=True).strip()
         assert build_info.get('commit', '').removesuffix('-dirty') == source_commit, 'bundle build stamp must identify the source revision, not the previous archive build'
         cluster_launcher = archive.read('cluster.js').decode('utf-8')
-        assert 'falling back to in-process source resolution' in cluster_launcher, 'cluster bundle must fail open to local resolution when its optional child is unhealthy'
+        assert 'falling back to in-process source resolution' in cluster_launcher, 'the optional same-host child must retain its permitted compatibility fallback'
+        assert "ELFURA_RESOLVER_ALLOW_LOCAL === '0'" in cluster_launcher, 'the Pterodactyl cluster launcher must honor strict no-local mode'
         runtime_package = json.loads(archive.read('package.json'))
         assert 'cluster.js' in names, 'cluster launcher is required for the Pterodactyl main file'
         assert 'dist/backend/sources/dumb-broker.js' in names, 'the resolver-only Dumb Broker client must ship with the build'
         env_example = archive.read('.env.example').decode('utf-8')
+        assert re.search(r'^# ELFURA_RESOLVER_ALLOW_LOCAL=0$', env_example, re.M), 'the deployment example must document fail-closed resolver mode'
+        assert 'ELFURA_RESOLVER_ALLOW_LOCAL=0' in archive.read('README.md').decode('utf-8'), 'Pterodactyl split instructions must disable local source scraping'
         assert 'BROKER_URL=https://middlegay.lovable.app' in env_example, 'the optional broker URL belongs in deployment guidance'
         assert re.search(r'^# FETCH_KEY=', env_example, re.M), 'the broker key must be documented as a server-side secret'
         assert not re.search(r'^(?!#)\s*FETCH_KEY\s*=\s*\S+', env_example, re.M), 'no broker key may be configured in the deployment archive'
@@ -137,3 +144,104 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         process.terminate()
         try: process.wait(timeout=5)
         except subprocess.TimeoutExpired: process.kill(); process.wait()
+
+    # A split streaming node must fail closed even when its resolver URL is
+    # absent (for example, a Pterodactyl startup variable was not applied).
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0)); strict_port = sock.getsockname()[1]
+    strict_env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(strict_port), PORT=str(strict_port),
+                      ELFURA_CLUSTER_WORKERS='1', ELFURA_SUPERVISE='0',
+                      ELFURA_RESOLVER_ALLOW_LOCAL='0', REQUIRE_PLAYBACK_TOKEN='0')
+    for flag in ('ELFURA_RESOLVER_URL', 'ELFURA_RESOLVER_BACKUP_URL', 'ELFURA_RESOLVER_THIRD_URL',
+                 'ELFURA_RESOLVER_FOURTH_URL', 'ELFURA_CLUSTER_SHARED_RESOLVER', 'ELFURA_RESOLVER_AUTOSTART'):
+        strict_env.pop(flag, None)
+    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED',
+                 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
+        strict_env[flag] = '0'
+    strict_process = subprocess.Popen(['node', 'cluster.js'], cwd=tmp, env=strict_env,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    strict_base = f'http://127.0.0.1:{strict_port}'
+    try:
+        for _ in range(100):
+            try:
+                strict_health = json.load(urllib.request.urlopen(strict_base + '/api/v1/health', timeout=1))
+                break
+            except (OSError, urllib.error.URLError):
+                if strict_process.poll() is not None: raise RuntimeError('strict-mode packaged backend exited early')
+                time.sleep(.1)
+        else: raise RuntimeError('strict-mode packaged backend did not start')
+        strict_probe = json.load(urllib.request.urlopen(strict_base + '/api/v1/resolver-test', timeout=2))
+        assert strict_probe['configured'] is False and strict_probe['ok'] is False and strict_probe['mode'] == 'refusing', \
+            f'missing resolver URL must not select local resolution: {strict_probe}'
+        try:
+            request = urllib.request.Request(strict_base + '/api/v1/playback?type=movie&tmdb=550',
+                                             headers={'Origin': strict_base, 'User-Agent': 'Mozilla/5.0'})
+            urllib.request.urlopen(request, timeout=3)
+            raise AssertionError('strict mode unexpectedly started local discovery')
+        except urllib.error.HTTPError as error:
+            body = json.load(error)
+            assert error.code == 503, f'missing resolver must fail closed with 503, got {error.code}: {body}'
+            assert 'resolver is misconfigured' in body.get('error', ''), f'unexpected strict-mode error: {body}'
+        print('✓ packaged cluster strict mode: missing resolver URL refuses local discovery and returns 503.')
+    finally:
+        strict_process.terminate()
+        try: strict_process.wait(timeout=5)
+        except subprocess.TimeoutExpired: strict_process.kill(); strict_process.wait()
+
+    # The optional in-cluster resolver child may also fail at startup. In strict
+    # mode the workers must keep using that resolver address and report outage,
+    # rather than switching to their in-process source registries.
+    class UnavailableResolverHandler(BaseHTTPRequestHandler):
+        def _unavailable(self):
+            self.send_response(503)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(b'{"error":"fixture resolver unavailable"}')
+
+        do_GET = _unavailable
+        do_POST = _unavailable
+
+        def log_message(self, _format, *_args):
+            pass
+
+    blocker = HTTPServer(('127.0.0.1', 0), UnavailableResolverHandler)
+    blocker_thread = threading.Thread(target=blocker.serve_forever, daemon=True)
+    blocker_thread.start()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0)); strict_child_port = sock.getsockname()[1]
+    strict_child_env = dict(strict_env, SERVER_PORT=str(strict_child_port), PORT=str(strict_child_port),
+                            ELFURA_CLUSTER_SHARED_RESOLVER='1',
+                            ELFURA_RESOLVER_PORT=str(blocker.server_address[1]),
+                            ELFURA_RESOLVER_LISTEN='127.0.0.1', ELFURA_RESOLVER_TIMEOUT_MS='300')
+    strict_child_process = subprocess.Popen(['node', 'cluster.js'], cwd=tmp, env=strict_child_env,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    strict_child_base = f'http://127.0.0.1:{strict_child_port}'
+    try:
+        for _ in range(100):
+            try:
+                json.load(urllib.request.urlopen(strict_child_base + '/api/v1/health', timeout=1))
+                break
+            except (OSError, urllib.error.URLError):
+                if strict_child_process.poll() is not None: raise RuntimeError('strict child packaged backend exited early')
+                time.sleep(.1)
+        else: raise RuntimeError('strict child packaged backend did not start')
+        child_probe = json.load(urllib.request.urlopen(strict_child_base + '/api/v1/resolver-test', timeout=2))
+        assert child_probe['configured'] is True and child_probe['reachable'] is False, \
+            f'a failed optional resolver child must remain configured in strict mode: {child_probe}'
+        try:
+            request = urllib.request.Request(strict_child_base + '/api/v1/playback?type=movie&tmdb=550',
+                                             headers={'Origin': strict_child_base, 'User-Agent': 'Mozilla/5.0'})
+            urllib.request.urlopen(request, timeout=3)
+            raise AssertionError('strict mode unexpectedly fell back after the resolver child failed')
+        except urllib.error.HTTPError as error:
+            body = json.load(error)
+            assert error.code == 503 and body.get('reason') == 'resolver-down', \
+                f'failed child must produce backend-offline 503, got {error.code}: {body}'
+        print('✓ packaged cluster strict mode: a failed optional resolver child stays remote-only and returns backend offline.')
+    finally:
+        strict_child_process.terminate()
+        try: strict_child_process.wait(timeout=5)
+        except subprocess.TimeoutExpired: strict_child_process.kill(); strict_child_process.wait()
+        blocker.shutdown()
+        blocker.server_close()
+        blocker_thread.join(timeout=2)

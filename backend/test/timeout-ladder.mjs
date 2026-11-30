@@ -59,7 +59,7 @@ const failing = {
   setSourceEnabled: async () => false,
 };
 
-const resolver = createResilientPlaybackResolver({ remote: failing, onFallback: () => {} });
+const resolver = createResilientPlaybackResolver({ remote: failing, onFailure: () => {} });
 const started = Date.now();
 let thrown = null;
 try {

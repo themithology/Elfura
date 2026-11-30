@@ -8,13 +8,11 @@
  * media server behaves correctly when that process is unhealthy, so this test
  * pins the four behaviours that matter:
  *
- *   1. A resolver that is not reachable must never turn the media node into a
- *      scraper. Scraping there competes with the relay and starves video - the
- *      operator saw exactly that as "the streaming node keeps fetching".
- *
- *      An earlier version of this file demanded 503, then a later one demanded
- *      a local fallback, and both were wrong for opposite reasons. The settled
- *      rule: retry, ask health, then fail with a message a viewer can act on.
+ *   1. Once a remote resolver is configured, its outage must never turn the
+ *      media node into a scraper. That competes with the relay and starves video
+ *      - the operator saw exactly that as "the streaming node keeps fetching".
+ *      A balanced deployment may fail over to other configured remote resolvers;
+ *      when all fail, playback reports backend offline instead of scraping here.
  *   2. Media serving never depends on the resolver. Health, the catalogue and
  *      the control panel keep answering while the resolver is dead.
  *   3. The control panel reports `unavailable: true` with `sources: null`, not an

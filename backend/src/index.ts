@@ -177,29 +177,20 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
    * the relay and the ticket format are identical in both cases.
    */
   const remote = resolverConfig();
-  // A misconfigured resolver must NOT translate into "nothing plays".
-  //
-  // There was a version of this that refused to resolve locally when a resolver
-  // URL was present but unusable. It was wrong, and it was wrong in the worst
-  // direction: an operator typo turned into a 503 for every viewer on the site.
-  // A visitor does not care where discovery runs; they care that the episode
-  // plays. So: resolve remotely when the resolver is genuinely reachable, and
-  // otherwise fall back to local, loudly.
-  //
-  // "Loudly" means three things, none of which cost a viewer a stream:
-  //   - a console.error naming the exact reason, on every boot
-  //   - resolver.mode = 'degraded' in /roxy/api/sources and the diagnose bundle
-  //   - lastResolverFallbackReason() in both, so the panel says why
+  // A valid remote URL always selects the remote resolver pool. In that mode
+  // neither this resilient wrapper nor the balancing pool has a local resolver
+  // to fall back to. With no usable remote URL, local discovery is the default
+  // only when the operator has not explicitly disabled it (strict split mode).
+  // This also makes a missing/malformed URL fail closed when a streaming node
+  // starts with ELFURA_RESOLVER_ALLOW_LOCAL=0.
   const splitIntended = resolverIntended();
   const allowLocalFallback = process.env.ELFURA_RESOLVER_ALLOW_LOCAL !== '0';
   let resolver: PlaybackResolver;
   let resolverFallback: string;
   if (remote) {
-    // Remote first; local only if the resolver is genuinely down. A dead
-    // resolver must degrade the split, never the site.
-    // NOTE: no `local` resolver is passed. With a resolver configured, this node
-    // NEVER scrapes - that is the whole point of the split, and a fallback here
-    // was what made it start fetching providers mid-stream.
+    // The configured resolver pool owns discovery. It may fail over among the
+    // configured remote nodes, but it never receives a local resolver; if all
+    // remote attempts fail, playback reports backend offline.
     const configuredResolvers = [
       remote,
       ...(['backup', 'third', 'fourth'] as const)
@@ -219,7 +210,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       : primaryRemote;
     resolver = createResilientPlaybackResolver({
       remote: remoteResolver,
-      onFallback: (detail) =>
+      onFailure: (detail) =>
         console.warn(
           `[elfura-resolver] resolver call failed (${detail}). Reporting the backend offline; ` +
             'NOT retrying and NOT scraping locally - this node only serves video. ' +
@@ -228,12 +219,16 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       onRecovered: () => console.log('[elfura-resolver] resolver is answering again.'),
     });
     resolverFallback = '';
-  } else if (splitIntended && !allowLocalFallback) {
-    // Deliberate strict mode, only when explicitly asked for.
+  } else if (!allowLocalFallback) {
+    // Strict split mode also covers an omitted URL: a Pterodactyl variable or
+    // .env load mistake must not silently turn the streaming node into a scraper.
     resolver = createRefusingPlaybackResolver(resolverFallbackReason());
     resolverFallback = resolverFallbackReason();
+    const configProblem = splitIntended
+      ? `resolver URL unusable (${resolverFallback})`
+      : 'ELFURA_RESOLVER_URL is not set';
     console.error(
-      `[elfura-resolver] resolver URL unusable (${resolverFallback}), and ELFURA_RESOLVER_ALLOW_LOCAL=0 ` +
+      `[elfura-resolver] ${configProblem}, and ELFURA_RESOLVER_ALLOW_LOCAL=0 ` +
         'forbids local resolving. Playback will fail until this is fixed.',
     );
   } else {

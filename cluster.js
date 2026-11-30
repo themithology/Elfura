@@ -289,7 +289,11 @@ async function main() {
     }
   } else if (!externalResolver) {
     const mode = clusterResolverOverride === '0' ? 'explicitly disabled' : 'disabled by default';
-    console.log(`[elfura-cluster] shared resolver ${mode}; HTTP workers resolve locally with per-worker caches. Set ELFURA_CLUSTER_SHARED_RESOLVER=1 to opt in.`);
+    if (process.env.ELFURA_RESOLVER_ALLOW_LOCAL === '0') {
+      console.log(`[elfura-cluster] shared resolver ${mode}; strict mode forbids local source discovery while no resolver URL is configured`);
+    } else {
+      console.log(`[elfura-cluster] shared resolver ${mode}; HTTP workers resolve locally with per-worker caches. Set ELFURA_CLUSTER_SHARED_RESOLVER=1 to opt in.`);
+    }
   }
 
   const forkSlot = (slot) => {

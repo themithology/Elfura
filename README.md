@@ -48,7 +48,8 @@ require another port. Each worker keeps its own source health/cache state. If
 you deliberately want an extra shared resolver process on the same host, set
 `ELFURA_CLUSTER_SHARED_RESOLVER=1`. If that optional child fails its startup
 health check, the cluster falls back to in-process resolution unless
-`ELFURA_RESOLVER_ALLOW_LOCAL=0` explicitly requests strict mode. For a separately
+`ELFURA_RESOLVER_ALLOW_LOCAL=0` explicitly requests strict mode. In strict mode,
+a missing or unusable resolver URL also refuses local discovery. For a separately
 hosted resolver, configure `ELFURA_RESOLVER_URL` on the media server and run
 `node index.js --resolver` on the private resolver host. The legacy
 single-process `node index.js` also resolves locally by default;
@@ -349,13 +350,19 @@ for exactly that reason (see the guard below).
 ```ini
 ELFURA_SECRET=<the SAME long random string as server 2>
 ELFURA_RESOLVER_URL=http://<resolver-private-ip>:8793
+ELFURA_RESOLVER_ALLOW_LOCAL=0
 TMDB_API_BASE=https://your-tmdb.example
 ALLOWED_ORIGINS=https://your-site.example
 SERVER_PORT=8790
 ```
 
 Started with `node index.js`. This box is the only one that should be publicly
-reachable. It holds no provider logic.
+reachable. With the resolver URL configured, it serves media and delegates all
+source discovery. `ELFURA_RESOLVER_ALLOW_LOCAL=0` makes a bad resolver
+configuration fail closed; if all configured resolver nodes are unavailable,
+playback reports backend offline instead of scraping locally. For higher request
+volume, the streaming node can balance across up to four resolver URLs; see the
+[resolver pool guide](./deploy/UBUNTU-RESOLVER.md).
 
 **Server 2 — resolver (nothing public, ever)**
 
@@ -426,7 +433,7 @@ it is there deliberately, not by accident.
 | `ELFURA_RESOLVER_LISTEN` | Address the resolver binds. Default `127.0.0.1`. Set to the private IP in Layout B. |
 | `ELFURA_RESOLVER_PORT` | Resolver port. Default `SERVER_PORT + 3`. |
 | `ELFURA_RESOLVER_TOKEN` | Resolver API token. Falls back to `ELFURA_SECRET`, so usually nothing to set. |
-| `ELFURA_RESOLVER_ALLOW_LOCAL` | `0` disables local fallback if an opted-in same-host resolver child fails its startup health check. Local resolution is otherwise the single-server default. |
+| `ELFURA_RESOLVER_ALLOW_LOCAL` | `0` is strict mode: local source discovery is refused if the resolver URL is missing or unusable. A valid remote URL always stays remote; pool requests can fail over among configured resolver nodes, then report backend offline—never local scraping. With no URL, the default (unset/`1`) remains single-server local resolution. |
 | `ELFURA_RESOLVER_ALLOW_PUBLIC` | `1` permits a public resolver URL. Off by default, on purpose. |
 | `ELFURA_RESOLVER_VERBOSE` | `1` makes the resolver log its port and source count (off by default so a shared panel console stays quiet). |
 | `BROKER_URL` + `FETCH_KEY` | Optional Lovable Dumb Broker for source-adapter discovery only. Set both on the resolver process; the key is sent in `x-key` over HTTPS and must never reach browser code. |

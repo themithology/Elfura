@@ -84,7 +84,7 @@ rule('.env is published to process.env before anything reads it', () => {
 
 rule('the streaming node never scrapes when a resolver is configured', () => {
   const index = read('backend/src/index.ts');
-  const remoteBranch = index.slice(index.indexOf('if (remote) {'), index.indexOf('} else if (splitIntended'));
+  const remoteBranch = index.slice(index.indexOf('if (remote) {'), index.indexOf('} else if (!allowLocalFallback)'));
   assert.doesNotMatch(
     remoteBranch,
     /createLocalPlaybackResolver/,
@@ -92,6 +92,13 @@ rule('the streaming node never scrapes when a resolver is configured', () => {
   );
   const proxy = read('backend/src/playback-resolver.ts');
   assert.doesNotMatch(proxy, /options\.local\.resolve/, 'the proxy must never delegate to local');
+});
+
+rule('split streaming deployment refuses local source fallback', () => {
+  const streaming = read('deploy/STREAMING.env');
+  assert.ok(streaming.includes('ELFURA_RESOLVER_URL=http://'), 'the streaming role must use the separate resolver');
+  assert.match(streaming, /^ELFURA_RESOLVER_ALLOW_LOCAL=0$/m, 'invalid resolver configuration must not restart local scraping');
+  assert.match(read('.env.example'), /^# ELFURA_RESOLVER_ALLOW_LOCAL=0$/m, 'the deployment example must document fail-closed mode');
 });
 
 rule('Dumb Broker stays opt-in and discovery-only', () => {
