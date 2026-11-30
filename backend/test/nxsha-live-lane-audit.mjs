@@ -319,6 +319,21 @@ async function runCase(sample) {
       manifestStatus: candidate?.probe.status ?? 'candidate-not-returned',
     };
   });
+  const unknownCandidateAudioLabelCounts = {};
+  for (const candidate of unknownClaimCandidates) {
+    const label = candidate.audioLabel ?? 'none';
+    unknownCandidateAudioLabelCounts[label] = (unknownCandidateAudioLabelCounts[label] ?? 0) + 1;
+  }
+  const unknownCandidateSamples = unknownClaimCandidates.slice(0, 4).map(candidate => ({
+    fingerprint: candidate.fingerprint,
+    lanes: candidate.lanes.map(laneFingerprint),
+    type: candidate.type,
+    quality: candidate.quality,
+    preservedAudioLabel: candidate.audioLabel ?? null,
+    manifestStatus: candidate.probe.status,
+    manifestLanguages: candidate.probe.languages,
+    selectedForPlayback: candidate.selectedForPlayback,
+  }));
   const languageSummary = {
     title: sample.key,
     serverListStatus: serverList?.status ?? 'missing',
@@ -340,6 +355,8 @@ async function runCase(sample) {
     unknownNeitherRows: unknownModeCounts.neither,
     unknownModeCounts,
     unknownRowFieldKeys: [...unknownRowFieldKeys].sort(),
+    unknownCandidateAudioLabelCounts,
+    unknownCandidateSamples,
     unknownDubCandidateFingerprints: unknownDubFingerprints.size,
     unknownDubCandidatesMatched: unknownDubCandidates.length,
     unknownDubCandidatesWithProviderLanguage: unknownDubCandidates.length - unknownDubWithoutProviderLanguage.length,
