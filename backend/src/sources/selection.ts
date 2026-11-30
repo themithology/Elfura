@@ -4,22 +4,17 @@ import type { RawStreamCandidate, SourceAdapter } from './types.js';
 
 export interface CandidateEntry { adapter: SourceAdapter; candidate: RawStreamCandidate }
 /**
- * Coverage first: every adapter that answered contributes its usable lanes, so
- * a title shows as many streams as the sources actually returned. Two is the
- * old value, and it silently hid whole sources: twenty adapters resolved, two
- * streams listed, and the player looked like it had lost most of them.
- * The cap exists only as a sanity bound on the response size.
+ * Coverage-first listing: preserve usable lanes from every responding source
+ * instead of allowing a small presentation cap to hide whole adapters. The
+ * response bound is a safety limit, not an upstream-discovery or probe limit.
  */
 /**
- * How many stream options one response may list.
- *
- * This is a presentation ceiling, not a safety valve: every lane here has been
- * either verified alive or left unproven rather than disproven, and the player
- * picks from the top. Raising it costs a few KB of JSON and gives the viewer
- * more chances of finding one that plays, which is the whole point — a source
- * dropped here is one they never get to try.
+ * Maximum ordinary single-track options retained by one response. Verified
+ * multi-audio and separately labelled anime variants also use their dedicated
+ * output paths below. Five hundred keeps the list broad without making an
+ * unbounded upstream advertisement dictate response size.
  */
-export const MAX_LISTED_SOURCES = 200;
+export const MAX_LISTED_SOURCES = 500;
 export const MAX_SINGLE_TRACK_FALLBACKS = MAX_LISTED_SOURCES;
 export const MAX_SEPARATE_DUBS = 24;
 
@@ -120,40 +115,31 @@ export function selectPlaybackCandidates(
       if (!orderedSet.has(item)) { ordered.push(item); orderedSet.add(item); }
     }
   }
-  // Reserve one representative from each contributing Nxsha lane before a
-  // prolific early lane or another source fills the response ceiling. A merged
-  // URL can satisfy several lanes; leftover places remain confidence-ranked.
+  // Reserve one ordinary option for every contributing adapter, plus one for
+  // every contributing Nxsha lane, before a prolific early source fills the
+  // response ceiling. Multi-audio candidates above already satisfy these
+  // obligations; a merged Nxsha URL may satisfy multiple lane obligations.
   const selected: typeof single = [];
   const selectedItems = new Set<typeof single[number]>();
-  const coveredNxshaLanes = new Set<string>();
-  const lanesOf = (item: { adapter: SourceAdapter; candidate: RawStreamCandidate }) =>
-    item.adapter.id === 'source-3'
-      ? item.candidate.diagnosticLanes ?? (item.candidate.diagnosticLane ? [item.candidate.diagnosticLane] : [])
-      : [];
+  const coverageTokensOf = (item: { adapter: SourceAdapter; candidate: RawStreamCandidate }) => [
+    `source:${item.adapter.id}`,
+    ...(item.adapter.id === 'source-3'
+      ? (item.candidate.diagnosticLanes ?? (item.candidate.diagnosticLane ? [item.candidate.diagnosticLane] : []))
+        .map(lane => `nxsha-lane:${lane}`)
+      : []),
+  ];
+  const covered = new Set<string>();
   for (const item of [...multi, ...unverifiedMulti]) {
-    for (const lane of lanesOf(item)) coveredNxshaLanes.add(lane);
-  }
-  const remainingNxshaLanes = new Set<string>();
-  for (const item of ordinarySingle) for (const lane of lanesOf(item)) {
-    if (!coveredNxshaLanes.has(lane)) remainingNxshaLanes.add(lane);
+    for (const token of coverageTokensOf(item)) covered.add(token);
   }
   const deferred: typeof single = [];
   for (const item of ordered) {
-    const lanes = lanesOf(item);
-    if (lanes.length) {
-      const missing = lanes.filter(lane => !coveredNxshaLanes.has(lane));
-      if (!missing.length) {
-        deferred.push(item);
-        continue;
-      }
-      for (const lane of missing) {
-        coveredNxshaLanes.add(lane);
-        remainingNxshaLanes.delete(lane);
-      }
-    } else if (selected.length >= MAX_LISTED_SOURCES - remainingNxshaLanes.size) {
+    const missing = coverageTokensOf(item).filter(token => !covered.has(token));
+    if (!missing.length) {
       deferred.push(item);
       continue;
     }
+    for (const token of missing) covered.add(token);
     selected.push(item);
     selectedItems.add(item);
     if (selected.length >= MAX_LISTED_SOURCES) break;

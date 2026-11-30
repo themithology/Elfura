@@ -19,7 +19,7 @@ import {
 } from '../relay.js';
 import { isSafeUpstreamUrl, matchesRestrictedOrigin } from '../security.js';
 import { restrictedFetchWithRedirects } from '../restricted-fetch.js';
-import { normalizeLang } from './lang.js';
+import { extractLanguageCodes, normalizeLang } from './lang.js';
 import { extractMp4SingleAudioLanguage, extractMp4AudioByRanges } from './mp4-audio.js';
 import { isImageContentType, sniffMediaBytes } from './media-sniff.js';
 import type { RawStreamCandidate } from './types.js';
@@ -241,7 +241,7 @@ async function readBoundedManifest(res: Response, maxBytes: number): Promise<str
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function extractDashAudioLangs(mpdText: string): string[] {
+export function extractDashAudioLangs(mpdText: string): string[] {
   const out: string[] = [];
   const re = /<AdaptationSet\b[^>]*?(?:contentType|mimeType)="[^"]*audio[^"]*"[^>]*>/gi;
   let m: RegExpExecArray | null;
@@ -250,10 +250,10 @@ function extractDashAudioLangs(mpdText: string): string[] {
     const langAttr = tag.match(/\blang="([^"]+)"/i)?.[1];
     const labelAttr = tag.match(/\blabel="([^"]+)"/i)?.[1];
     if (!langAttr && !labelAttr) continue;
-    const norm = normalizeLang(langAttr || labelAttr, labelAttr);
-    if (norm.code && norm.code !== 'und' && !out.includes(norm.code)) {
-      out.push(norm.code);
-    }
+    const languageCodes = extractLanguageCodes(langAttr);
+    const labelCodes = extractLanguageCodes(labelAttr);
+    const code = languageCodes.length === 1 ? languageCodes[0] : labelCodes.length === 1 ? labelCodes[0] : null;
+    if (code && !out.includes(code)) out.push(code);
   }
   return out;
 }

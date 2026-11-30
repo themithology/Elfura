@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { sourceEnv } from './index.js';
-import { normalizeLang } from './lang.js';
+import { extractLanguageCodes, normalizeLang } from './lang.js';
 const DEFAULT_ORIGIN = 'https://greyboxtv.duckdns.org';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 const MAX_ROWS = 40;
@@ -58,22 +58,19 @@ export function rowQuality(rawQuality, rawHeight) {
 /**
  * A row's audio language.
  *
- * Real payloads carry qualifiers — `en-2`, `ar-3` meaning "the second English
- * track" — plus junk such as `und` or `x7`. The bare subtag is the useful part;
- * the junk must become nothing rather than a bogus language filter.
+ * Real payloads carry full exonyms, ISO codes and qualifiers — `English`,
+ * `hin`, `en-2`, `ar-3` meaning "the second English track" — plus junk such
+ * as `und` or `x7`. Recover one explicit language where possible; ambiguous
+ * multi-language rows stay unknown until their own manifest is measured.
  */
 export function rowLanguage(raw) {
-    const value = String(raw ?? '').trim().toLowerCase();
+    const value = String(raw ?? '').trim();
     if (!value)
         return null;
-    if (value === 'und' || value === 'x' || /^x\d+$/.test(value))
-        return null;
-    const base = value.split('-')[0];
-    if (!/^[a-z]{2,3}$/.test(base))
-        return null;
-    if (base === 'und')
-        return null;
-    return normalizeLang(base).code ?? null;
+    const languages = extractLanguageCodes(value);
+    // Multi-language labels are not evidence that this particular row carries
+    // each language. The manifest probe may establish that later.
+    return languages.length === 1 ? normalizeLang(languages[0]).code : null;
 }
 /**
  * Resolve a row URL against the API origin.

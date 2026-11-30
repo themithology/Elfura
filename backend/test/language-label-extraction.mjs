@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+
+import { extractLanguageCodes, normalizeLang } from '../../dist/backend/sources/lang.js';
+import { rowLanguage as citadelRowLanguage, citadelCandidates } from '../../dist/backend/sources/citadel.js';
+import { rowLanguage as greyboxRowLanguage, greyboxCandidates } from '../../dist/backend/sources/greybox.js';
+import { rowLanguages as nxshaRowLanguages } from '../../dist/backend/sources/nxsha.js';
+import { vidlyCandidates } from '../../dist/backend/sources/vidly.js';
+import { extractDashAudioLangs } from '../../dist/backend/sources/liveness.js';
+import { extractManifestAudioLangs } from '../../dist/backend/relay.js';
+
+const extractionCases = [
+  ['1080p Hindi Audio', ['hi']],
+  ['English-2', ['en']],
+  ['[Japanese] | 720p', ['ja']],
+  ['hguider | 1080P | Hindi | English', ['hi', 'en']],
+  ['Spanish (Latin America)', ['es-419']],
+  ['Portuguese (BR)', ['pt-br']],
+  ['Hindi 5.1 / English Stereo', ['hi', 'en']],
+  ['eng 1080p', ['en']],
+  ['pt-BR', ['pt-br']],
+  ['हिन्दी 1080p', ['hi']],
+  ['বাংলা', ['bn']],
+  ['भोजपुरी 1080p', ['bho']],
+  ['मैथिली', ['mai']],
+  ['ತುಳು', ['tcy']],
+  ['Deutsch | 720p', ['de']],
+  ['日本語', ['ja']],
+  ['unknown lane 1080p', []],
+  ['FHD 1080p x7', []],
+  ['xx', []],
+  ['und', []],
+];
+for (const [label, expected] of extractionCases) {
+  assert.deepEqual(extractLanguageCodes(label), expected, `language extraction: ${label}`);
+}
+assert.equal(normalizeLang('xx').code, 'und', 'an unknown two-letter tag is not emitted as a language');
+assert.equal(normalizeLang('fhd').code, 'und', 'quality shorthand is not emitted as a language');
+assert.equal(normalizeLang('und').code, 'und');
+
+assert.deepEqual(nxshaRowLanguages({ label: '[Portuguese (BR)] FHD 1080P' }), ['pt-br']);
+assert.deepEqual(nxshaRowLanguages({ label: 'hguider | 1080p | Hindi | English' }), ['hi', 'en']);
+assert.deepEqual(nxshaRowLanguages({ label: 'FHD 1080p' }), [], 'quality and lane labels remain unknown');
+assert.equal(citadelRowLanguage('1080p Hindi Audio')?.code, 'hi');
+assert.equal(citadelRowLanguage('Hindi / English'), null, 'an ambiguous mixed-language row is not claimed as either one');
+assert.equal(greyboxRowLanguage('English-2'), 'en');
+assert.equal(greyboxRowLanguage('Hindi / English'), null);
+
+const greybox = greyboxCandidates({ sources: [
+  { url: '/api/media?fixture=english', type: 'hls', language: 'English Audio' },
+  { url: '/api/media?fixture=unknown', type: 'hls', language: 'unrecognized lane 1080p' },
+] });
+assert.equal(greybox.candidates.length, 2, 'unknown-language labels do not hide safe provider rows');
+assert.equal(greybox.candidates[0].claimedAudioLang, 'en');
+assert.equal(greybox.candidates[1].claimedAudioLang, undefined);
+
+// More than the former 16-row output limit, plus unknown and conflicting rows.
+const now = Date.now();
+let signatureNumber = 0;
+const signedRow = (path, language, quality = '1080p') => {
+  const url = new URL(`https://img1.fcxmb.com/hls_mps/movie/index_${path}.m3u8`);
+  url.searchParams.set('Expires', String(Math.floor(now / 1000) + 3600));
+  url.searchParams.set('KeyName', 'Signature');
+  url.searchParams.set('Signature', `signature-${signatureNumber++}-abcdefghijklmnop`);
+  return { format: 'hls', quality, ...(language ? { language } : {}), url: url.href };
+};
+const citadelRows = Array.from({ length: 18 }, (_, index) => signedRow(`bulk-${index}`, 'Hindi'));
+citadelRows.push(
+  signedRow('unknown', undefined, '720p'),
+  signedRow('ambiguous', 'Hindi / English', '720p'),
+  signedRow('conflict', 'Hindi'),
+  signedRow('conflict', 'English'),
+  signedRow('distinct-hindi', 'Hindi'),
+  signedRow('distinct-english', 'English'),
+);
+const citadel = citadelCandidates({ data: { sources: citadelRows } }, now);
+assert.equal(citadel.length, 23, 'all safe distinct rows in the input window survive the former candidate cap');
+assert.equal(citadel.filter(candidate => candidate.url.includes('index_bulk-')).length, 18);
+const citadelUnknown = citadel.find(candidate => candidate.url.includes('index_unknown.'));
+assert(citadelUnknown, 'a signed row with no language label remains available for manifest inspection');
+assert.equal(citadelUnknown.claimedAudioLang, undefined);
+const citadelAmbiguous = citadel.find(candidate => candidate.url.includes('index_ambiguous.'));
+assert(citadelAmbiguous);
+assert.equal(citadelAmbiguous.claimedAudioLang, undefined);
+const citadelConflict = citadel.find(candidate => candidate.url.includes('index_conflict.'));
+assert(citadelConflict, 'conflicting metadata for a shared signed path becomes one unknown candidate, not a dropped stream');
+assert.equal(citadelConflict.claimedAudioLang, undefined);
+assert(citadel.some(candidate => candidate.url.includes('index_distinct-hindi.')));
+assert(citadel.some(candidate => candidate.url.includes('index_distinct-english.')),
+  'separate rendition paths are not collapsed merely because they share a provider identity');
+
+const vidlyPage = Array.from({ length: 40 }, (_, index) =>
+  `https://img.rousav.tech/hls/film/variant-${index}/master.m3u8`,
+).join('\n');
+assert.equal(vidlyCandidates(vidlyPage, 'https://vidly.pro/watch/movie/550').length, 32,
+  'Vidly preserves more than the former eight options while retaining a bounded output ceiling');
+
+const hls = [
+  '#EXTM3U',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English Stereo",LANGUAGE="eng",URI="en.m3u8"',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Portuguese (BR)",LANGUAGE="und",URI="pt.m3u8"',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="हिन्दी 5.1",URI="hi.m3u8"',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Hindi / English",LANGUAGE="und",URI="mixed.m3u8"',
+].join('\n');
+assert.deepEqual(extractManifestAudioLangs(hls), ['en', 'pt-br', 'hi'],
+  'HLS labels and language attributes recover codes without treating one mixed label as two tracks');
+
+const mpd = [
+  '<MPD>',
+  '<AdaptationSet contentType="audio" lang="eng" label="English Stereo"/>',
+  '<AdaptationSet mimeType="audio/mp4" lang="und" label="Portuguese (BR)"/>',
+  '<AdaptationSet contentType="audio" lang="und" label="Hindi / English"/>',
+  '</MPD>',
+].join('\n');
+assert.deepEqual(extractDashAudioLangs(mpd), ['en', 'pt-br'],
+  'DASH language attributes and labels use the same conservative extractor');
+
+console.log(`✓ Language extraction: ${extractionCases.length} labels, provider rows, and HLS/DASH manifests reduce unknowns without guessing mixed or junk tokens`);

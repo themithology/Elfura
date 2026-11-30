@@ -12,7 +12,7 @@
  */
 import crypto from 'node:crypto';
 import { sourceEnv } from './index.js';
-import { normalizeLang } from './lang.js';
+import { extractLanguageCodes } from './lang.js';
 const DEFAULT_ORIGIN = 'https://nxsha.space';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 /** Public front-end passphrases, current first. They rotate on redeploy. */
@@ -353,34 +353,17 @@ export function nxCandidates(payload, origin = DEFAULT_ORIGIN) {
  *   "hguider | 1080P | Hindi | English" — a lane name, a height, two languages
  *   "Purstream · pulse · 1080p · MULTI" — a product label naming no language
  *
- * So the label is split on its separators and every segment is normalised
- * independently. Handing the whole string to `normalizeLang` returns `und` for
- * all four — it expects one token — which is how a lane carrying Hindi and
- * English ended up reporting nothing at all.
- *
- * A segment that is a lane name or a height normalises to `und` and contributes
- * nothing, which is the honest outcome: "hguider" is not a language.
+ * The shared extractor scans only explicit BCP-47 codes and runtime-known
+ * language names inside those labels. It can recover languages beside quality
+ * and lane metadata without turning `hguider` or `1080p` into fake languages.
  */
 export function rowLanguages(row) {
-    const segments = [row.label, row.language, row.quality]
-        .filter((value) => typeof value === 'string' && value.trim() !== '')
-        .flatMap((value) => value.split(/[|·,;/]+|\s{2,}/))
-        .map((part) => part.trim())
-        .filter(Boolean);
+    const values = [row.label, row.language, row.quality]
+        .filter((value) => typeof value === 'string' && value.trim() !== '');
     const out = [];
-    for (const segment of segments) {
-        const code = normalizeLang(segment).code;
-        if (code && code !== 'und' && !out.includes(code))
-            out.push(code);
-        // A bracketed language is a LABEL, not a caption flag: "[English] - FHD 1080P"
-        // is how castle names its rows, and `cleanLanguageToken` strips `[CC]`-style
-        // bracket groups before parsing, so the bare segment normalises to `und` and
-        // a perfectly good English 1080p row was refused as unlabelled. Unwrap the
-        // brackets and parse the inside too.
-        for (const inner of segment.matchAll(/\[([^\]]{2,24})\]/g)) {
-            const innerCode = normalizeLang(inner[1].trim()).code;
-            if (innerCode && innerCode !== 'und' && !out.includes(innerCode))
-                out.push(innerCode);
+    for (const value of values) {
+        for (const code of extractLanguageCodes(value)) {
+            if (!out.includes(code)) out.push(code);
         }
     }
     return out;
@@ -397,8 +380,8 @@ export function claimsMultiAudio(row) {
     const text = `${row.label ?? ''} ${row.quality ?? ''}`;
     if (!MULTI_CLAIM.test(text))
         return false;
-    // "1. Multi Audio" style numbering is stripped by normalizeLang; for this test
-    // the words themselves are the signal, so no numbering handling is needed.
+    // The words themselves are the provider claim; language extraction is handled
+    // separately and the manifest still has to prove the actual audio layout.
     return true;
 }
 /** One sealed API call, bounded in size and time. */

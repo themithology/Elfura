@@ -87,8 +87,8 @@ try {
   /* 3. The list ceiling does not cut working sources off               */
   /* ------------------------------------------------------------------ */
   assert.ok(
-    MAX_LISTED_SOURCES >= 100,
-    `the response ceiling must not cap a realistic list (currently ${MAX_LISTED_SOURCES})`,
+    MAX_LISTED_SOURCES >= 500,
+    `the response ceiling should preserve a broad source list (currently ${MAX_LISTED_SOURCES})`,
   );
 
   let probed = 0;

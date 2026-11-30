@@ -28,7 +28,7 @@ import {
   setCloudflareCache,
 } from './security.js';
 import { restrictedFetchWithRedirects } from './restricted-fetch.js';
-import { normalizeLang } from './sources/lang.js';
+import { extractLanguageCodes, normalizeLang } from './sources/lang.js';
 import { isImageContentType, isPng, unwrapPngTransportStream } from './sources/media-sniff.js';
 import { PolicyCache } from './memory-policy.js';
 
@@ -355,10 +355,10 @@ export function extractManifestAudioLangs(manifestText: string): string[] {
     const nameMatch = trimmed.match(/NAME="([^"]*)"/i);
     const rawName = (nameMatch?.[1] ?? '').trim();
     const unnumberedName = rawName.replace(/^\d+\s*[.)\-:]\s*/, '').trim();
-    const norm = normalizeLang(rawLang || unnumberedName, unnumberedName);
-    if (norm.code && norm.code !== 'und' && !out.includes(norm.code)) {
-      out.push(norm.code);
-    }
+    const languageCodes = extractLanguageCodes(rawLang);
+    const nameCodes = extractLanguageCodes(unnumberedName);
+    const code = languageCodes.length === 1 ? languageCodes[0] : nameCodes.length === 1 ? nameCodes[0] : null;
+    if (code && !out.includes(code)) out.push(code);
   }
   return out;
 }
@@ -402,7 +402,10 @@ function sanitizeExtXMediaLines(lines: string[], hintAudioLang?: string): string
     const rawName = (nameMatch?.[1] ?? '').trim();
     const unnumberedName = rawName.replace(/^\d+\s*[.)\-:]\s*/, '').trim();
 
-    let norm = normalizeLang(rawLang || unnumberedName, unnumberedName);
+    const languageCodes = extractLanguageCodes(rawLang);
+    const nameCodes = extractLanguageCodes(unnumberedName);
+    const detectedCode = languageCodes.length === 1 ? languageCodes[0] : nameCodes.length === 1 ? nameCodes[0] : null;
+    let norm = detectedCode ? normalizeLang(detectedCode) : normalizeLang(rawLang || unnumberedName, unnumberedName);
     if (isAudio && norm.code === 'und' && singleTrackHint && singleTrackHint.code !== 'und') {
       norm = singleTrackHint;
     }

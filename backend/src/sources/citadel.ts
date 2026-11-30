@@ -1,28 +1,26 @@
 // @ts-nocheck
 import { sourceEnv } from './index.js';
-import { normalizeLang } from './lang.js';
+import { extractLanguageCodes, normalizeLang } from './lang.js';
 const DEFAULT_API = 'https://scrapper.rivestream.app/api/provider';
 const DEFAULT_REFERER = 'https://www.rivestream.app/';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 /** Citadel's signed CDN. Anything else is a different lane's row. */
 const CITADEL_HOST = /^img\d*\.(?:hscow|fcxmb)\.com$/i;
 const CITADEL_PATH = /^\/(?:my)?(?:hls|hls_mps)\/.+\/index_[a-z0-9_-]+\.m3u8$/i;
-/** Every audio language citadel has been observed to label a row with. */
-const LANGUAGE_WORD = /\b(hindi|english|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|urdu|gujarati|japanese|korean|spanish|french|german|arabic|portuguese|russian|italian|chinese|thai|indonesian|turkish|dutch|polish)\b/i;
+/** Bounded source payload work; every safe row in this window is retained. */
 const MAX_ROWS = 40;
-const MAX_CANDIDATES = 16;
 const MAX_BODY_BYTES = 384_000;
 /** The API assembles its payload; 1037 ms was measured on a runner. */
 const PROVIDER_TIMEOUT_MS = 4000;
 /** The audio language a row names, ignoring subtitle and multi-audio wording. */
 export function rowLanguage(value) {
-    const raw = String(value ?? '');
-    if (/subtitle|caption|\bsub\b|multi|dual|commentary/i.test(raw))
+    const raw = String(value ?? '').trim();
+    if (!raw || /subtitle|caption|\bsub\b|multi|dual|commentary/i.test(raw))
         return null;
-    const match = raw.match(LANGUAGE_WORD);
-    if (!match)
+    const languages = extractLanguageCodes(raw);
+    if (languages.length !== 1)
         return null;
-    const language = normalizeLang(match[1]);
+    const language = normalizeLang(languages[0]);
     if (!language.code || language.code === 'und')
         return null;
     return { code: language.code, label: language.label };
@@ -30,9 +28,9 @@ export function rowLanguage(value) {
 /**
  * Parse one API row into a candidate, or reject it.
  *
- * Rejection is the common case: a row arrives with an expired signature, an
- * embed URL, a host that is not citadel's CDN, or no language label at all. Every
- * one of those would become a stream the viewer cannot play.
+ * Unsafe, expired, or non-media rows are rejected. Missing or ambiguous audio
+ * language labels do not discard a safe signed HLS row; its manifest can still
+ * establish the actual tracks.
  */
 export function parseCitadelRow(row, rank, now = Date.now()) {
     if (!row || typeof row !== 'object' || Array.isArray(row))
@@ -70,39 +68,34 @@ export function parseCitadelRow(row, rank, now = Date.now()) {
     if (!/^[A-Za-z0-9_+=/-]{20,256}$/.test(signature))
         return null;
     const language = rowLanguage([item.language, item.quality, item.label].filter((v) => typeof v === 'string').join(' | '));
-    // A citadel row always names its audio; one that does not would be listed with
-    // no language and could win a language-filtered race by accident.
-    if (!language)
-        return null;
+    // A safe signed HLS row stays eligible even when the provider's language
+    // label is absent or ambiguous. The manifest probe can recover its tracks.
+    const languageCode = language?.code ?? 'und';
     const qualityMatch = String(item.quality ?? item.label ?? '').match(/\b(2160|1440|1080|720|540|480|360)p\b/i);
     const quality = qualityMatch ? `${qualityMatch[1]}p` : 'auto';
     const stem = url.pathname.replace(/\/index_[a-z0-9_-]+\.m3u8$/i, '/index.m3u8');
     return {
         identity: `${url.origin}${stem}`,
-        lang: language.code,
+        lang: languageCode,
         candidate: {
             // The query is dropped from the key: two rows for the same rendition differ
             // only by signature, and those are the same stream.
-            key: `${url.origin}${stem}:${language.code}`,
-            fingerprint: `${stem}:${language.code}:${quality}`,
+            key: `${url.origin}${stem}:${languageCode}`,
+            fingerprint: `${stem}:${languageCode}:${quality}`,
             url: url.href,
             type: 'hls',
             quality,
-            claimedAudioLang: language.code,
-            // Explicitly a provider label, not a manifest measurement. The liveness
-            // probe replaces this with what the playlist actually carries.
-            audioLabel: language.label,
+            ...(language ? { claimedAudioLang: language.code, audioLabel: language.label } : {}),
+            // A claim is only a provider hint; liveness replaces it with the playlist.
             headers: { 'User-Agent': UA, Referer: DEFAULT_REFERER, Origin: DEFAULT_REFERER.replace(/\/$/, '') },
             rank: rank,
         },
     };
 }
 /**
- * Pick the candidates out of the API payload.
- *
- * Two mirrors of the same rendition that disagree about audio are dropped: one of
- * them is mislabelled and there is no way to tell which, so neither is offered
- * as that language. This is the rule the old adapter earned the hard way.
+ * Pick every safe candidate from the bounded API payload. Duplicate renditions
+ * with conflicting language labels are kept once as unknown so their own manifest
+ * can establish the truth; no candidate is lost just because labels disagree.
  */
 export function citadelCandidates(body, now = Date.now()) {
     if (!body || typeof body !== 'object' || Array.isArray(body))
@@ -121,24 +114,36 @@ export function citadelCandidates(body, now = Date.now()) {
     });
     if (parsed.length === 0)
         return [];
-    const langsByRendition = new Map();
+    const byRendition = new Map();
     for (const row of parsed) {
-        const langs = langsByRendition.get(row.identity) ?? new Set();
-        langs.add(row.lang);
-        langsByRendition.set(row.identity, langs);
+        // Keep distinct signed rendition paths separate, while coalescing tokens
+        // that differ only in query/signature for the same path.
+        const renditionKey = `${row.identity}|${new URL(row.candidate.url).pathname}`;
+        const group = byRendition.get(renditionKey) ?? [];
+        group.push(row);
+        byRendition.set(renditionKey, group);
     }
-    const seen = new Set();
     const kept = [];
-    for (const row of parsed) {
-        if ((langsByRendition.get(row.identity)?.size ?? 0) > 1)
-            continue;
-        if (seen.has(row.candidate.key))
-            continue;
-        seen.add(row.candidate.key);
-        kept.push(row.candidate);
+    for (const [renditionKey, group] of byRendition) {
+        const languages = new Set(group.map(row => row.lang).filter(lang => lang !== 'und'));
+        const languageCode = languages.size === 1 ? [...languages][0] : 'und';
+        const row = group.find(item => item.lang === languageCode) ?? group[0];
+        const candidate = {
+            ...row.candidate,
+            key: `${renditionKey}:${languageCode}`,
+            fingerprint: `${renditionKey}:${languageCode}:${row.candidate.quality}`,
+        };
+        if (languageCode === 'und') {
+            delete candidate.claimedAudioLang;
+            delete candidate.audioLabel;
+        } else {
+            const language = normalizeLang(languageCode);
+            candidate.claimedAudioLang = languageCode;
+            candidate.audioLabel = language.label;
+        }
+        kept.push(candidate);
     }
-    kept.sort((a, b) => a.rank - b.rank);
-    return kept.slice(0, MAX_CANDIDATES);
+    return kept.sort((a, b) => a.rank - b.rank);
 }
 async function readJson(response, max) {
     if (!response.ok || !response.body) {

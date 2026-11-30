@@ -19,6 +19,8 @@ const MAX_PAGE_BYTES = 2_000_000;
  * so the lane does not need an extended discovery budget and does not declare one.
  */
 const PAGE_TIMEOUT_MS = 9000;
+/** Bounded output cap; retain all measured-host manifests without a low 8-row cutoff. */
+const MAX_MANIFEST_CANDIDATES = 32;
 /** Manifest URLs already in the page markup. No decryption is involved. */
 export function embeddedManifests(html) {
     const found = new Set();
@@ -50,7 +52,7 @@ export function vidlyCandidates(html, pageUrl) {
     const out = [];
     const seen = new Set();
     for (const raw of embeddedManifests(html)) {
-        if (out.length >= 8)
+        if (out.length >= MAX_MANIFEST_CANDIDATES)
             break;
         let url;
         try {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { SourceRegistry } from '../../dist/backend/sources/registry.js';
-import { selectPlaybackCandidates } from '../../dist/backend/sources/selection.js';
+import { MAX_LISTED_SOURCES, selectPlaybackCandidates } from '../../dist/backend/sources/selection.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import {
   advertisedLanes,
@@ -136,10 +136,10 @@ const mergedShared = resolved.candidates.find(candidate => candidate.url.endsWit
 assert.deepEqual(mergedShared.diagnosticLanes, ['raw-lane', 'same-url-lane']);
 assert.deepEqual(mergedShared.availableAudioLangs, ['hi', 'en', 'te']);
 
-// A prolific first server cannot fill the 200-option response before a late
-// advertised server gets even one playback option.
+// A prolific first server cannot fill the response ceiling before every
+// advertised source and late Nxsha lane gets at least one playback option.
 const source3 = { id: 'source-3', label: 'Source 3' };
-const pressureEntries = Array.from({ length: 205 }, (_, index) => ({
+const pressureEntries = Array.from({ length: MAX_LISTED_SOURCES + 5 }, (_, index) => ({
   adapter: source3,
   candidate: {
     key: `https://bulk.nxsha-fixture.example/${index}.m3u8`,
@@ -151,17 +151,17 @@ const pressureEntries = Array.from({ length: 205 }, (_, index) => ({
 pressureEntries.push({
   adapter: source3,
   candidate: {
-    key: 'https://late.nxsha-fixture.example/master.m3u8',
-    url: 'https://late.nxsha-fixture.example/master.m3u8',
-    type: 'hls', quality: '720p', claimedAudioLang: 'hi', rank: 206,
+    key: 'https://bulk.nxsha-fixture.example/late-advertised-lane.m3u8',
+    url: 'https://bulk.nxsha-fixture.example/late-advertised-lane.m3u8',
+    type: 'hls', quality: '720p', claimedAudioLang: 'hi', rank: MAX_LISTED_SOURCES + 6,
     diagnosticLane: 'late-advertised-lane', diagnosticLanes: ['late-advertised-lane'],
   },
 });
 const pressureSelection = selectPlaybackCandidates(pressureEntries, 'hi');
-assert.equal(pressureSelection.length, 200);
+assert.equal(pressureSelection.length, MAX_LISTED_SOURCES);
 assert(pressureSelection.some(entry => entry.candidate.diagnosticLane === 'late-advertised-lane'),
   'lane-aware coverage reserves a response slot for a later Nxsha server');
-const otherSourcePressure = Array.from({ length: 205 }, (_, index) => ({
+const otherSourcePressure = Array.from({ length: MAX_LISTED_SOURCES + 5 }, (_, index) => ({
   adapter: { id: 'source-1', label: 'Source 1' },
   candidate: {
     key: `https://other-source.fixture/${index}.m3u8`,
@@ -174,9 +174,11 @@ const reservedSelection = selectPlaybackCandidates([
   pressureEntries[0],
   pressureEntries.at(-1),
 ], 'hi');
+assert(reservedSelection.some(entry => entry.adapter.id === 'source-1'), 'an earlier contributing adapter receives an option');
 assert(reservedSelection.some(entry => entry.candidate.diagnosticLane === 'prolific-first-lane'));
+assert.equal(reservedSelection.length, MAX_LISTED_SOURCES);
 assert(reservedSelection.some(entry => entry.candidate.diagnosticLane === 'late-advertised-lane'),
-  'Nxsha receives response slots even when earlier sources have more than 200 rows');
+  'Nxsha receives response slots even when earlier sources have more than 500 rows');
 const capRegistry = new SourceRegistry(loadBackendConfig({
   ELFURA_SECRET: 'nxsha-cap-test-secret',
   OPENSUBTITLES_ENABLED: '0',
