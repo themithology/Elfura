@@ -7,6 +7,12 @@ name: MovieBox pre-integration qualification
 
 on:
   workflow_dispatch:
+    inputs:
+      run_vidstuck_orion_load:
+        description: Run the fixed 1-to-5-to-10 RPS Orion load test after confirming authorization
+        required: true
+        type: boolean
+        default: false
   push:
     paths:
       - 'backend/test/moviebox-research-live.mjs'
@@ -24,6 +30,7 @@ concurrency:
 
 jobs:
   public-web-api-and-media-bytes:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_vidstuck_orion_load != true }}
     name: guest API, exact title identity, relay, and Chromium gate
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -196,3 +203,31 @@ jobs:
             console.log(`::warning title=MovieBox qualification evidence unavailable::${error.name || 'Error'}`);
           }
           NODE
+
+  authorized-vidstuck-orion-load:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_vidstuck_orion_load == true }}
+    name: Fixed-cap Orion API ramp
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify Orion protocol and local-only load tests
+        run: |
+          node backend/test/vidstuck-orion-protocol.test.mjs
+          node backend/test/vidstuck-orion-rate-limit-simulation.test.mjs
+          node backend/test/vidstuck-orion-load.test.mjs
+      - name: Run authorized bounded Orion load test
+        env:
+          VIDSTUCK_ORION_LOAD_AUTHORIZED: ${{ inputs.run_vidstuck_orion_load }}
+        run: node backend/test/vidstuck-orion-load.mjs
+      - name: Preserve sanitized load evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vidstuck-orion-load-${{ github.run_id }}
+          path: ${{ runner.temp }}/vidstuck-orion-load-*.json
+          if-no-files-found: warn
+          retention-days: 14
