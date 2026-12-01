@@ -2,13 +2,17 @@ name: MovieBox pre-integration qualification
 
 # Research-only gate. The script appends a disposable adapter to one in-memory
 # SourceRegistry so it can exercise Elfura's resolver, relay, and browser player;
-# it never edits or imports MovieBox into the production source manifest.
+# it never edits or imports MovieBox into the production source manifest. A separate,
+# bounded VidStuck Orion diagnostic is reported without feeding MovieBox qualification gates.
 
 on:
   workflow_dispatch:
   push:
     paths:
       - 'backend/test/moviebox-research-live.mjs'
+      - 'backend/test/vidstuck-orion-protocol.mjs'
+      - 'backend/test/vidstuck-orion-protocol.test.mjs'
+      - 'backend/test/vidstuck-orion-rate-limit-simulation.test.mjs'
       - '.github/workflows/moviebox-research-qualification.yml'
 
 permissions:
@@ -34,6 +38,8 @@ jobs:
         run: npm run build
       - name: Pin production source IDs and relay safety boundaries
         run: node backend/test/approved-source-contract.mjs && node backend/test/vidly-restricted-origin.mjs
+      - name: Verify VidStuck Orion protocol and local rate limiting
+        run: node backend/test/vidstuck-orion-protocol.test.mjs && node backend/test/vidstuck-orion-rate-limit-simulation.test.mjs
       - name: Install the isolated Chromium test client
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
       - name: Probe MovieBox discovery, bytes, Elfura relay, and browser playback
@@ -81,6 +87,8 @@ jobs:
               playerDomainApiCode: report.playerDomainApiCode,
               playerDomainApiMessage: report.playerDomainApiMessage,
               playerDomainUsable: report.playerDomainUsable,
+              vidstuckOrionRequestCount: report.vidstuckOrionRequestCount,
+              vidstuckOrionRateLimitCount: report.vidstuckOrionRateLimitCount,
               gates: report.gates,
               relayTrafficCounts: report.relayTrafficCounts,
               browserTrafficCounts: report.browserTrafficCounts,
@@ -123,6 +131,7 @@ jobs:
                   signedBt: row.downloadSignedBtCandidateCount,
                 },
                 officialWebPlay: row.officialWebPlay,
+                vidstuckOrion: row.vidstuckOrion,
                 mobile: {
                   searchStatus: row.mobile?.searchStatus,
                   resultCount: row.mobile?.searchResultCount,

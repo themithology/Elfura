@@ -13,7 +13,9 @@
  * exact-episode resource recovery; Zenda-Cross/vega-providers at d7426e3084372dac992fdffd9141e7e1d598d1e9
  * documents officialmoviebox.com play headers; iamsherman1234/WebStreamrMBG at
  * 89dae089ed2ad2bee6ca69eef1a22070b42ac74e documents the H5 /subject/download response
- * shape, signed /bt/ URLs, and videodownloader.site referer. This probe adapts those
+ * shape and signed /bt/ URLs. Zenda-Cross/vega-providers at
+ * d7426e3084372dac992fdffd9141e7e1d598d1e9 documents the VidStuck Orion handshake,
+ * encrypted link envelope, and vidstuck.cc stream headers. This probe adapts those
  * findings for diagnosis; it intentionally does not spoof X-Forwarded-For or use credentials.
  */
 import assert from 'node:assert/strict';
@@ -28,6 +30,16 @@ import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
 import { isPublicMediaAddress, restrictedFetchWithRedirects } from '../../dist/backend/restricted-fetch.js';
 import { isPublicMediaUrl, sealStreamTicket } from '../../dist/backend/security.js';
 import { approvedSourceIds } from '../../dist/backend/sources/index.js';
+import {
+  buildVidstuckEmbedUrl,
+  buildVidstuckOrionUrl,
+  buildVidstuckRequestHeaders,
+  buildVidstuckStreamHeaders,
+  buildVidstuckTokenBody,
+  decryptVidstuckLink,
+  getVidstuckRateLimitEvidence,
+  VIDSTUCK_ORIGIN,
+} from './vidstuck-orion-protocol.mjs';
 
 const API_BASE = 'https://h5-api.aoneroom.com/wefeed-h5api-bff';
 const API_SITE = 'https://moviebox.ph';
@@ -57,6 +69,7 @@ const MAX_ROWS_PER_ROUTE = 2;
 const MAX_DOWNLOAD_ROWS = 4;
 const MAX_MEDIA_PROBE_CONCURRENCY = 4;
 const MAX_RESOURCE_POSITION_RECOVERIES = 2;
+const MAX_ORION_CANDIDATES = 2;
 const TEST_SOURCE_ID = 'source-2';
 
 const samples = [
@@ -83,6 +96,8 @@ const report = {
   playerDomainApiCode: null,
   playerDomainApiMessage: '',
   playerDomainUsable: false,
+  vidstuckOrionRequestCount: 0,
+  vidstuckOrionRateLimitCount: 0,
   cases: [],
   gates: {
     movieDiscovery: false,
@@ -1621,6 +1636,28 @@ function makeCase(sample) {
     downloadSignedBtCandidateCount: 0,
     officialWebPlay: { status: 0, apiCode: null, apiMessage: '', candidateCount: 0 },
     signedBtCandidateCount: 0,
+    vidstuckOrion: {
+      requestCount: 0,
+      tokenStatus: 0,
+      tokenIssued: false,
+      tokenApiCode: null,
+      tokenApiMessage: '',
+      tokenRateLimit: null,
+      serverStatus: 0,
+      serverApiCode: null,
+      serverApiMessage: '',
+      serverRateLimit: null,
+      linkCount: 0,
+      encryptedLinkCount: 0,
+      decryptedLinkCount: 0,
+      candidateCount: 0,
+      signedCandidateCount: 0,
+      signedBtCandidateCount: 0,
+      directCandidateProbeCount: 0,
+      directCandidateProbes: [],
+      mediaBytesAccessible: false,
+      error: '',
+    },
     mobile: {
       searchStatus: 0,
       searchResultCount: 0,
@@ -1839,6 +1876,119 @@ async function inspectMobileRoutes(subjectId, sample, context, row) {
   return { candidateRows, items };
 }
 
+async function inspectVidstuckOrion(sample, metadata, row) {
+  // Keep VidStuck evidence isolated: these candidates never enter MovieBox identity,
+  // signed-URL, registry, relay, or browser qualification gates.
+  const candidateRows = [];
+  const evidence = row.vidstuckOrion;
+  try {
+    const embedUrl = buildVidstuckEmbedUrl({
+      tmdbId: sample.tmdbId,
+      type: sample.type,
+      season: sample.season,
+      episode: sample.episode,
+    });
+    const headers = buildVidstuckRequestHeaders(embedUrl);
+    const tokenBody = buildVidstuckTokenBody({
+      tmdbId: sample.tmdbId,
+      type: sample.type,
+      path: 'orion',
+      season: sample.season,
+      episode: sample.episode,
+    });
+    evidence.requestCount++;
+    report.vidstuckOrionRequestCount++;
+    const tokenResponse = await fetch(`${VIDSTUCK_ORIGIN}/backend/andromeda`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(tokenBody),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    });
+    const tokenJson = await boundedJson(tokenResponse);
+    if (!tokenResponse.ok && !tokenJson) await tokenResponse.body?.cancel().catch(() => {});
+    evidence.tokenStatus = tokenResponse.status;
+    evidence.tokenApiCode = Number.isFinite(Number(tokenJson?.code)) ? Number(tokenJson.code) : null;
+    evidence.tokenApiMessage = apiMessageKind(tokenJson);
+    evidence.tokenRateLimit = getVidstuckRateLimitEvidence(tokenResponse.headers, tokenResponse.status, apiMessageKind(tokenJson));
+    const tokenData = unwrapData(tokenJson);
+    const token = typeof tokenData.token === 'string' && tokenData.token.length <= 4096 ? tokenData.token : '';
+    const ts = String(tokenData.ts ?? '');
+    evidence.tokenIssued = Boolean(token && /^\d{1,13}$/.test(ts));
+    if (!tokenResponse.ok || !evidence.tokenIssued) return;
+
+    const title = metadata.rawTitle || metadata.title || '';
+    const year = String(metadata.year || metadata.releaseDate || '').slice(0, 4).match(/(?:19|20|21)\d{2}/)?.[0] ?? '';
+    const date = year ? `${year}-01-01` : '';
+    const serverUrl = buildVidstuckOrionUrl({
+      tmdbId: sample.tmdbId,
+      type: sample.type,
+      season: sample.season,
+      episode: sample.episode,
+      title,
+      year,
+      date,
+      token,
+      ts,
+    });
+    evidence.requestCount++;
+    report.vidstuckOrionRequestCount++;
+    const serverResponse = await fetch(serverUrl, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    });
+    const serverJson = await boundedJson(serverResponse);
+    if (!serverResponse.ok && !serverJson) await serverResponse.body?.cancel().catch(() => {});
+    evidence.serverStatus = serverResponse.status;
+    evidence.serverApiCode = Number.isFinite(Number(serverJson?.code)) ? Number(serverJson.code) : null;
+    evidence.serverApiMessage = apiMessageKind(serverJson);
+    evidence.serverRateLimit = getVidstuckRateLimitEvidence(serverResponse.headers, serverResponse.status, apiMessageKind(serverJson));
+    if (!serverResponse.ok) return;
+    const data = unwrapData(serverJson);
+    const links = Array.isArray(data.links) ? data.links : [];
+    evidence.linkCount = links.length;
+    for (const item of links.slice(0, 8)) {
+      if (!item || typeof item.link !== 'string' || !item.link || item.link.length > 16_384) continue;
+      evidence.encryptedLinkCount++;
+      const decrypted = decryptVidstuckLink(item.link);
+      if (!decrypted) continue;
+      evidence.decryptedLinkCount++;
+      let url;
+      try { url = new URL(decrypted, VIDSTUCK_ORIGIN); } catch { continue; }
+      if (!isPublicMediaUrl(url.href) || isDeprecationUrl(url.href)) continue;
+      const format = String(item.type ?? '').toLowerCase();
+      const pathType = /\.m3u8(?:[?#]|$)/i.test(url.href) ? 'hls'
+        : /\.mpd(?:[?#]|$)/i.test(url.href) ? 'dash' : '';
+      const type = format === 'dash' || pathType === 'dash' ? 'dash'
+        : format === 'hls' || format === 'm3u8' || pathType === 'hls' ? 'hls' : 'mp4';
+      const resolutionMatch = String(item.resolution ?? item.quality ?? '').match(/(?:^|\D)(2160|1440|1080|720|576|480|360|240)p?(?:\D|$)/i);
+      const resolution = Number(resolutionMatch?.[1] ?? item.resolution ?? item.quality);
+      candidateRows.push({
+        url: url.href,
+        type,
+        resolution: Number.isSafeInteger(resolution) && resolution > 0 ? resolution : null,
+        durationSec: Number(item.duration) > 0 ? Number(item.duration) : null,
+        ...mediaUrlEvidence(url),
+        route: 'vidstuck-orion',
+        requestHeaders: buildVidstuckStreamHeaders(),
+        key: `vidstuck-orion-${sample.type}-${sha256(url.href).slice(0, 20)}`,
+        rank: candidateRows.length,
+      });
+      if (candidateRows.length >= MAX_ORION_CANDIDATES) break;
+    }
+    evidence.candidateCount = candidateRows.length;
+    evidence.signedCandidateCount = candidateRows.filter((candidate) => candidate.signedQueryValid).length;
+    evidence.signedBtCandidateCount = candidateRows.filter((candidate) => candidate.signedBtUrl).length;
+    const direct = await mapConcurrent(candidateRows, MAX_ORION_CANDIDATES, inspectCandidate);
+    evidence.directCandidateProbeCount = direct.length;
+    evidence.directCandidateProbes = direct.map((result) => result.report);
+    evidence.mediaBytesAccessible = evidence.directCandidateProbes.some((probe) => probe.mediaBytesAccessible);
+  } catch (error) {
+    evidence.error = safeErrorName(error);
+  }
+}
+
 async function inspectSample(sample, context) {
   const started = Date.now();
   const row = makeCase(sample);
@@ -1857,6 +2007,8 @@ async function inspectSample(sample, context) {
     row.tmdbMetadata = expectedTitle && expectedYear ? 'ok' : 'missing-title-or-year';
     if (!expectedTitle || !expectedYear) return row;
 
+    // One token request and one Orion resource request per sample; no retry or burst loop.
+    await inspectVidstuckOrion(sample, metadata, row);
     const subjectType = sample.type === 'movie' ? 1 : 2;
     const search = await attemptRequest(() => apiRequest('/subject/search', {
       method: 'POST',
@@ -1961,16 +2113,21 @@ async function inspectSample(sample, context) {
       appendCandidateInputs(candidateInputs, seenUrls,
         mobileResult.candidateRows.filter((candidate) => candidate.route === route), route, sample);
     }
-
     const inspected = await mapConcurrent(candidateInputs, MAX_MEDIA_PROBE_CONCURRENCY,
       (candidate) => inspectCandidate(candidate));
     row.directCandidates = inspected.map((itemResult) => itemResult.report);
-    const testedCandidates = inspected
+    const testedCandidates = [];
+    const selectedUrls = new Set();
+    const orderedCandidates = inspected
       .filter((itemResult) => itemResult.candidate)
       .sort((left, right) => Number(right.report.mediaBytesAccessible) - Number(left.report.mediaBytesAccessible) ||
         Number(right.report.signedBtUrl) - Number(left.report.signedBtUrl) ||
-        (right.candidate.resolution || 0) - (left.candidate.resolution || 0))
-      .map((itemResult, index) => ({ ...itemResult.candidate, rank: index }));
+        (right.candidate.resolution || 0) - (left.candidate.resolution || 0));
+    for (const itemResult of orderedCandidates) {
+      if (selectedUrls.has(itemResult.candidate.url)) continue;
+      selectedUrls.add(itemResult.candidate.url);
+      testedCandidates.push({ ...itemResult.candidate, rank: testedCandidates.length });
+    }
     row.gates.discovery = row.tmdbMetadata === 'ok' &&
       ((row.searchStatus === 200 && identityMatchPassed(row.webIdentityMatch)) ||
         (row.mobile.searchStatus === 200 && identityMatchPassed(row.mobile.identityMatch))) &&
@@ -2139,6 +2296,16 @@ try {
     report.cases.push(row);
     const directBytes = row.directCandidates.filter((candidate) => candidate.mediaBytesAccessible).length;
     const directSignedBt = row.directCandidates.filter((candidate) => candidate.signedBtUrl && candidate.mediaBytesAccessible).length;
+    const orionRateLimited = Number(Boolean(row.vidstuckOrion.tokenRateLimit?.limited)) + Number(Boolean(row.vidstuckOrion.serverRateLimit?.limited));
+    console.log(
+      `[vidstuck-orion-research] ${row.type}/${row.tmdbId}` +
+      `${row.type === 'tv' ? `/${row.season}/${row.episode}` : ''}: ` +
+      `requests=${row.vidstuckOrion.requestCount} token=${row.vidstuckOrion.tokenStatus} ` +
+      `orion=${row.vidstuckOrion.serverStatus} links=${row.vidstuckOrion.linkCount} ` +
+      `candidates=${row.vidstuckOrion.candidateCount} candidate-probes=${row.vidstuckOrion.directCandidateProbeCount} ` +
+      `bytes=${row.vidstuckOrion.mediaBytesAccessible} rate-limited=${orionRateLimited} ` +
+      `error=${row.vidstuckOrion.error || 'none'}`,
+    );
     console.log(
       `[moviebox-research] ${row.type}/${row.tmdbId}` +
       `${row.type === 'tv' ? `/${row.season}/${row.episode}` : ''}: ` +
@@ -2163,6 +2330,8 @@ try {
   report.gates.elfuraRelay = report.cases.length === 2 && report.cases.every((row) => row.gates.relay);
   report.gates.browserPlayback = report.cases.length === 2 && report.cases.every((row) => row.gates.browser);
   report.gates.runtimeWithinTolerance = report.cases.length === 2 && report.cases.every((row) => row.gates.runtime);
+  report.vidstuckOrionRateLimitCount = report.cases.reduce((sum, row) =>
+    sum + Number(Boolean(row.vidstuckOrion.tokenRateLimit?.limited)) + Number(Boolean(row.vidstuckOrion.serverRateLimit?.limited)), 0);
   report.gates.passed = report.cases.length === 2 && report.cases.every((row) => row.gates.passed) &&
     report.productionManifestUnchanged;
   report.relayTrafficCounts = {
