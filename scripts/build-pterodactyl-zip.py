@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 OUT_ZIP = ROOT / "elfura-pterodactyl.zip"
 ANIMESALT_MAP_LICENSE = ROOT / "backend" / "src" / "sources" / "animesalt-data" / "LICENSE.txt"
+THIRD_PARTY_NOTICES = ROOT / "THIRD-PARTY-NOTICES.md"
 WREQ_JS_ROOT = ROOT / "node_modules" / "wreq-js"
 WREQ_BINDING_ROOT = ROOT / "node_modules" / "@wreq-js"
 WREQ_LINUX_BINDINGS = ("binding-linux-x64-gnu", "binding-linux-x64-musl")
@@ -25,6 +26,8 @@ if not (DIST_DIR / "embed.html").is_file() or not (DIST_DIR / "backend" / "index
     raise SystemExit("dist/ is incomplete — run `npm run build` first.")
 if not ANIMESALT_MAP_LICENSE.is_file():
     raise SystemExit("AnimeSalt mapping license is missing; refusing to bundle the identity map without its notice.")
+if not THIRD_PARTY_NOTICES.is_file():
+    raise SystemExit("THIRD-PARTY-NOTICES.md is missing; refusing to bundle Source 2 without NAMA attribution.")
 if not (WREQ_JS_ROOT / "dist" / "wreq-js.js").is_file() or not (WREQ_JS_ROOT / "LICENSE").is_file():
     raise SystemExit("Source 5's wreq-js runtime is not installed; run `npm ci --no-audit --no-fund` before building the Pterodactyl ZIP.")
 for binding_name in WREQ_LINUX_BINDINGS:
@@ -362,6 +365,7 @@ def main() -> None:
         write_entry(zf, "tsconfig.json", RUNTIME_TSCONFIG_JSON.encode("utf-8"))
         write_entry(zf, "README.md", (ROOT / "README.md").read_bytes())
         write_entry(zf, "RULES.md", (ROOT / "RULES.md").read_bytes())
+        write_entry(zf, "THIRD-PARTY-NOTICES.md", THIRD_PARTY_NOTICES.read_bytes())
 
         # Small operator tools that use the active source runtime.
         for helper in ("env-audit.mjs", "source-selftest.mjs"):

@@ -517,7 +517,7 @@ const refreshStatus = async () => {
     const health = await response.json() as { ok?: boolean; sourceCount?: number };
     if (!health.ok) throw new Error('Health response was not operational');
     const latency = Math.max(1, Math.round(performance.now() - started));
-    const sourceIds = ['source-1', 'source-3', 'source-4', 'source-5'];
+    const sourceIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
     const sourceCount = Number.isSafeInteger(health.sourceCount)
       ? Math.max(0, Math.min(sourceIds.length, Number(health.sourceCount)))
       : 0;
@@ -527,12 +527,22 @@ const refreshStatus = async () => {
     setStatusPill($('[data-service="api"]'), 'operational');
     const sourceState = sourceCount === sourceIds.length ? 'operational' : sourceCount > 0 ? 'checking' : 'down';
     const sourceLabel = sourceCount === sourceIds.length ? 'CONFIGURED' : `${sourceCount}/${sourceIds.length} ENABLED`;
-    for (const id of sourceIds) setStatusPill($(`[data-service="${id}"]`), sourceState, sourceLabel);
+    for (const id of sourceIds) {
+      const isQualificationPending = id === 'source-2';
+      setStatusPill(
+        $(`[data-service="${id}"]`),
+        isQualificationPending ? 'checking' : sourceState,
+        isQualificationPending ? 'QUALIFICATION PENDING' : sourceLabel,
+      );
+    }
   } catch {
     $('[data-status-summary]').textContent = 'Status endpoint unreachable';
     $('[data-status-orb]').className = 'status-orb down';
     $('[data-status-latency]').textContent = '—';
-    $$('[data-service]').forEach((pill) => setStatusPill(pill, 'down'));
+    $$('[data-service]').forEach((pill) => {
+      setStatusPill(pill, pill.dataset.service === 'source-2' ? 'checking' : 'down',
+        pill.dataset.service === 'source-2' ? 'QUALIFICATION PENDING' : undefined);
+    });
   } finally {
     window.clearTimeout(timeout);
     $('[data-status-time]').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

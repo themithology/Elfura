@@ -4,7 +4,8 @@ name: Live verification of the active sources
 # sandbox. Each job uses a title measured for the adapters under test and verifies
 # actual manifest/segment bytes through the production stream relay. Candidate
 # counts alone are not a playback check; this also exercises Vidly's restricted
-# media-origin transport.
+# media-origin transport. Source 2 stays disabled here and has a dedicated
+# movie/TV identity-and-relay qualification workflow.
 
 on:
   workflow_dispatch:
@@ -16,6 +17,7 @@ on:
       - 'backend/src/relay.ts'
       - 'backend/src/security.ts'
       - 'backend/test/live-sources.mjs'
+      - 'backend/test/multimovies-research-utils.mjs'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/live-source-verify.yml'
@@ -93,18 +95,30 @@ jobs:
         env:
           NODE_ENV: production
           ELFURA_SECRET: live-audit-only-not-a-production-secret
-          RELAY_MODE: hybrid
+          RELAY_MODE: ${{ matrix.relayMode || 'hybrid' }}
           ELFURA_RESOLVE_BUDGET_MS: ${{ matrix.resolveBudget || '5000' }}
           RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '9000' }}
           TMDB_TIMEOUT_MS: '8000'
           ELFURA_ANIMESALT_ENABLED: '1'
+          ELFURA_MULTIMOVIES_ENABLED: ${{ matrix.enableSource2 || '0' }}
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}
           AUDIT_ANILIST: ${{ matrix.anilistId || '' }}
           AUDIT_SEASON: ${{ matrix.season }}
           AUDIT_EPISODE: ${{ matrix.episode }}
           AUDIT_TITLE: ${{ matrix.title }}
+          AUDIT_EXPECT_TITLE: ${{ matrix.expectedTitle || '' }}
           AUDIT_SOURCES: ${{ matrix.sources }}
           AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '9000' }}
           AUDIT_REQUIRE_MULTI_LANG: '0'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'
+          AUDIT_REQUIRE_EXACT_SOURCE2_IDENTITY: ${{ matrix.requireExactSource2Identity || '0' }}
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/live-source-audit-${{ github.run_id }}-${{ matrix.name }}.json
+      - name: Upload sanitized live audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-source-audit-${{ github.run_id }}-${{ matrix.name }}
+          path: ${{ runner.temp }}/live-source-audit-${{ github.run_id }}-${{ matrix.name }}.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -10,9 +10,11 @@
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { appendFile } from 'node:fs/promises';
+import { appendFile, writeFile } from 'node:fs/promises';
 import { createBackendServer } from '../../dist/backend/index.js';
+import { createMultimoviesAdapter } from '../../dist/backend/sources/multimovies.js';
 import { approvedSourceIds } from '../../dist/backend/sources/index.js';
+import { exactServerIdentity } from './multimovies-research-utils.mjs';
 import { openStreamTicket, sealStreamTicket } from '../../dist/backend/security.js';
 
 const AUDIT_LANG = process.env.AUDIT_LANG || '';
@@ -24,7 +26,10 @@ const TYPE = (process.env.AUDIT_TYPE || 'tv').trim().toLowerCase() === 'movie' ?
 const SEASON = process.env.AUDIT_SEASON || '1';
 const EPISODE = process.env.AUDIT_EPISODE || '1';
 const TITLE_LABEL = process.env.AUDIT_TITLE || 'Re:Zero S1E1';
-const AUDIT_SOURCES = (process.env.AUDIT_SOURCES || approvedSourceIds().join(','))
+const EXPECT_TITLE = process.env.AUDIT_EXPECT_TITLE || '';
+// Source 2 is registered but remains unqualified; default live audits cover only qualified lanes.
+const QUALIFIED_SOURCE_IDS = ['source-1', 'source-3', 'source-4', 'source-5'];
+const AUDIT_SOURCES = (process.env.AUDIT_SOURCES || QUALIFIED_SOURCE_IDS.join(','))
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
@@ -38,6 +43,13 @@ const MAX_RESOLVE_MS = Math.max(0, Number(process.env.AUDIT_MAX_RESOLVE_MS || 0)
 /** Fail unless at least one advertised option carries real multi-language evidence. */
 const REQUIRE_MULTI_LANG = process.env.AUDIT_REQUIRE_MULTI_LANG === '1';
 const REQUIRE_ALL_OPTIONS = process.env.AUDIT_REQUIRE_ALL_OPTIONS === '1';
+const REQUIRE_EXACT_SOURCE2_IDENTITY = process.env.AUDIT_REQUIRE_EXACT_SOURCE2_IDENTITY === '1';
+if (REQUIRE_EXACT_SOURCE2_IDENTITY && !AUDIT_SOURCES.includes('source-2')) {
+  throw new Error('exact Source 2 identity qualification requires AUDIT_SOURCES=source-2');
+}
+if (REQUIRE_EXACT_SOURCE2_IDENTITY && !EXPECT_TITLE.trim()) {
+  throw new Error('exact Source 2 identity qualification requires AUDIT_EXPECT_TITLE');
+}
 const REQUEST_TIMEOUT_MS = 20_000;
 const browserHeaders = {
   Origin: 'https://audit.elfura.invalid',
@@ -46,7 +58,16 @@ const browserHeaders = {
 };
 
 const auditSecret = crypto.createHash('sha256').update('rezero-live-audit-only').digest();
-const { server } = createBackendServer({
+let source2ExactIdentityResponses = 0;
+let source2TitleIdentityVerified = false;
+let source2ReturnedTitle = '';
+const source2IdentityCase = {
+  type: TYPE,
+  tmdbId: TMDB_ID,
+  season: Number(SEASON),
+  episode: Number(EPISODE),
+};
+const app = createBackendServer({
   host: '127.0.0.1',
   port: 0,
   isProd: true,
@@ -57,11 +78,34 @@ const { server } = createBackendServer({
   resolveTimeoutMs: 20_000,
   rateLimitPerMin: 1000,
 });
+if (AUDIT_SOURCES.includes('source-2')) {
+  const adapterIndex = app.registry.adapters.findIndex((adapter) => adapter.id === 'source-2');
+  if (adapterIndex < 0) throw new Error('Source 2 is missing from the production registry');
+  // Replace only the instrumentation hook. Transport remains the production
+  // direct guarded egress; the observer records a boolean/count, never a URL.
+  app.registry.adapters[adapterIndex] = createMultimoviesAdapter({
+    onResponse: (url, _method, status) => {
+      if (status >= 200 && status < 300 && exactServerIdentity(url, source2IdentityCase)) {
+        source2ExactIdentityResponses += 1;
+      }
+    },
+  });
+}
+const { server } = app;
 
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const address = server.address();
 assert(address && typeof address === 'object');
 const apiBase = `http://127.0.0.1:${address.port}`;
+
+function assertLocalRelayUrl(rawUrl) {
+  const url = new URL(rawUrl, apiBase);
+  if (REQUIRE_EXACT_SOURCE2_IDENTITY &&
+      (url.origin !== apiBase || url.pathname !== '/api/v1/stream' || !url.searchParams.has('t'))) {
+    throw new Error('Source 2 media reference escaped the sealed local relay');
+  }
+  return url.toString();
+}
 
 function xmlUnescape(value) {
   return value
@@ -72,11 +116,20 @@ function xmlUnescape(value) {
     .replace(/&gt;/g, '>');
 }
 
+function normalizedTitle(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
 async function fetchWithTimeout(url, init = {}) {
   return fetch(url, {
     ...init,
     headers: { ...browserHeaders, ...(init.headers || {}) },
-    redirect: 'follow',
+    redirect: REQUIRE_EXACT_SOURCE2_IDENTITY ? 'error' : 'follow',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 }
@@ -85,6 +138,7 @@ const TRANSIENT_HTTP = new Set([429, 502, 503, 504]);
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function fetchManifest(url, attempt = 0) {
+  url = assertLocalRelayUrl(url);
   const res = await fetchWithTimeout(url);
   const text = await res.text();
   if (!res.ok && TRANSIENT_HTTP.has(res.status) && attempt < 1) {
@@ -111,6 +165,7 @@ async function fetchManifest(url, attempt = 0) {
 }
 
 async function fetchMediaBytes(url, attempt = 0) {
+  url = assertLocalRelayUrl(url);
   const res = await fetchWithTimeout(url, { headers: { Range: 'bytes=0-1023' } });
   if (!(res.status === 200 || res.status === 206) && TRANSIENT_HTTP.has(res.status) && attempt < 1) {
     try { await res.body?.cancel(); } catch { /* ignore */ }
@@ -185,7 +240,13 @@ function hlsFirstSegmentRef(text) {
   return null;
 }
 
-async function auditHls(url, checks, depth = 0, stats = { audioTracks: 0 }) {
+function recordMediaEvidence(stats, response) {
+  stats.mediaBytes += response.bytes;
+  stats.mediaResponses += 1;
+  stats.mediaStatuses.push(response.status);
+}
+
+async function auditHls(url, checks, depth = 0, stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [] }) {
   if (depth > 3) throw new Error('HLS playlist nesting exceeded safe depth');
   const text = await fetchManifest(url);
   if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('invalid HLS manifest');
@@ -214,12 +275,12 @@ async function auditHls(url, checks, depth = 0, stats = { audioTracks: 0 }) {
   if (!/#EXTINF\b|#EXT-X-MAP\b/i.test(text)) throw new Error('HLS leaf has no media');
   const map = text.match(/^#EXT-X-MAP:[^\n]*URI="([^"]+)"/im)?.[1];
   if (map) {
-    await fetchMediaBytes(new URL(map, url).toString());
+    recordMediaEvidence(stats, await fetchMediaBytes(new URL(map, url).toString()));
     checks.push('init-segment');
   }
   const segment = hlsFirstSegmentRef(text);
   if (!segment) throw new Error('HLS leaf has no segment URI');
-  await fetchMediaBytes(new URL(segment, url).toString());
+  recordMediaEvidence(stats, await fetchMediaBytes(new URL(segment, url).toString()));
   checks.push('media-segment');
 }
 
@@ -244,7 +305,7 @@ function expandDashTemplate(template, mpd) {
     .replace(/\u0000/g, '$');
 }
 
-async function auditDash(url, checks, stats = { audioTracks: 0 }) {
+async function auditDash(url, checks, stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [] }) {
   const mpd = await fetchManifest(url);
   if (!mpd.trimStart().includes('<MPD')) throw new Error('invalid DASH manifest');
   const audioSets = mpd.match(/<AdaptationSet\b[^>]*?(?:contentType|mimeType)="[^"]*audio[^"]*"[^>]*>/gi) || [];
@@ -254,14 +315,14 @@ async function auditDash(url, checks, stats = { audioTracks: 0 }) {
   if (template) {
     const expanded = expandDashTemplate(template, mpd);
     if (expanded.includes('$')) throw new Error('unsupported DASH template placeholder');
-    await fetchMediaBytes(new URL(expanded, url).toString());
+    recordMediaEvidence(stats, await fetchMediaBytes(new URL(expanded, url).toString()));
     checks.push('dash-template-segment');
     return;
   }
 
   const segmentUrl = mpd.match(/<SegmentURL\b[^>]*\bmedia="([^"]+)"/i)?.[1];
   if (segmentUrl) {
-    await fetchMediaBytes(new URL(xmlUnescape(segmentUrl), url).toString());
+    recordMediaEvidence(stats, await fetchMediaBytes(new URL(xmlUnescape(segmentUrl), url).toString()));
     checks.push('dash-segment-list');
     return;
   }
@@ -270,7 +331,7 @@ async function auditDash(url, checks, stats = { audioTracks: 0 }) {
   // directly only for single-file DASH representations.
   const baseUrl = mpd.match(/<BaseURL>([^<]+)<\/BaseURL>/i)?.[1];
   if (baseUrl?.trim()) {
-    await fetchMediaBytes(new URL(xmlUnescape(baseUrl.trim()), url).toString());
+    recordMediaEvidence(stats, await fetchMediaBytes(new URL(xmlUnescape(baseUrl.trim()), url).toString()));
     checks.push('dash-base-url');
     return;
   }
@@ -280,16 +341,23 @@ async function auditDash(url, checks, stats = { audioTracks: 0 }) {
 
 async function auditOption(option) {
   const checks = [];
-  const stats = { audioTracks: 0 };
+  const stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [] };
   if (option.type === 'hls') {
     await auditHls(new URL(option.url, apiBase).toString(), checks, 0, stats);
   } else if (option.type === 'dash') {
     await auditDash(new URL(option.url, apiBase).toString(), checks, stats);
   } else {
-    await fetchMediaBytes(new URL(option.url, apiBase).toString());
+    recordMediaEvidence(stats, await fetchMediaBytes(new URL(option.url, apiBase).toString()));
     checks.push('mp4-bytes');
   }
-  return { checks, audioTracks: stats.audioTracks };
+  return { checks, ...stats };
+}
+
+const RELAY_MEDIA_BYTE_CHECKS = new Set([
+  'media-segment', 'mp4-bytes', 'dash-template-segment', 'dash-segment-list', 'dash-base-url',
+]);
+function hasVerifiedRelayMediaBytes(checks) {
+  return Array.isArray(checks) && checks.some((check) => RELAY_MEDIA_BYTE_CHECKS.has(check));
 }
 
 /**
@@ -362,6 +430,26 @@ async function resolveSource(sourceId) {
   if (!res.ok || !payload.ok || !Array.isArray(payload.sources) || !payload.sources.length) {
     throw new Error(`${sourceId} resolution failed (${res.status})`);
   }
+  if (sourceId === 'source-2' && REQUIRE_EXACT_SOURCE2_IDENTITY) {
+    const media = payload.media || {};
+    if (media.type !== TYPE || String(media.tmdbId || '') !== TMDB_ID ||
+        (TYPE === 'tv' && (Number(media.season) !== Number(SEASON) || Number(media.episode) !== Number(EPISODE)))) {
+      throw new Error('Source 2 returned mismatched TMDB type, title ID, or episode identity');
+    }
+    source2ReturnedTitle = String(media.title || '').slice(0, 120);
+    const expectedTitle = normalizedTitle(EXPECT_TITLE);
+    const returnedTitle = normalizedTitle(source2ReturnedTitle);
+    if (!expectedTitle || !returnedTitle.includes(expectedTitle)) {
+      throw new Error('Source 2 metadata title did not match the expected title identity');
+    }
+    if (source2ExactIdentityResponses < 1) {
+      throw new Error('no successful exact-ID extractor response was observed for Source 2');
+    }
+    if (!payload.sources.some((option) => option.sourceId === 'source-2')) {
+      throw new Error('the Source 2 request returned no Source 2 playback options');
+    }
+    source2TitleIdentityVerified = true;
+  }
   console.log(`[resolve] ${sourceId}: ${payload.sources.length} option(s) in ${resolveMs}ms`);
   annotate('notice', 'ElfuraResolve', `${TITLE_LABEL} ${sourceId}: ${resolveMs}ms, ${payload.sources.length} option(s), multiLang=${hasMultiLangEvidence(payload.sources)}`);
   if (MAX_RESOLVE_MS > 0 && resolveMs > MAX_RESOLVE_MS) {
@@ -402,11 +490,18 @@ try {
       let candidateFailuresForSource = 0;
       for (const option of options) {
         try {
-          const { checks, audioTracks } = await auditOptionCached(option);
+          if (REQUIRE_EXACT_SOURCE2_IDENTITY && option.sourceId === 'source-2') {
+            assertLocalRelayUrl(option.url);
+          }
+          const { checks, audioTracks, mediaBytes, mediaResponses, mediaStatuses } = await auditOptionCached(option);
+          if (REQUIRE_EXACT_SOURCE2_IDENTITY && option.sourceId === 'source-2' &&
+              (!hasVerifiedRelayMediaBytes(checks) || mediaBytes < 1 || mediaResponses < 1)) {
+            throw new Error('Source 2 relay response did not contain verified media bytes');
+          }
           playableOptions++;
           manifestAudioTracks = Math.max(manifestAudioTracks, audioTracks);
-          report.push({ id: option.id, label: option.label, type: option.type, ok: true, checks, audioTracks });
-          console.log(`[pass] ${option.id} ${option.label}: ${checks.join(', ')}`);
+          report.push({ id: option.id, sourceId: option.sourceId, label: option.label, type: option.type, ok: true, checks, audioTracks, mediaBytes, mediaResponses, mediaStatuses });
+          console.log(`[pass] ${option.id} ${option.label}: ${checks.join(', ')}, ${mediaResponses} media response(s), ${mediaBytes} byte(s)`);
           annotate('notice', 'ElfuraOption', `${TITLE_LABEL} ${option.id} "${option.label}" type=${option.type} quality=${option.quality || 'auto'} audioLang=${option.audioLang || '-'} langs=[${(option.availableAudioLangs || []).join(',')}] multi=${!!option.multiAudio} manifestAudio=${audioTracks} checks=${checks.join('+')}`);
         } catch (error) {
           candidateFailures++;
@@ -416,7 +511,7 @@ try {
           if (option.sourceId === 'source-3' && message.includes('upstream manifest HTTP 403')) {
             await diagnoseNxsha403(option, options.indexOf(option) + 1, error?.relayUrl);
           }
-          report.push({ id: option.id, label: option.label, type: option.type, ok: false, error: message });
+          report.push({ id: option.id, sourceId: option.sourceId, label: option.label, type: option.type, ok: false, error: message });
           console.error(`[fail] ${option.id} ${option.label}: ${message}`);
           annotate(REQUIRE_ALL_OPTIONS ? 'error' : 'warning', 'ElfuraVerify', `${TITLE_LABEL} ${option.id} ${option.label}: ${message}`);
         }
@@ -429,6 +524,13 @@ try {
         annotate('error', 'ElfuraSource', `${TITLE_LABEL} ${message}`);
       } else if (candidateFailuresForSource > 0 && !REQUIRE_ALL_OPTIONS) {
         annotate('warning', 'ElfuraPartial', `${TITLE_LABEL} ${sourceId}: ${playableOptions}/${options.length} option(s) yielded bytes; ${candidateFailuresForSource} alternative(s) were denied`);
+      }
+      if (REQUIRE_EXACT_SOURCE2_IDENTITY && sourceId === 'source-2' &&
+          !report.some((row) => row.ok && row.sourceId === 'source-2' && hasVerifiedRelayMediaBytes(row.checks))) {
+        failed++;
+        report.push({ id: sourceId, sourceId, ok: false, error: 'Source 2 did not return verified media bytes through the sealed relay' });
+        console.error('[fail] Source 2 did not return verified media bytes through the sealed relay');
+        annotate('error', 'Source2RelayGate', `${TITLE_LABEL}: no real Source 2 media bytes were verified through the sealed relay`);
       }
       // Multi-language gate accepts manifest-proven evidence (real audio
       // tracks fetched above), not only provider-claimed metadata fields.
@@ -455,18 +557,45 @@ try {
   server.close();
 }
 
+const source2RelayMediaRows = report.filter((row) =>
+  row.ok && row.sourceId === 'source-2' && hasVerifiedRelayMediaBytes(row.checks),
+);
+const source2RelayMediaByteOptions = source2RelayMediaRows.length;
+const source2RelayMediaBytes = source2RelayMediaRows.reduce((sum, row) => sum + (Number(row.mediaBytes) || 0), 0);
+const source2RelayMediaResponses = source2RelayMediaRows.reduce((sum, row) => sum + (Number(row.mediaResponses) || 0), 0);
+const source2RelayHttpStatuses = [...new Set(source2RelayMediaRows.flatMap((row) => row.mediaStatuses || []))];
+const source2QualificationPassed = REQUIRE_EXACT_SOURCE2_IDENTITY &&
+  source2TitleIdentityVerified && source2ExactIdentityResponses > 0 &&
+  source2RelayMediaByteOptions > 0 && failed === 0;
 const auditSummary = {
   title: TITLE_LABEL,
   type: TYPE,
   tmdb: TMDB_ID,
+  ...(TYPE === 'tv' ? { season: Number(SEASON), episode: Number(EPISODE) } : {}),
   sources: AUDIT_SOURCES,
   playableOptions: report.filter((row) => row.ok).length,
   candidateFailures,
   failedSourcesOrGates: failed,
   requireAllOptions: REQUIRE_ALL_OPTIONS,
+  ...(REQUIRE_EXACT_SOURCE2_IDENTITY ? {
+    source2Qualification: {
+      status: source2QualificationPassed ? 'PASS' : 'FAIL',
+      expectedTitle: EXPECT_TITLE,
+      returnedTitle: source2ReturnedTitle,
+      exactIdExtractorResponses: source2ExactIdentityResponses,
+      tmdbTitleIdentityVerified: source2TitleIdentityVerified,
+      relayMediaByteOptions: source2RelayMediaByteOptions,
+      relayMediaResponses: source2RelayMediaResponses,
+      relayMediaBytes: source2RelayMediaBytes,
+      relayHttpStatuses: source2RelayHttpStatuses,
+    },
+  } : {}),
   report,
 };
 console.log('[audit-summary] ' + JSON.stringify(auditSummary));
+if (process.env.AUDIT_REPORT_PATH) {
+  await writeFile(process.env.AUDIT_REPORT_PATH, `${JSON.stringify(auditSummary, null, 2)}\n`, 'utf8');
+}
 
 if (process.env.GITHUB_STEP_SUMMARY) {
   const markdown = [
@@ -477,7 +606,12 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     `- Candidate-level failures: ${candidateFailures}`,
     `- Source/gate failures: ${failed}`,
     `- Require every option: ${REQUIRE_ALL_OPTIONS}`,
+    `- Source 2 live qualification: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? (source2QualificationPassed ? 'PASS' : 'FAIL') : 'not requested'}`,
+    `- Expected / returned Source 2 title: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? `${EXPECT_TITLE} / ${source2ReturnedTitle || 'not observed'}` : '—'}`,
+    `- Successful exact-ID extractor responses: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? source2ExactIdentityResponses : '—'}`,
+    `- Source 2 relay media evidence: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? `${source2RelayMediaByteOptions} option(s), ${source2RelayMediaResponses} response(s), ${source2RelayMediaBytes} bytes, HTTP ${source2RelayHttpStatuses.join(',') || 'none'}` : '—'}`,
     '',
+
     '<details><summary>Sanitized audit report</summary>',
     '',
     '```json',

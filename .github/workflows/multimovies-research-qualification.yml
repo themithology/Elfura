@@ -1,12 +1,11 @@
-name: MultiMovies pre-integration qualification
+name: MultiMovies isolated upstream research
 
-# Research-only: one movie and one TV episode, run on GitHub's public egress.
-# The pinned NAMA provider is cloned into runner temp and executed only for this
-# compatibility probe. The runner temporarily switches the HLS extractor to
-# return each original URL-based master separately instead of a generated,
-# cross-source data: playlist. This may sacrifice merged audio; the report must
-# show what the source master itself contains. No code is copied into Elfura,
-# and this workflow never changes the production source manifest.
+# Isolated upstream research only—not production Source 2 qualification.
+# The production adapter now lives in the approved manifest. This legacy probe
+# clones pinned NAMA code into runner temp and injects a synthetic Source 2 lane
+# to observe upstream behavior; it disables the production lane and cannot
+# qualify it. The runner temporarily switches HLS extraction to return each
+# original URL-based master instead of a generated cross-source data: playlist.
 on:
   workflow_dispatch:
   push:
@@ -19,12 +18,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: multimovies-research-qualification-${{ github.ref }}
+  group: multimovies-isolated-upstream-research-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  qualify:
-    name: bounded movie, TV, HLS, and audio evidence
+  research:
+    name: isolated movie, TV, HLS, and audio research
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -36,14 +35,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - name: Build Elfura backend and run pure HLS parser contract
+      - name: Build backend and run isolated research self-test
         run: |
           npm run build:backend
           node backend/test/approved-source-contract.mjs
           node backend/test/standing-rules.mjs
           node backend/test/multimovies-research-utils.mjs
           node backend/test/multimovies-research-live.mjs --self-test
-      - name: Fetch the reviewed NAMA revision into ephemeral runner storage
+      - name: Fetch the pinned NAMA revision into ephemeral runner storage
         env:
           NAMA_PINNED_COMMIT: 63298475847880dcc675b98e094212173c7b7a45
         run: |
@@ -115,7 +114,7 @@ jobs:
           }
           console.log('Applied per-source URL-HLS mode to the runner-temp provider copy only.');
           NODE
-      - name: Probe two titles through the pinned MultiMovies provider
+      - name: Observe two titles through the pinned upstream provider (research only)
         run: node backend/test/multimovies-research-live.mjs
         env:
           MULTIMOVIES_NAMA_CHECKOUT: ${{ runner.temp }}/multimovies-nama
@@ -126,7 +125,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: multimovies-preintegration-${{ github.run_id }}
-          path: ${{ runner.temp }}/multimovies-qualification-*.json
+          name: multimovies-isolated-upstream-research-${{ github.run_id }}
+          path: ${{ runner.temp }}/multimovies-isolated-upstream-research-*.json
           if-no-files-found: warn
           retention-days: 14

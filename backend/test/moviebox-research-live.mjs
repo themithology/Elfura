@@ -76,7 +76,7 @@ const samples = [
   { type: 'movie', tmdbId: '27205', season: 0, episode: 0 }, // Inception
   { type: 'tv', tmdbId: '1399', season: 1, episode: 1 }, // Game of Thrones S1E1
 ];
-const expectedProductionSourceIds = ['source-1', 'source-3', 'source-4', 'source-5'];
+const expectedProductionSourceIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
 const report = {
   kind: 'moviebox-pre-integration-qualification',
   generatedAt: new Date().toISOString(),
@@ -2201,6 +2201,7 @@ try {
 
   for (const flag of [
     'ELFURA_CITADEL_ENABLED',
+    'ELFURA_MULTIMOVIES_ENABLED',
     'ELFURA_NXSHA_ENABLED',
     'ELFURA_VIDLY_ENABLED',
     'ELFURA_ANIMESALT_ENABLED',

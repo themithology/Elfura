@@ -1,11 +1,12 @@
 /**
- * Bounded, research-only MultiMovies qualification for GitHub Actions.
+ * Isolated upstream research probe for GitHub Actions; NOT Source 2 qualification.
  *
- * NAMA is checked out at a pinned upstream commit into RUNNER_TEMP and loaded
- * only in this ephemeral test process. No NAMA code is copied into Elfura or
- * registered in APPROVED_SOURCES. The repository had no discovered license at
- * the time of review, so this script is a temporary compatibility probe, not a
- * permission to port or distribute that implementation.
+ * The production Source 2 adapter is separately implemented and permissioned
+ * in backend/src/sources/multimovies.ts and multimovies-provider.ts. This legacy
+ * research probe still checks out the pinned upstream provider into RUNNER_TEMP
+ * and injects a synthetic adapter to inspect upstream behavior without changing
+ * the production manifest. It does not exercise the production adapter and a
+ * passing result must never be presented as a production qualification.
  *
  * Two public TMDB identities are used: one movie and one TV episode. TMDB
  * metadata is fixture-backed; all other requests use a direct, IPv4-public-only
@@ -30,9 +31,9 @@ import { isPublicMediaUrl } from '../../dist/backend/security.js';
 import { isPublicMediaAddress } from '../../dist/backend/restricted-fetch.js';
 import { normalizeLang } from '../../dist/backend/sources/lang.js';
 import { sniffMediaBytes } from '../../dist/backend/sources/media-sniff.js';
-import { decodeDataHlsUrl, hostOnly, parseHlsManifest } from './multimovies-research-utils.mjs';
+import { decodeDataHlsUrl, exactServerIdentity, hostOnly, isKnownExtractorHost, parseHlsManifest } from './multimovies-research-utils.mjs';
 
-const EXPECTED_PRODUCTION_IDS = ['source-1', 'source-3', 'source-4', 'source-5'];
+const EXPECTED_PRODUCTION_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
 const TEST_SOURCE_ID = 'source-2';
 const CASES = [
   { label: 'Your Name (movie)', type: 'movie', tmdbId: '372058' },
@@ -49,7 +50,7 @@ const MAX_TRACKS_TO_BYTE_PROBE = 2;
 const MAX_RELAY_REQUESTS_PER_CASE = 13;
 const OUTPUT_PATH = path.join(
   process.env.RUNNER_TEMP || process.env.TMPDIR || '/tmp',
-  `multimovies-qualification-${process.env.GITHUB_RUN_ID || 'local'}.json`,
+  `multimovies-isolated-upstream-research-${process.env.GITHUB_RUN_ID || 'local'}.json`,
 );
 const originalFetch = globalThis.fetch;
 const originalConsole = globalThis.console;
@@ -77,46 +78,6 @@ function caseKey(testCase) {
 
 function currentCaseEvidence() {
   return caseEvidence.get(activeCaseKey);
-}
-
-function isKnownExtractorHost(host) {
-  const value = String(host || '').toLowerCase();
-  return value === 'moviesnexus.fun' || value.endsWith('.moviesnexus.fun') ||
-    value === 'vidrift.net' || value.endsWith('.vidrift.net') ||
-    value === 'vidout.pages.dev' ||
-    value === 'filmu.in' || value.endsWith('.filmu.in') ||
-    value === 'vidbolt.xyz' || value.endsWith('.vidbolt.xyz');
-}
-
-function exactServerPath(url, testCase) {
-  const segments = url.pathname.split('/').filter(Boolean).map(part => {
-    try { return decodeURIComponent(part).toLowerCase(); } catch { return part.toLowerCase(); }
-  });
-  for (let index = 0; index < segments.length; index += 1) {
-    if (segments[index] !== testCase.tmdbId) continue;
-    if (testCase.type === 'movie') {
-      if (['movie', 'movies'].includes(segments[index - 1])) return true;
-      if (segments[index - 2] === 'embed' && ['movie', 'movies'].includes(segments[index - 1])) return true;
-      continue;
-    }
-    const season = String(testCase.season);
-    const episode = String(testCase.episode);
-    if (segments[index + 1] === season && segments[index + 2] === episode) return true;
-    if (segments[index + 1] === `s${season}` && segments[index + 2] === `e${episode}`) return true;
-    if (segments[index + 1] === 'season' && segments[index + 2] === season &&
-        segments[index + 3] === 'episode' && segments[index + 4] === episode) return true;
-  }
-  return false;
-}
-
-function exactServerIdentity(url, testCase) {
-  if (!isKnownExtractorHost(url.hostname)) return false;
-  if (exactServerPath(url, testCase)) return true;
-  if (url.hostname.toLowerCase() !== 'vidbolt.xyz' || url.pathname !== '/api/resolve') return false;
-  const query = url.searchParams;
-  if (query.get('type') !== testCase.type || query.get('id') !== testCase.tmdbId) return false;
-  return testCase.type !== 'tv' ||
-    (query.get('season') === String(testCase.season) && query.get('episode') === String(testCase.episode));
 }
 
 function isExactServerRequest(url) {
@@ -850,6 +811,7 @@ function configureResearchEnvironment() {
   process.env.ELFURA_SECRET = 'multimovies-research-only-not-a-production-secret';
   for (const name of [
     'ELFURA_CITADEL_ENABLED',
+    'ELFURA_MULTIMOVIES_ENABLED',
     'ELFURA_NXSHA_ENABLED',
     'ELFURA_VIDLY_ENABLED',
     'ELFURA_ANIMESALT_ENABLED',
@@ -1106,7 +1068,7 @@ async function resolveThroughElfura(base, testCase) {
 }
 
 const report = {
-  kind: 'multimovies-preintegration-research',
+  kind: 'multimovies-isolated-upstream-research',
   generatedAt: new Date().toISOString(),
   upstream: {
     repository: 'mayurgj/nama',
@@ -1144,7 +1106,7 @@ const report = {
     elfuraRelay: false,
     elfuraRelayAudio: false,
     requestCapNotReached: false,
-    passed: false,
+    researchPassed: false,
   },
   failure: '',
 };
@@ -1207,7 +1169,7 @@ async function runSelfTest() {
   assert.equal(requestHeaders.has('host'), false);
   assert.equal(requestHeaders.has('x-forwarded-for'), false);
   assert.equal(titleLabelMatches({ title: 'Dead-End Job | S01 E01' }, sample), true);
-  assert.equal(exactServerPath(new URL('https://embed.vidrift.net/embed/tv/289517/1/1'), sample), true);
+  assert.equal(exactServerIdentity('https://embed.vidrift.net/embed/tv/289517/1/1', sample), true);
   assert.equal(exactServerIdentity(new URL('https://vidbolt.xyz/api/resolve?type=tv&id=289517&season=1&episode=1'), sample), true);
   assert.equal(exactServerIdentity(new URL('https://vidbolt.xyz/api/resolve?type=tv&id=289517&season=1&episode=2'), sample), false);
   assert.equal(hasVideoSegmentBytes({ type: 'hls', videoBytes: { valid: true, segmentBytes: 564 } }), true);
@@ -1279,9 +1241,9 @@ async function writeReport() {
       return `| ${row.label} | ${row.candidateCount} | ${row.exactServerRequestCount > 0 ? 'yes' : 'no'} | ${languages} | ${row.playback?.sourceId === TEST_SOURCE_ID ? 'yes' : 'no'} | ${row.relay?.mediaValid ? 'yes' : 'no'} |`;
     });
     await appendFile(process.env.GITHUB_STEP_SUMMARY, [
-      '## MultiMovies pre-integration qualification',
+      '## MultiMovies isolated upstream research (not production qualification)',
       '',
-      `Pinned upstream revision: \`${report.upstream.commit.slice(0, 12)}\`; ephemeral provider mode: \`${report.upstream.providerMode}\` (temporary runner-only edit; no upstream code copied into Elfura).`,
+      `Pinned upstream revision: \`${report.upstream.commit.slice(0, 12)}\`; ephemeral provider mode: \`${report.upstream.providerMode}\` (temporary runner-only edit). This probe injects a synthetic adapter and does not qualify the production Source 2 adapter.`,
       '',
       '| Sample | Provider candidates | Exact server path observed | Manifest audio codes | Test-only registry | Relay bytes |',
       '|---|---:|---|---|---|---|',
@@ -1295,7 +1257,7 @@ async function writeReport() {
 }
 
 function summarizeRun() {
-  originalConsole.log(`MultiMovies qualification: requests=${requestCount}/${MAX_HTTP_REQUESTS}, peak=${peakConcurrency}/${MAX_CONCURRENT_REQUESTS}, passed=${report.gates.passed}`);
+  originalConsole.log(`MultiMovies isolated upstream research: requests=${requestCount}/${MAX_HTTP_REQUESTS}, peak=${peakConcurrency}/${MAX_CONCURRENT_REQUESTS}, research-passed=${report.gates.researchPassed}`);
   for (const row of report.cases) {
     const languages = [...new Set(row.candidates.flatMap(candidate => candidate.languages || []))].sort().join(', ') || 'none';
     originalConsole.log(
@@ -1359,12 +1321,12 @@ function emitWorkflowAnnotation() {
   }).join(',') || 'none';
   const blocked = report.network.blocked.slice(0, 8)
     .map(row => `${atom(row.host)}:${atom(row.method)}:${atom(row.reason)}`).join(',') || 'none';
-  const raw = `passed=${Boolean(report.gates.passed)}; failure=${atom(report.failure)}; ` +
+  const raw = `research-passed=${Boolean(report.gates.researchPassed)}; production-qualification=false; failure=${atom(report.failure)}; ` +
     `provider-mode=${atom(report.upstream.providerMode)}; requests=${requestCount}/${MAX_HTTP_REQUESTS}; ` +
     `peak=${peakConcurrency}/${MAX_CONCURRENT_REQUESTS}; production-unchanged=${Boolean(report.productionManifestUnchanged)}; gates=${gates}; ` +
     `cases=${cases}; network=${network}; blocked=${blocked}`;
   const message = raw.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
-  originalConsole.log(`::notice file=.github/workflows/multimovies-research-qualification.yml,line=1,title=Sanitized MultiMovies result::${message}`);
+  originalConsole.log(`::notice file=.github/workflows/multimovies-research-qualification.yml,line=1,title=Sanitized MultiMovies research result::${message}`);
 }
 
 async function run() {
@@ -1483,7 +1445,7 @@ async function run() {
   report.gates.elfuraRelayAudio = report.cases.some(row => row.relay?.masterValid &&
     row.relay?.languagesMatchOption && row.relay?.multiAudioSegments);
   report.gates.requestCapNotReached = !blockedRequests.some(row => row.reason === 'total-request-cap') && requestCount <= MAX_HTTP_REQUESTS;
-  report.gates.passed = report.productionManifestUnchanged &&
+  report.gates.researchPassed = report.productionManifestUnchanged &&
     report.gates.movieCandidates && report.gates.tvEpisodeCandidates &&
     report.gates.movieExactIdentity && report.gates.tvEpisodeExactIdentity && report.gates.serverDiscovery &&
     report.gates.safeAdapterCandidates && report.gates.hlsManifest && report.gates.videoSegments &&
@@ -1493,7 +1455,7 @@ async function run() {
 
   await writeReport();
   summarizeRun();
-  if (!report.gates.passed) throw new Error('one or more bounded MultiMovies qualification gates did not pass');
+  if (!report.gates.researchPassed) throw new Error('one or more isolated MultiMovies research checks did not pass');
   emitWorkflowAnnotation();
 }
 

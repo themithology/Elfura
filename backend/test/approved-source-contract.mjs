@@ -9,16 +9,21 @@ import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
 import { isAnonymousSegmentUrl, rewriteHlsManifest } from '../../dist/backend/relay.js';
 
-const ACTIVE_SOURCE_IDS = ['source-1', 'source-3', 'source-4', 'source-5'];
+const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
 assert.deepEqual(approvedSourceIds(), ACTIVE_SOURCE_IDS);
-assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'Nxsha', 'Vidly', 'AnimeSalt']);
-assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 4);
+assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt']);
+assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 5);
 const playerSource = fs.readFileSync(new URL('../../src/core/player.ts', import.meta.url), 'utf8');
-assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-3', 'source-4', 'source-5'\]/);
-assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-3', 'source-4', 'source-5'\]/);
+assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);
+assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);
 const landingPage = fs.readFileSync(new URL('../../landing.html', import.meta.url), 'utf8');
 assert.match(landingPage, /data-service="source-5"/);
-assert.doesNotMatch(landingPage, /data-service="source-2"/);
+assert.match(landingPage, /data-service="source-2"/);
+assert.match(landingPage, /Integrated · identity and relay qualification pending/);
+assert.match(landingPage, /data-service="source-2">QUALIFICATION PENDING/);
+const landingScript = fs.readFileSync(new URL('../../src/landing.ts', import.meta.url), 'utf8');
+assert.match(landingScript, /isQualificationPending = id === 'source-2'/,
+  'the public status panel must keep Source 2 marked pending instead of claiming it is operational');
 
 // Removing a source must not relax provider-name filtering for the adapters
 // that remain active.
@@ -27,6 +32,7 @@ for (const activeProviderHost of [
   'https://cdn.rivestream.example/segment.ts',
   'https://cdn.nxsha.example/segment.ts',
   'https://cdn.vidly.example/segment.ts',
+  'https://cdn.multimovies.example/segment.ts',
 ]) {
   assert.equal(isAnonymousSegmentUrl(activeProviderHost), false, `${activeProviderHost} must stay on the relay`);
 }
@@ -207,5 +213,15 @@ const childTicket = openStreamTicket(cfg.secret, childToken);
 assert.equal(childTicket?.u, 'https://img.rousav.tech/hls/film/1080p/child.m3u8');
 assert.equal(childTicket?.ro, ticket.ro, 'restricted origin scope follows every child ticket');
 assert.equal(childTicket?.fp, 1, 'restricted media stays on the backend relay');
+
+const brandedAudioManifest = rewriteHlsManifest(
+  '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="MultiMovies NAMA",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"\nvideo.m3u8',
+  'https://cdn.fixture.example/master.m3u8',
+  {},
+  cfg.secret,
+  '/api/v1/stream',
+);
+assert.doesNotMatch(brandedAudioManifest, /multimovies|\bnama\b/i,
+  'provider branding is stripped from relayed audio-track labels');
 
 console.log('✓ approved-source manifest, remaining adapter parsing, Vidly origin-scoped tickets, and playback relay policy');

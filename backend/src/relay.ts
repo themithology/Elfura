@@ -40,22 +40,22 @@ const MAX_MANIFEST_BYTES = 4 * 1024 * 1024; // 4 MiB safety ceiling for text man
 const MAX_WRAPPED_SEGMENT_BYTES = 8 * 1024 * 1024;
 
 const UPSTREAM_TRACK_WATERMARK_RE =
-  /citadel|rivestream|nxsha|vidly|rousav|fcxmb|^(?:audio|track\s*\d*|sound|stream)$/i;
+  /citadel|rivestream|nxsha|vidly|rousav|fcxmb|multimovies|nama|^(?:audio|track\s*\d*|sound|stream)$/i;
 
 const HEVC_HINT_RE = /(?:^|[_/.-])(?:h265|hevc|x265)(?:[_/.-]|$)/i;
 
 const WEBVTT_SPAM_CUE_RE =
-  /(?:www\.|https?:\/\/|\b[a-z0-9-]+\.(?:com|net|org|world|xyz|pro|in|io|to|gg|cc|space|tech)\b|watch\s+movies|hollymovie|opensubtitles|subscene|yts\.|yify|citadel|rivestream|nxsha|vidly|rousav|fcxmb|bottom\s+control\s+bar|press\s+space\s+or\s+k|multi-audio\s+stream\s+connected)/i;
+  /(?:www\.|https?:\/\/|\b[a-z0-9-]+\.(?:com|net|org|world|xyz|pro|in|io|to|gg|cc|space|tech)\b|watch\s+movies|hollymovie|opensubtitles|subscene|yts\.|yify|citadel|rivestream|nxsha|vidly|rousav|fcxmb|multimovies|\bnama\b|bottom\s+control\s+bar|press\s+space\s+or\s+k|multi-audio\s+stream\s+connected)/i;
 
 /* ------------------------------------------------------------------ */
 /* Hybrid Segment Offload — Anonymity & Browser-CORS Verifier          */
 /* ------------------------------------------------------------------ */
 
 const SOURCE_HOST_DENY_RE =
-  /(?:citadel|rivestream|fcxmb|nxsha|vidly|rousav|lovable\.app|vercel\.app|netlify\.app|pages\.dev|workers\.dev|\bproxy\b|\brelay\b|\bbridge\b)/i;
+  /(?:citadel|rivestream|fcxmb|nxsha|vidly|rousav|multimovies|nama|lovable\.app|vercel\.app|netlify\.app|pages\.dev|workers\.dev|\bproxy\b|\brelay\b|\bbridge\b)/i;
 
 const SOURCE_PATH_DENY_RE =
-  /(?:^\/(?:api|backend|_serverFn)\b|\/(?:citadel|rivestream|fcxmb|nxsha|vidly|rousav|proxy|relay)\b)/i;
+  /(?:^\/(?:api|backend|_serverFn)\b|\/(?:citadel|rivestream|fcxmb|nxsha|vidly|rousav|multimovies|nama|proxy|relay)\b)/i;
 
 const SOURCE_QUERY_DENY_RE =
   /(?:^|[?&])(?:api_?key|access_?token|auth_?token|secret|pltoken)=/i;

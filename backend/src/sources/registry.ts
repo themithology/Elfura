@@ -46,7 +46,7 @@ const resolveBudgetMs = () => {
 };
 /**
  * Candidate target for the shared verification batch. Work is spread across
- * the four approved adapters so a prolific language/server lane cannot starve
+ * the five approved adapters so a prolific language/server lane cannot starve
  * another source; liveness budgets, rather than a provider-specific cap, bound
  * the total work.
  */

@@ -14,11 +14,11 @@
  * boundary. Playback integration is exercised separately by resolver and relay
  * tests.
  *
- * The active board is deliberately four lanes: Citadel/RiveStream, Nxsha,
- * Vidly, and the qualified anime-episode adapter. Source 2 is currently
- * unassigned; existing Source 3–5 IDs remain unchanged. The registry contains
- * no numbered legacy-adapter imports; every source that can serve traffic is
- * declared below.
+ * The active board has five numbered lanes: Citadel/RiveStream, MultiMovies,
+ * Nxsha, Vidly, and the anime-episode adapter. Source 2 is integrated with
+ * attribution but remains unqualified; Source 3–5 IDs remain unchanged. The
+ * registry contains no numbered legacy-adapter imports; every source that can
+ * serve traffic is declared below.
  *
  * Adding one, in order:
  *
@@ -37,6 +37,7 @@
  * back into the registry or config.
  */
 import { createCitadelAdapter } from './citadel.js';
+import { createMultimoviesAdapter } from './multimovies.js';
 import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
 import { createAnimesaltAdapter } from './animesalt.js';
@@ -66,6 +67,18 @@ export const APPROVED_SOURCES = [
         probes: [
             { type: 'movie', tmdbId: '550' },
             { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-2',
+        envFlag: 'ELFURA_MULTIMOVIES_ENABLED',
+        // The provider is imported with permission and credited in THIRD-PARTY-NOTICES.md.
+        // Integration is in production; movie/TV identity and full relay qualification remain pending.
+        create: (_fetchImpl?: typeof fetch) => createMultimoviesAdapter(),
+        website: { name: 'MultiMovies (NAMA)', url: 'https://multimovies.wtf' },
+        probes: [
+            { type: 'movie', tmdbId: '372058' },
+            { type: 'tv', tmdbId: '289517', season: 1, episode: 1 },
         ],
     },
     {

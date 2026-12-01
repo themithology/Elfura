@@ -77,6 +77,11 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert 'dist/backend/sources/dumb-broker.js' in names, 'the resolver-only Dumb Broker client must ship with the build'
         env_example = archive.read('.env.example').decode('utf-8')
         assert re.search(r'^# ELFURA_RESOLVER_ALLOW_LOCAL=0$', env_example, re.M), 'the deployment example must document fail-closed resolver mode'
+        assert re.search(r'^# ELFURA_MULTIMOVIES_ENABLED=0$', env_example, re.M), 'Source 2 kill switch must be documented in the deployment example'
+        assert 'Source 2 qualification is pending' in env_example, 'deployment guidance must not imply Source 2 qualification'
+        notice = archive.read('THIRD-PARTY-NOTICES.md').decode('utf-8')
+        assert 'mayurgj/nama' in notice and '63298475847880dcc675b98e094212173c7b7a45' in notice, 'the NAMA attribution must ship with the provider code'
+        assert 'not an open-source license' in notice.lower(), 'the permission must not be presented as an open-source license'
         assert 'ELFURA_RESOLVER_ALLOW_LOCAL=0' in archive.read('README.md').decode('utf-8'), 'Pterodactyl split instructions must disable local source scraping'
         assert 'BROKER_URL=https://middlegay.lovable.app' in env_example, 'the optional broker URL belongs in deployment guidance'
         assert re.search(r'^# FETCH_KEY=', env_example, re.M), 'the broker key must be documented as a server-side secret'
@@ -110,8 +115,9 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
             assert legacy not in names, f'obsolete runtime module remains: {legacy}'
         source_index = archive.read('dist/backend/sources/index.js').decode('utf-8')
         source_ids = re.findall(r"id: 'source-(\d+)'", source_index)
-        assert source_ids == ['1', '3', '4', '5'], f'unexpected active source manifest: {source_ids}'
-        assert 'dist/backend/sources/greybox.js' not in names, 'the retired Source 2 adapter must not ship in the archive'
+        assert source_ids == ['1', '2', '3', '4', '5'], f'unexpected active source manifest: {source_ids}'
+        assert 'dist/backend/sources/multimovies.js' in names and 'dist/backend/sources/multimovies-provider.js' in names, 'the production Source 2 adapter and provider must ship in the archive'
+        assert 'dist/backend/sources/greybox.js' not in names, 'the retired historical Greybox implementation must not ship in the archive'
         assert 'ELFURA_GREYBOX' not in env_example, 'the retired Source 2 settings must not ship in the environment template'
         anime_salt_map = 'dist/backend/sources/animesalt-data/anilist-to-animesalt.json'
         anime_salt_license = 'dist/backend/sources/animesalt-data/LICENSE.txt'
@@ -122,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert 'MIT License' in license_text and 'nyyrox2/Zenkai' in license_text, 'upstream identity-map attribution is missing'
 
     env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(port), ELFURA_CLUSTER_WORKERS='2')
-    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
+    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_MULTIMOVIES_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
         env[flag] = '1'
     for flag in ('ELFURA_SECRET', 'ROXY_DATA_DIR', 'ELFURA_RESOLVER_URL', 'ELFURA_RESOLVER_TOKEN', 'ELFURA_RESOLVER_AUTOSTART', 'ELFURA_RESOLVER_PORT', 'ELFURA_CLUSTER_SHARED_RESOLVER'):
         env.pop(flag, None)
@@ -138,9 +144,9 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
                 time.sleep(.1)
         else: raise RuntimeError('backend did not start')
         assert health['features']['roxy'] is True
-        assert health['sourceCount'] == 4, f'expected four configured sources, got {health.get("sourceCount")}'
+        assert health['sourceCount'] == 5, f'expected five configured sources, got {health.get("sourceCount")}'
         assert not re.search(r'source-\d+', json.dumps(health)), 'public health must not expose source IDs'
-        assert not re.search(r'animesalt|ravok\.buzz', json.dumps(health), re.I), 'public health must not expose provider names or upstream hosts'
+        assert not re.search(r'animesalt|ravok\.buzz|multimovies|nama', json.dumps(health), re.I), 'public health must not expose provider names or upstream hosts'
         resolver_probe = json.load(urllib.request.urlopen(base + '/api/v1/resolver-test'))
         assert resolver_probe['configured'] is False, 'single-server cluster must not configure a loopback resolver sidecar by default'
         assert resolver_probe['ok'] is True and resolver_probe['mode'] == 'local', 'the resolver probe must report healthy in-process resolution'
@@ -168,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert status('/api/v1/egress') == 404
         assert status('/diagnose/egress') == 404
 
-        print('✓ ZIP upgrade preserves operator data, starts the two-worker runtime, loads bundled Source 5 TLS on Linux x64, and omits legacy egress/proxy payloads.')
+        print('✓ ZIP upgrade preserves operator data, bundles NAMA attribution and Source 2, starts the two-worker runtime, loads Source 5 TLS, and omits legacy egress/proxy payloads.')
     finally:
         process.terminate()
         try: process.wait(timeout=5)
@@ -184,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
     for flag in ('ELFURA_RESOLVER_URL', 'ELFURA_RESOLVER_BACKUP_URL', 'ELFURA_RESOLVER_THIRD_URL',
                  'ELFURA_RESOLVER_FOURTH_URL', 'ELFURA_CLUSTER_SHARED_RESOLVER', 'ELFURA_RESOLVER_AUTOSTART'):
         strict_env.pop(flag, None)
-    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_NXSHA_ENABLED',
+    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_MULTIMOVIES_ENABLED', 'ELFURA_NXSHA_ENABLED',
                  'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
         strict_env[flag] = '0'
     strict_process = subprocess.Popen(['node', 'cluster.js'], cwd=tmp, env=strict_env,
