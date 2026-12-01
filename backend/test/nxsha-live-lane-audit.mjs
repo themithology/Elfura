@@ -30,6 +30,7 @@ const HASH_SECRET = process.env.ELFURA_SECRET || 'nxsha-live-lane-audit-only';
 const PROBE_BATCH_SIZE = 16;
 const PLAYBACK_CONCURRENCY = 4;
 const MARKER_URL_PROBE_LIMIT = 4;
+const NXSHA_AUDIT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 const langPreference = process.env.NXSHA_AUDIT_PREFERRED_LANG || 'hi';
 
 const auditOrigin = (process.env.ELFURA_NXSHA_ORIGIN?.trim() || 'https://nxsha.space').replace(/\/+$/, '');
@@ -79,7 +80,7 @@ function markerBytesKind(bytes) {
 
 function markerRequestHeaders(row, includeRowHeaders = true) {
   const headers = {
-    'User-Agent': 'Mozilla/5.0 (compatible; ElfuraNxshaAudit/1.0)',
+    'User-Agent': NXSHA_AUDIT_UA,
     Accept: '*/*',
     Range: 'bytes=0-63',
   };
