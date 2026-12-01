@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         env_example = archive.read('.env.example').decode('utf-8')
         assert re.search(r'^# ELFURA_RESOLVER_ALLOW_LOCAL=0$', env_example, re.M), 'the deployment example must document fail-closed resolver mode'
         assert re.search(r'^# ELFURA_MULTIMOVIES_ENABLED=0$', env_example, re.M), 'Source 2 kill switch must be documented in the deployment example'
-        assert 'Source 2 qualification is pending' in env_example, 'deployment guidance must not imply Source 2 qualification'
+        assert 'passed the sampled live movie/TV identity' in env_example, 'deployment guidance must accurately record the measured Source 2 qualification'
         notice = archive.read('THIRD-PARTY-NOTICES.md').decode('utf-8')
         assert 'mayurgj/nama' in notice and '63298475847880dcc675b98e094212173c7b7a45' in notice, 'the NAMA attribution must ship with the provider code'
         assert 'not an open-source license' in notice.lower(), 'the permission must not be presented as an open-source license'

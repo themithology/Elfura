@@ -27,8 +27,8 @@ const SEASON = process.env.AUDIT_SEASON || '1';
 const EPISODE = process.env.AUDIT_EPISODE || '1';
 const TITLE_LABEL = process.env.AUDIT_TITLE || 'Re:Zero S1E1';
 const EXPECT_TITLE = process.env.AUDIT_EXPECT_TITLE || '';
-// Source 2 is registered but remains unqualified; default live audits cover only qualified lanes.
-const QUALIFIED_SOURCE_IDS = ['source-1', 'source-3', 'source-4', 'source-5'];
+// Source 2 passed its sampled live identity and relay-byte gates; defaults cover qualified lanes.
+const QUALIFIED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
 const AUDIT_SOURCES = (process.env.AUDIT_SOURCES || QUALIFIED_SOURCE_IDS.join(','))
   .split(',')
   .map((s) => s.trim())

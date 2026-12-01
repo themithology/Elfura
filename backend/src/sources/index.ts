@@ -15,10 +15,11 @@
  * tests.
  *
  * The active board has five numbered lanes: Citadel/RiveStream, MultiMovies,
- * Nxsha, Vidly, and the anime-episode adapter. Source 2 is integrated with
- * attribution but remains unqualified; Source 3–5 IDs remain unchanged. The
- * registry contains no numbered legacy-adapter imports; every source that can
- * serve traffic is declared below.
+ * Nxsha, Vidly, and the anime-episode adapter. Source 2's sampled live movie/TV
+ * identity and sealed-relay media-byte gates passed in GitHub Actions run
+ * 46722059704; availability remains title/upstream-dependent. Source 3–5 IDs
+ * remain unchanged. The registry contains no numbered legacy-adapter imports;
+ * every source that can serve traffic is declared below.
  *
  * Adding one, in order:
  *
@@ -72,8 +73,9 @@ export const APPROVED_SOURCES = [
     {
         id: 'source-2',
         envFlag: 'ELFURA_MULTIMOVIES_ENABLED',
-        // The provider is imported with permission and credited in THIRD-PARTY-NOTICES.md.
-        // Integration is in production; movie/TV identity and full relay qualification remain pending.
+        // The provider is used with permission and credited in THIRD-PARTY-NOTICES.md.
+        // Sampled live movie/TV identity and full-relay media-byte gates passed in
+        // GitHub Actions run 46722059704; this does not promise every title is available.
         create: (_fetchImpl?: typeof fetch) => createMultimoviesAdapter(),
         website: { name: 'MultiMovies (NAMA)', url: 'https://multimovies.wtf' },
         probes: [

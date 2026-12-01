@@ -189,6 +189,6 @@ assert.equal(invalidQueryProviderCalls, 0, 'invalid identities never reach upstr
 const originalTitle = await import('node:fs/promises').then(module => module.readFile(
   new URL('../../README.md', import.meta.url), 'utf8',
 ));
-assert.match(originalTitle, /Source 2[\s\S]*qualification remains incomplete/i);
+assert.match(originalTitle, /Source 2[\s\S]*passed the sampled live movie\/TV identity and full-relay media-byte gates/i);
 
 console.log('✓ Source 2 manifest, attribution, metadata handoff, candidate safety, and default/kill-switch contracts');

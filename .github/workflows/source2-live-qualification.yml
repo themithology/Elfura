@@ -1,8 +1,8 @@
 name: Source 2 live movie and TV qualification
 
-# Real-network qualification only. The Source 2 UI/status remains
-# QUALIFICATION PENDING until both matrix cases pass their exact identity and
-# sealed-relay media-byte gates. Fixture tests below validate helpers only.
+# Real-network qualification only. Source 2's sampled qualification requires
+# both matrix cases to pass their exact identity and sealed-relay media-byte
+# gates. Fixture tests below validate helpers only.
 on:
   workflow_dispatch:
   push:

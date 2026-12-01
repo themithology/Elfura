@@ -19,11 +19,11 @@ assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'sour
 const landingPage = fs.readFileSync(new URL('../../landing.html', import.meta.url), 'utf8');
 assert.match(landingPage, /data-service="source-5"/);
 assert.match(landingPage, /data-service="source-2"/);
-assert.match(landingPage, /Integrated · identity and relay qualification pending/);
-assert.match(landingPage, /data-service="source-2">QUALIFICATION PENDING/);
+assert.match(landingPage, /Qualified on live movie\/TV identity and full-relay media bytes/);
+assert.match(landingPage, /data-service="source-2">QUALIFIED/);
 const landingScript = fs.readFileSync(new URL('../../src/landing.ts', import.meta.url), 'utf8');
-assert.match(landingScript, /isQualificationPending = id === 'source-2'/,
-  'the public status panel must keep Source 2 marked pending instead of claiming it is operational');
+assert.match(landingScript, /isQualifiedSource2 = id === 'source-2'/,
+  'the public status panel must distinguish Source 2 qualification from a raw adapter count');
 
 // Removing a source must not relax provider-name filtering for the adapters
 // that remain active.

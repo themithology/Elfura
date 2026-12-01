@@ -4,8 +4,8 @@ name: Live verification of the active sources
 # sandbox. Each job uses a title measured for the adapters under test and verifies
 # actual manifest/segment bytes through the production stream relay. Candidate
 # counts alone are not a playback check; this also exercises Vidly's restricted
-# media-origin transport. Source 2 stays disabled here and has a dedicated
-# movie/TV identity-and-relay qualification workflow.
+# media-origin transport. Source 2's sampled live identity-and-relay gates run
+# in a dedicated workflow; this matrix keeps its title-specific cases isolated.
 
 on:
   workflow_dispatch:

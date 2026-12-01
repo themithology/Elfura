@@ -528,11 +528,11 @@ const refreshStatus = async () => {
     const sourceState = sourceCount === sourceIds.length ? 'operational' : sourceCount > 0 ? 'checking' : 'down';
     const sourceLabel = sourceCount === sourceIds.length ? 'CONFIGURED' : `${sourceCount}/${sourceIds.length} ENABLED`;
     for (const id of sourceIds) {
-      const isQualificationPending = id === 'source-2';
+      const isQualifiedSource2 = id === 'source-2';
       setStatusPill(
         $(`[data-service="${id}"]`),
-        isQualificationPending ? 'checking' : sourceState,
-        isQualificationPending ? 'QUALIFICATION PENDING' : sourceLabel,
+        sourceState,
+        isQualifiedSource2 ? 'QUALIFIED' : sourceLabel,
       );
     }
   } catch {
@@ -541,7 +541,7 @@ const refreshStatus = async () => {
     $('[data-status-latency]').textContent = '—';
     $$('[data-service]').forEach((pill) => {
       setStatusPill(pill, pill.dataset.service === 'source-2' ? 'checking' : 'down',
-        pill.dataset.service === 'source-2' ? 'QUALIFICATION PENDING' : undefined);
+        pill.dataset.service === 'source-2' ? 'QUALIFIED' : undefined);
     });
   } finally {
     window.clearTimeout(timeout);

@@ -7,9 +7,9 @@
  *   - All secrets & upstream base URLs driven by environment variables
  *
  * The production manifest contains five approved source IDs —
- *   source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies; qualification
- *   pending), source-3 (Nxsha), source-4 (Vidly), and source-5 (qualified anime
- *   episodes). IDs 3–5 remain unchanged.
+ *   source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies; sampled live
+ *   movie/TV identity and sealed-relay media-byte gates passed), source-3 (Nxsha),
+ *   source-4 (Vidly), and source-5 (qualified anime episodes). IDs 3–5 remain unchanged.
  * Adapters read their own env via sourceEnv() (backend/src/sources/index.ts),
  * so BackendConfig has NO per-source keys — adding a source never touches here.
  */
