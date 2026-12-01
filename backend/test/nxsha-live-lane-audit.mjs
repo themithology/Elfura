@@ -300,6 +300,12 @@ async function runCase(sample) {
     (candidate.probe.languages ?? []).length > 0);
   const stillUnknownCandidates = unknownClaimCandidates.filter(candidate =>
     !(candidate.probe.languages ?? []).length);
+  // `verifyAndFilterCandidatesDetailed` is budgeted and may leave a row
+  // unprobed in its window. The separate direct playback diagnostic checks the
+  // remaining candidates too; report its manifest language evidence separately
+  // so a probe-budget omission is not mistaken for a language-free stream.
+  const directManifestRecoveredUnknownCandidates = unknownClaimCandidates.filter(candidate =>
+    (candidate.playback?.manifestLanguages ?? []).length > 0);
   const candidateReportsByFingerprint = new Map(candidateReports.map(candidate => [candidate.fingerprint, candidate]));
   const unknownDubCandidates = candidateReports.filter(candidate => unknownDubFingerprints.has(candidate.fingerprint));
   const unknownDubWithoutProviderLanguage = unknownDubCandidates.filter(candidate =>
@@ -332,6 +338,9 @@ async function runCase(sample) {
     preservedAudioLabel: candidate.audioLabel ?? null,
     manifestStatus: candidate.probe.status,
     manifestLanguages: candidate.probe.languages,
+    directManifestStatus: candidate.playback?.manifest ?? 'unknown',
+    directManifestLanguages: candidate.playback?.manifestLanguages ?? [],
+    directPlaybackStatus: candidate.playback?.status ?? 'unknown',
     selectedForPlayback: candidate.selectedForPlayback,
   }));
   const languageSummary = {
@@ -346,6 +355,8 @@ async function runCase(sample) {
     unknownLanguageCandidates: unknownClaimCandidates.length,
     manifestRecoveredUnknown: manifestRecoveredUnknownCandidates.length,
     unknownAfterManifestProbe: stillUnknownCandidates.length,
+    directManifestRecoveredUnknown: directManifestRecoveredUnknownCandidates.length,
+    unknownAfterDirectManifestProbe: unknownClaimCandidates.length - directManifestRecoveredUnknownCandidates.length,
     unlabelledRows: laneEntries.reduce((sum, entry) => sum + (entry.unlabelledRows ?? 0), 0),
     rejectedRows: laneEntries.reduce((sum, entry) => sum + (entry.rejectedRows ?? 0), 0),
     multiAudioClaims: laneEntries.reduce((sum, entry) => sum + (entry.multiAudioClaims ?? 0), 0),
