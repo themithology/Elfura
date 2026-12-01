@@ -909,6 +909,12 @@ function manifestLanguages(manifest) {
   return { rows, languages: [...new Set(rows.map(row => row.language).filter(Boolean))] };
 }
 
+function hasVideoSegmentBytes(candidate) {
+  const result = candidate?.videoBytes;
+  const bytes = Number(result?.segmentBytes ?? result?.bytes ?? 0);
+  return candidate?.type === 'hls' && result?.valid === true && bytes > 0;
+}
+
 async function inspectRelayMediaPlaylist(base, raw, relativeTo, depth = 0) {
   if (depth > 2) return { valid: false, segmentBytes: 0, reason: 'playlist-depth-cap' };
   const response = await fetchRelay(base, raw, relativeTo, { Accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, */*' });
@@ -1178,6 +1184,10 @@ async function runSelfTest() {
   assert.equal(requestHeaders.has('x-forwarded-for'), false);
   assert.equal(titleLabelMatches({ title: 'Dead-End Job | S01 E01' }, sample), true);
   assert.equal(exactServerPath(new URL('https://embed.vidrift.net/embed/tv/289517/1/1'), sample), true);
+  assert.equal(hasVideoSegmentBytes({ type: 'hls', videoBytes: { valid: true, segmentBytes: 564 } }), true);
+  assert.equal(hasVideoSegmentBytes({ type: 'hls', videoBytes: { valid: true, bytes: 564 } }), true);
+  assert.equal(hasVideoSegmentBytes({ type: 'hls', videoBytes: { valid: false, segmentBytes: 564 } }), false);
+  assert.equal(hasVideoSegmentBytes({ type: 'mp4', videoBytes: { valid: true, bytes: 564 } }), false);
 
   const workers = Array.from({ length: 15 }, async (_, index) => {
     await acquireSlot();
@@ -1423,7 +1433,7 @@ async function run() {
     row.candidateCount > 0 && (row.watchConfigServerCount > 0 || row.serverResolutionMode === 'direct-fallback'));
   report.gates.safeAdapterCandidates = report.cases.length === CASES.length && report.cases.every(row => row.adapterCandidateCount > 0);
   report.gates.hlsManifest = allCandidates.some(candidate => candidate.type === 'hls' && candidate.manifestValid);
-  report.gates.videoSegments = allCandidates.some(candidate => candidate.type === 'hls' && candidate.videoBytes?.valid && candidate.videoBytes.bytes > 0);
+  report.gates.videoSegments = allCandidates.some(hasVideoSegmentBytes);
   report.gates.multiAudioTracks = allCandidates.some(candidate => candidate.type === 'hls' && candidate.audioRenditionCount >= 2 && candidate.distinctAudioLanguageCount >= 2);
   report.gates.multiAudioSegments = allCandidates.some(candidate => candidate.type === 'hls' && (candidate.audioSegmentLanguages || []).length >= 2);
   report.gates.audioLanguagesFromManifest = allCandidates.some(candidate => candidate.type === 'hls' &&
