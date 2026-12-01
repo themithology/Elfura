@@ -7,9 +7,17 @@
  * without registering MovieBox in production. The upstream API and media probes
  * are capped, use anonymous guest access, and never save/log raw media URLs or
  * tokens. Media-body reads stop after 1 KiB.
+ *
+ * Protocol research references: mesamirh/MovieBox-Tui at b93f4fc25f1beff202f46aa26c5f7900a4cac756
+ * (MIT OR Apache-2.0) documents signed mobile BFF requests, resource detectors, and
+ * exact-episode resource recovery; Zenda-Cross/vega-providers at d7426e3084372dac992fdffd9141e7e1d598d1e9
+ * documents officialmoviebox.com play headers; iamsherman1234/WebStreamrMBG at
+ * 89dae089ed2ad2bee6ca69eef1a22070b42ac74e documents the H5 /subject/download response
+ * shape, signed /bt/ URLs, and videodownloader.site referer. This probe adapts those
+ * findings for diagnosis; it intentionally does not spoof X-Forwarded-For or use credentials.
  */
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt } from 'node:crypto';
 import dns from 'node:dns/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +31,19 @@ import { approvedSourceIds } from '../../dist/backend/sources/index.js';
 
 const API_BASE = 'https://h5-api.aoneroom.com/wefeed-h5api-bff';
 const API_SITE = 'https://moviebox.ph';
+const WEB_PLAYER_ORIGIN = 'https://officialmoviebox.com';
+const MOBILE_API_HOSTS = [
+  'https://api6.aoneroom.com',
+  'https://api5.aoneroom.com',
+  'https://api4.aoneroom.com',
+  'https://api4sg.aoneroom.com',
+  'https://api3.aoneroom.com',
+  'https://api6sg.aoneroom.com',
+  'https://api.inmoviebox.com',
+];
+const MOBILE_USER_AGENT = 'com.community.oneroom/50020121 (Linux; U; Android 13; en_US; 23078RKD5C; Build/TQ2A.230405.003; Cronet/135.0.7012.3)';
+const MOBILE_SIGNING_KEY = Buffer.from('efa891974eecd3148df63aa611602defd101259ba521022c57ae0566bd8e', 'hex');
+const MOBILE_CERT_SHA256 = '03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410';
 const DOWNLOAD_REFERER = 'https://videodownloader.site/';
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const API_TIMEOUT_MS = 8_000;
@@ -33,6 +54,9 @@ const MAX_API_JSON_BYTES = 1_500_000;
 const MAX_MANIFEST_BYTES = 512 * 1024;
 const MAX_MEDIA_SAMPLE_BYTES = 1_024;
 const MAX_ROWS_PER_ROUTE = 2;
+const MAX_DOWNLOAD_ROWS = 4;
+const MAX_MEDIA_PROBE_CONCURRENCY = 4;
+const MAX_RESOURCE_POSITION_RECOVERIES = 2;
 const TEST_SOURCE_ID = 'source-2';
 
 const samples = [
@@ -50,16 +74,21 @@ const report = {
   runtimeSourceIds: [],
   guestTokenStatus: 0,
   guestTokenIssued: false,
+  mobileVisitorStatus: 0,
+  mobileVisitorTokenIssued: false,
+  mobileApiHostIndex: null,
   playerDomainStatus: 0,
   playerDomainUsable: false,
   cases: [],
   gates: {
     movieDiscovery: false,
     tvEpisodeDiscovery: false,
+    signedCdnUrls: false,
     directMediaBytes: false,
     elfuraRegistry: false,
     elfuraRelay: false,
     browserPlayback: false,
+    runtimeWithinTolerance: false,
     passed: false,
   },
 };
@@ -69,6 +98,24 @@ function safeErrorName(error) {
   return /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(name) ? name : 'Error';
 }
 
+async function attemptRequest(work) {
+  try { return { ...(await work()), error: '' }; }
+  catch (error) { return { status: 0, json: null, error: safeErrorName(error) }; }
+}
+
+async function mapConcurrent(items, concurrency, work) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const workers = Math.min(items.length, Math.max(1, Math.floor(concurrency)));
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await work(items[index], index);
+    }
+  }));
+  return results;
+}
+
 function sha256(value) {
   return createHash('sha256').update(String(value)).digest('hex');
 }
@@ -76,6 +123,14 @@ function sha256(value) {
 function apiUrl(endpoint, params = {}) {
   const url = new URL(`${API_BASE.replace(/\/+$/, '')}/${String(endpoint).replace(/^\/+/, '')}`);
   url.searchParams.set('host', 'moviebox.ph');
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
+  }
+  return url;
+}
+
+function h5ApiUrl(endpoint, params = {}) {
+  const url = new URL(`${API_BASE.replace(/\/+$/, '')}/${String(endpoint).replace(/^\/+/, '')}`);
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
@@ -157,6 +212,26 @@ async function apiRequest(endpoint, { method = 'GET', params = {}, headers = {},
   return { status: response.status, json };
 }
 
+async function h5ApiRequest(endpoint, { method = 'GET', params = {}, headers = {}, body, signal } = {}) {
+  const response = await fetch(h5ApiUrl(endpoint, params), {
+    method,
+    headers: {
+      'User-Agent': USER_AGENT,
+      Accept: 'application/json',
+      'X-Client-Info': '{"timezone":"UTC"}',
+      Referer: DOWNLOAD_REFERER,
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...headers,
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    redirect: 'manual',
+    signal: signal ?? AbortSignal.timeout(API_TIMEOUT_MS),
+  });
+  const json = response.ok ? await boundedJson(response) : null;
+  if (!response.ok) await response.body?.cancel().catch(() => {});
+  return { status: response.status, json };
+}
+
 async function obtainGuestToken() {
   const response = await fetch(apiUrl('/home'), {
     headers: {
@@ -197,6 +272,140 @@ function apiHeaders(token) {
   };
 }
 
+function md5Hex(value) {
+  return createHash('md5').update(value).digest('hex');
+}
+
+function randomUuid() {
+  const bytes = randomBytes(16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function mobileBuildTag(timestampMs) {
+  const stamp = `${Math.floor(timestampMs / 1000)}${String(timestampMs % 1000).padStart(3, '0')}000${randomInt(0, 1000)}`;
+  return `${stamp}.${md5Hex(`${MOBILE_CERT_SHA256}oneroom${stamp}`)}`;
+}
+
+function mobileSortedQuery(url) {
+  const grouped = new Map();
+  for (const [key, value] of url.searchParams) {
+    const values = grouped.get(key) || [];
+    values.push(value);
+    grouped.set(key, values);
+  }
+  return [...grouped.keys()].sort().flatMap((key) => grouped.get(key).map((value) => `${key}=${value}`)).join('&');
+}
+
+function mobileSignature(method, url, body, timestampMs) {
+  const query = mobileSortedQuery(url);
+  const canonicalUrl = query ? `${url.pathname}?${query}` : url.pathname;
+  const bodyBytes = body === null ? null : Buffer.from(body);
+  const bodyLength = bodyBytes ? String(bodyBytes.length) : '';
+  const bodyHash = bodyBytes ? md5Hex(bodyBytes.subarray(0, 102_400)) : '';
+  const canonical = [method.toUpperCase(), 'application/json', 'application/json', bodyLength,
+    String(timestampMs), bodyHash, canonicalUrl].join('\n');
+  const signature = createHmac('md5', MOBILE_SIGNING_KEY).update(canonical).digest('base64');
+  return `${timestampMs}|2|${signature}`;
+}
+
+function mobileClientInfo(timestampMs, build) {
+  return JSON.stringify({
+    package_name: 'com.community.oneroom',
+    version_name: '4.0.01.0813.03',
+    version_code: 50020121,
+    os: 'android',
+    os_version: '13',
+    install_ch: 'ps',
+    device_id: randomBytes(16).toString('hex'),
+    install_store: 'ps',
+    gaid: randomUuid(),
+    brand: 'Redmi',
+    model: '23078RKD5C',
+    system_language: 'en',
+    net: 'NETWORK_WIFI',
+    region: 'IN',
+    timezone: 'Asia/Kolkata',
+    sp_code: '40401',
+    'X-Play-Mode': '2',
+    'X-Client-Build': build,
+  });
+}
+
+function mobileSignedHeaders(method, url, body, token) {
+  const timestampMs = Date.now();
+  const timestamp = String(timestampMs);
+  const reversedTimestamp = [...timestamp].reverse().join('');
+  const clientToken = `${timestamp},${md5Hex(reversedTimestamp)}`;
+  const build = mobileBuildTag(timestampMs);
+  const headers = {
+    'User-Agent': MOBILE_USER_AGENT,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'X-Client-Token': clientToken,
+    'X-TR-Signature': mobileSignature(method, url, body, timestampMs),
+    'X-Client-Build': build,
+    'X-Client-Info': mobileClientInfo(timestampMs, build),
+    'X-Client-Status': '0',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+let mobileHostCursor = 0;
+async function mobileRequest(endpoint, { method = 'GET', body, token = '', signal } = {}) {
+  const serializedBody = body === undefined ? null : JSON.stringify(body);
+  const retryableStatuses = new Set([403, 406, 407, 429, 500, 502, 503, 504]);
+  let last = { status: 0, json: null, hostIndex: null, attempts: 0, error: '' };
+  const attempts = Math.min(4, MOBILE_API_HOSTS.length);
+  for (let offset = 0; offset < attempts; offset++) {
+    const hostIndex = (mobileHostCursor + offset) % MOBILE_API_HOSTS.length;
+    const url = new URL(`/wefeed-mobile-bff/${String(endpoint).replace(/^\/+/, '')}`, MOBILE_API_HOSTS[hostIndex]);
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: mobileSignedHeaders(method, url, serializedBody, token),
+        ...(serializedBody === null ? {} : { body: serializedBody }),
+        redirect: 'manual',
+        signal: signal ?? AbortSignal.timeout(API_TIMEOUT_MS),
+      });
+      const json = response.ok ? await boundedJson(response) : null;
+      if (!response.ok) await response.body?.cancel().catch(() => {});
+      let xUserToken = '';
+      const rawXUser = response.headers.get('x-user') || '';
+      if (rawXUser.length <= 16_384) {
+        try {
+          const parsed = JSON.parse(rawXUser);
+          xUserToken = typeof parsed?.token === 'string' ? parsed.token : '';
+        } catch { /* never log upstream auth headers */ }
+      }
+      last = { status: response.status, json, xUserToken, hostIndex, attempts: offset + 1, error: '' };
+      if (retryableStatuses.has(response.status)) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        continue;
+      }
+      mobileHostCursor = hostIndex;
+      return last;
+    } catch (error) {
+      last = { status: 0, json: null, xUserToken: '', hostIndex, attempts: offset + 1, error: safeErrorName(error) };
+    }
+  }
+  mobileHostCursor = (mobileHostCursor + 1) % MOBILE_API_HOSTS.length;
+  return last;
+}
+
+async function obtainMobileGuestToken() {
+  const response = await mobileRequest('/user-api/visitor-login', { method: 'POST', body: {} });
+  const data = unwrapData(response.json);
+  const candidate = typeof data.token === 'string' ? data.token
+    : typeof response.json?.token === 'string' ? response.json.token
+      : response.xUserToken || '';
+  const token = /^[A-Za-z0-9._~-]{16,8192}$/.test(candidate) ? candidate : '';
+  return { ...response, token };
+}
+
 function unwrapData(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
   const data = payload.data;
@@ -230,7 +439,10 @@ function normalizeTitle(value) {
 }
 
 function baseSeriesTitle(value) {
-  return String(value ?? '').replace(/\s+S\d{1,3}$/i, '').trim();
+  return String(value ?? '')
+    .replace(/\s+(?:S\d{1,3}|Season\s+\d{1,3}|Series\s+\d{1,3})$/i, '')
+    .replace(/\s*[-–:]\s*(?:Season|Series)\s+\d{1,3}$/i, '')
+    .trim();
 }
 
 function rowYear(item) {
@@ -269,6 +481,28 @@ function chooseExactItem(items, meta, sample) {
   return { item: null, match: exact.length > 1 ? 'ambiguous-exact-title' : 'exact-title-year-mismatch' };
 }
 
+function searchResultPreview(items) {
+  return items.slice(0, 8).map((item) => {
+    const rawType = item?.subjectType ?? item?.stype ?? null;
+    return {
+      title: String(item?.title ?? item?.name ?? '').slice(0, 100),
+      type: rawType === null ? '' : String(rawType).slice(0, 20),
+      year: rowYear(item),
+    };
+  });
+}
+
+function apiMessageKind(payload) {
+  const data = unwrapData(payload);
+  const message = String(payload?.message ?? data.message ?? '').toLowerCase();
+  if (!message) return '';
+  if (/^(?:ok|success)$/.test(message)) return 'ok';
+  if (/no content|not found/.test(message)) return 'no-content-or-not-found';
+  if (/limit|restrict|blocked/.test(message)) return 'limited-or-restricted';
+  if (/resource|stream/.test(message)) return 'resource-or-stream-message';
+  return 'other-message';
+}
+
 function normalizePlayerDomain(payload) {
   const data = unwrapData(payload);
   const raw = typeof data === 'string'
@@ -296,6 +530,62 @@ function playerPageReferer(origin, item, sample) {
   return page.href;
 }
 
+function officialWebPlayReferer(item, sample) {
+  const page = new URL(`/movies/${String(item.detailPath).replace(/^\/+/, '')}`, WEB_PLAYER_ORIGIN);
+  page.searchParams.set('id', String(item.subjectId));
+  page.searchParams.set('type', '/movie/detail');
+  page.searchParams.set('detailSe', sample.type === 'tv' ? String(sample.season) : '');
+  page.searchParams.set('detailEp', sample.type === 'tv' ? String(sample.episode) : '');
+  page.searchParams.set('lang', 'en');
+  return page.href;
+}
+
+async function officialWebPlayRequest(item, sample) {
+  const url = new URL('/wefeed-h5api-bff/subject/play', WEB_PLAYER_ORIGIN);
+  url.searchParams.set('subjectId', String(item.subjectId));
+  url.searchParams.set('detailPath', String(item.detailPath));
+  if (sample.type === 'tv') {
+    url.searchParams.set('se', String(sample.season));
+    url.searchParams.set('ep', String(sample.episode));
+  }
+  const referer = officialWebPlayReferer(item, sample);
+  const response = await fetch(url, {
+    headers: {
+      Cookie: 'token=',
+      Accept: 'application/json',
+      'User-Agent': USER_AGENT,
+      'x-client-info': '{"timezone":"Asia/Colombo"}',
+      'x-source': '',
+      Referer: referer,
+    },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+  });
+  const json = response.ok ? await boundedJson(response) : null;
+  if (!response.ok) await response.body?.cancel().catch(() => {});
+  return { status: response.status, json, referer };
+}
+
+function mediaUrlEvidence(url) {
+  const pathClass = /^\/bt\/[^/]+\.mp4$/i.test(url.pathname) ? 'bt'
+    : /^\/resource\/[^/]+\.mp4$/i.test(url.pathname) ? 'resource'
+      : /\.m3u8(?:$)/i.test(url.pathname) ? 'hls'
+        : /\.mpd(?:$)/i.test(url.pathname) ? 'dash' : 'other';
+  const signatures = url.searchParams.getAll('sign');
+  const timestamps = url.searchParams.getAll('t');
+  const signPresent = signatures.length === 1 && signatures[0].length > 0 && signatures[0].length <= 512 && !/\s/.test(signatures[0]);
+  const timestampPresent = timestamps.length === 1 && /^\d{9,13}$/.test(timestamps[0]);
+  const signedQueryValid = signPresent && timestampPresent;
+  const hakunaymatataCdnHost = url.hostname.toLowerCase().endsWith('.hakunaymatata.com');
+  return {
+    pathClass,
+    signPresent,
+    timestampPresent,
+    signedQueryValid,
+    signedBtUrl: pathClass === 'bt' && signedQueryValid && hakunaymatataCdnHost,
+  };
+}
+
 function mediaRows(payload, route) {
   const data = unwrapData(payload);
   const values = route === 'play'
@@ -311,7 +601,7 @@ function mediaRows(payload, route) {
     const rawUrl = typeof row.url === 'string' ? row.url : '';
     let url;
     try { url = new URL(rawUrl); } catch { return []; }
-    if (!isPublicMediaUrl(url.href) || seen.has(url.href)) return [];
+    if (!isPublicMediaUrl(url.href) || seen.has(url.href) || isDeprecationUrl(url.href)) return [];
     seen.add(url.href);
     const format = [row.format, row.type, row.fileType, row.extension, row.fileName, row.name]
       .filter((value) => value !== undefined && value !== null)
@@ -325,12 +615,94 @@ function mediaRows(payload, route) {
     const resolutionRaw = row.resolutions ?? row.resolution ?? row.quality;
     const resolutionMatch = String(resolutionRaw ?? '').match(/(?:^|\D)(2160|1440|1080|720|576|480|360|240)p?(?:\D|$)/i);
     const resolution = Number(resolutionMatch?.[1] ?? resolutionRaw);
+    const duration = Number(row.duration);
     return [{
       url: url.href,
       type,
       resolution: Number.isSafeInteger(resolution) && resolution > 0 ? resolution : null,
+      durationSec: Number.isFinite(duration) && duration > 0 ? duration : null,
+      ...mediaUrlEvidence(url),
     }];
   });
+}
+
+function mobileCandidateRows(payload, route, sample) {
+  const data = unwrapData(payload);
+  let rows = [];
+  if (route === 'mobile-detector') {
+    for (const detector of Array.isArray(data.resourceDetectors) ? data.resourceDetectors : []) {
+      const resolutions = Array.isArray(detector?.resolutionList) ? detector.resolutionList : [];
+      if (resolutions.length) {
+        rows.push(...resolutions);
+      } else if (typeof detector?.downloadUrl === 'string') {
+        rows.push({
+          ...detector,
+          resourceLink: detector.downloadUrl,
+          se: 0,
+          ep: 0,
+        });
+      }
+    }
+  } else if (route === 'mobile-play-info') {
+    rows = [
+      ...(Array.isArray(data.streams) ? data.streams : []),
+      ...(Array.isArray(data.hls) ? data.hls : []),
+      ...(Array.isArray(data.dash) ? data.dash : []),
+    ];
+  } else if (route === 'mobile-resource') {
+    rows = Array.isArray(data.list) ? data.list : Array.isArray(payload) ? payload : [];
+  }
+
+  const seen = new Set();
+  return rows.flatMap((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || row.vipLocked === true) return [];
+    const hasSeason = row.se !== undefined || row.season !== undefined;
+    const hasEpisode = row.ep !== undefined || row.episode !== undefined;
+    const season = Number(row.se ?? row.season ?? 0);
+    const episode = Number(row.ep ?? row.episode ?? 0);
+    const routeRequiresEpisodeIdentity = route === 'mobile-detector' || route === 'mobile-resource';
+    if (sample.type === 'tv') {
+      if ((hasSeason && season !== sample.season) || (hasEpisode && episode !== sample.episode)) return [];
+      if (routeRequiresEpisodeIdentity && (!hasSeason || !hasEpisode || season !== sample.season || episode !== sample.episode)) return [];
+    } else if (routeRequiresEpisodeIdentity && (season !== 0 || episode !== 0)) return [];
+    const rawUrl = typeof row.url === 'string' ? row.url
+      : typeof row.resourceLink === 'string' ? row.resourceLink
+        : typeof row.downloadUrl === 'string' ? row.downloadUrl : '';
+    let url;
+    try { url = new URL(rawUrl); } catch { return []; }
+    if (!isPublicMediaUrl(url.href) || seen.has(url.href) || isDeprecationUrl(url.href)) return [];
+    seen.add(url.href);
+    const format = [row.format, row.type, row.fileType, row.extension, row.fileName, row.name]
+      .filter((value) => value !== undefined && value !== null)
+      .map((value) => String(value)).join(' ').toLowerCase();
+    const type = /\.m3u8(?:[?#]|$)/i.test(url.href) || /\b(?:hls|m3u8)\b/i.test(format) ? 'hls'
+      : /\.mpd(?:[?#]|$)/i.test(url.href) || /\b(?:dash|mpd)\b/i.test(format) ? 'dash'
+        : /\.mp4(?:[?#]|$)/i.test(url.href) || /\b(?:mp4|video)\b/i.test(format) ? 'mp4' : 'unknown';
+    const resolutionRaw = row.resolutions ?? row.resolution ?? row.quality;
+    const resolutionMatch = String(resolutionRaw ?? '').match(/(?:^|\D)(2160|1440|1080|720|576|480|360|240)p?(?:\D|$)/i);
+    const resolution = Number(resolutionMatch?.[1] ?? resolutionRaw);
+    const requestHeaders = { 'User-Agent': MOBILE_USER_AGENT };
+    const signCookie = typeof row.signCookie === 'string' && row.signCookie.length <= 4096 ? row.signCookie : '';
+    if (signCookie && type !== 'mp4') {
+      requestHeaders.Cookie = signCookie;
+      requestHeaders.Referer = 'https://sportslive.wine/';
+    }
+    const duration = Number(row.duration);
+    return [{
+      url: url.href,
+      type,
+      resolution: Number.isSafeInteger(resolution) && resolution > 0 ? resolution : null,
+      durationSec: Number.isFinite(duration) && duration > 0 ? duration : null,
+      ...mediaUrlEvidence(url),
+      route,
+      requestHeaders,
+      signCookie,
+    }];
+  });
+}
+
+function isDeprecationUrl(rawUrl) {
+  return /(?:\/notice\.mp4|1c7de0bd3393702d9191801f15f88f8d|9a0461bc39da389663bf3dbb17091d3f|b164fbfb4347792950bdfbfb563d39d9)/i.test(rawUrl);
 }
 
 function contentKind(contentType) {
@@ -712,17 +1084,25 @@ async function inspectCandidate(candidate) {
   const origin = new URL(candidate.url).origin;
   const mediaReferer = candidate.route === 'download' ? DOWNLOAD_REFERER : candidate.pageReferer;
   const headers = {
-    'User-Agent': USER_AGENT,
+    'User-Agent': candidate.requestHeaders?.['User-Agent'] || USER_AGENT,
     Accept: '*/*',
-    Referer: mediaReferer,
-    Origin: new URL(mediaReferer).origin || origin,
+    ...(candidate.requestHeaders || {}),
   };
+  if (!candidate.requestHeaders && mediaReferer) {
+    headers.Referer = mediaReferer;
+    if (candidate.route !== 'download') headers.Origin = new URL(mediaReferer).origin || origin;
+  }
   if (!await hasPublicIpv4(candidate.url)) {
     return {
       report: {
         route: candidate.route,
         type: candidate.type,
         resolution: candidate.resolution,
+        pathClass: candidate.pathClass || 'other',
+        signPresent: !!candidate.signPresent,
+        timestampPresent: !!candidate.timestampPresent,
+        signedQueryValid: !!candidate.signedQueryValid,
+        signedBtUrl: !!candidate.signedBtUrl,
         status: 0,
         result: 'public-ipv4-dns-check-failed',
         bytes: 0,
@@ -768,6 +1148,12 @@ async function inspectCandidate(candidate) {
       route: candidate.route,
       type,
       resolution: candidate.resolution,
+      durationSec: candidate.durationSec ?? null,
+      pathClass: candidate.pathClass || 'other',
+      signPresent: !!candidate.signPresent,
+      timestampPresent: !!candidate.timestampPresent,
+      signedQueryValid: !!candidate.signedQueryValid,
+      signedBtUrl: !!candidate.signedBtUrl,
       status,
       rangeStatus: sampled.rangeStatus ?? null,
       noRangeStatus: sampled.noRangeStatus ?? null,
@@ -1241,11 +1627,46 @@ function makeCase(sample) {
     tmdbMetadata: 'not-run',
     searchStatus: 0,
     searchResultCount: 0,
+    searchResultPreview: [],
+    searchApiCode: null,
+    searchApiMessage: '',
+    webIdentityMatch: 'not-run',
     identityMatch: 'not-run',
+    identitySource: 'not-run',
     playStatus: 0,
+    playApiCode: null,
+    playApiMessage: '',
     playCandidateCount: 0,
     downloadStatus: 0,
+    downloadApiCode: null,
+    downloadApiMessage: '',
     downloadCandidateCount: 0,
+    downloadSignedCandidateCount: 0,
+    downloadSignedBtCandidateCount: 0,
+    officialWebPlay: { status: 0, apiCode: null, apiMessage: '', candidateCount: 0 },
+    signedBtCandidateCount: 0,
+    mobile: {
+      searchStatus: 0,
+      searchResultCount: 0,
+      identityMatch: 'not-run',
+      resultPreview: [],
+      detailsStatus: 0,
+      resourceDetectorCount: 0,
+      detectorCandidateCount: 0,
+      playInfoStatus: 0,
+      playInfoCandidateCount: 0,
+      resourceStatus: 0,
+      resourceItemCount: 0,
+      resourceCandidateCount: 0,
+      resourcePositionStatus: 0,
+      resourcePositionAttemptCount: 0,
+      resourcePositionStatuses: [],
+      recoveredCandidateCount: 0,
+      signedCandidateCount: 0,
+      signedBtCandidateCount: 0,
+      candidateCount: 0,
+      error: '',
+    },
     directCandidates: [],
     resolver: {
       httpStatus: 0,
@@ -1261,6 +1682,7 @@ function makeCase(sample) {
     browser: null,
     gates: {
       discovery: false,
+      signedCdnUrl: false,
       mediaBytes: false,
       registry: false,
       relay: false,
@@ -1270,6 +1692,175 @@ function makeCase(sample) {
     },
     elapsedMs: 0,
   };
+}
+
+function mobileResourceEndpoint(subjectId, sample) {
+  const params = new URLSearchParams({
+    subjectId,
+    page: '1',
+    perPage: '20',
+    all: '0',
+    startPosition: '1',
+    endPosition: '1',
+    pagerMode: '2',
+    resolution: '0',
+    se: String(sample.type === 'tv' ? sample.season : 0),
+    epFrom: String(sample.type === 'tv' ? sample.episode : 0),
+    epTo: String(sample.type === 'tv' ? sample.episode : 0),
+    isVip: 'true',
+  });
+  return `/subject-api/resource/v2?${params}`;
+}
+
+function mobilePlayInfoEndpoint(subjectId, sample) {
+  const params = new URLSearchParams({ subjectId });
+  if (sample.type === 'tv') {
+    params.set('se', String(sample.season));
+    params.set('ep', String(sample.episode));
+  }
+  return `/subject-api/play-info/v2?${params}`;
+}
+
+function mobileResourcePositionEndpoint(subjectId, resourceId, failUrl) {
+  const params = new URLSearchParams({
+    subjectId,
+    resourceId,
+    failUrl,
+    failCode: '404',
+    resourceNum: '0',
+    isVip: 'true',
+  });
+  return `/subject-api/resource-position/v2?${params}`;
+}
+
+function appendCandidateInputs(target, seenUrls, rows, route, sample, extras = {}, maxRows = MAX_ROWS_PER_ROUTE) {
+  let accepted = 0;
+  for (const media of rows) {
+    if (accepted >= maxRows || seenUrls.has(media.url)) continue;
+    seenUrls.add(media.url);
+    target.push({
+      ...media,
+      route,
+      ...extras,
+      key: `moviebox-${sample.type}-${sha256(`${route}:${media.url}`).slice(0, 20)}`,
+      rank: target.length,
+    });
+    accepted++;
+  }
+  return accepted;
+}
+
+function exactMobileResourcePositionRows(payload, original, sample) {
+  const data = unwrapData(payload);
+  const items = Array.isArray(data.list) ? data.list : [];
+  const resourceId = String(original?.resourceId ?? '');
+  if (!resourceId) return [];
+  const matching = items.filter((item) => {
+    if (String(item?.resourceId ?? item?.id ?? '') !== resourceId) return false;
+    const season = Number(item?.se ?? item?.season ?? 0);
+    const episode = Number(item?.ep ?? item?.episode ?? 0);
+    if (sample.type === 'tv' && (season !== sample.season || episode !== sample.episode)) return false;
+    if (sample.type === 'movie' && (season !== 0 || episode !== 0)) return false;
+    const url = String(item?.resourceLink ?? item?.url ?? '');
+    return url && !isDeprecationUrl(url);
+  });
+  return mobileCandidateRows({ list: matching }, 'mobile-resource', sample);
+}
+
+function safeMovieBoxId(value) {
+  if (typeof value === 'string' && /^\d{1,32}$/.test(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+  return '';
+}
+
+async function findMobileExactItem(metadata, sample, context, row) {
+  if (!context.mobileToken) {
+    row.mobile.identityMatch = 'mobile-visitor-token-unavailable';
+    return null;
+  }
+  const response = await mobileRequest('/subject-api/search/v2', {
+    method: 'POST',
+    body: { keyword: metadata.rawTitle || metadata.title, page: 1, perPage: 15, subjectType: 0 },
+    token: context.mobileToken,
+  });
+  row.mobile.searchStatus = response.status;
+  const items = searchItems(response.json);
+  row.mobile.searchResultCount = items.length;
+  row.mobile.resultPreview = searchResultPreview(items);
+  const chosen = chooseExactItem(items, metadata, sample);
+  row.mobile.identityMatch = chosen.match;
+  if (response.error && !row.mobile.error) row.mobile.error = response.error;
+  return chosen.item;
+}
+
+async function inspectMobileRoutes(subjectId, sample, context, row) {
+  if (!context.mobileToken || !subjectId) return { candidateRows: [], items: [] };
+  const detailsEndpoint = `/subject-api/get?subjectId=${encodeURIComponent(subjectId)}`;
+  const requests = await Promise.all([
+    mobileRequest(detailsEndpoint, { token: context.mobileToken }),
+    mobileRequest(mobilePlayInfoEndpoint(subjectId, sample), { token: context.mobileToken }),
+    mobileRequest(mobileResourceEndpoint(subjectId, sample), { token: context.mobileToken }),
+  ]);
+  const [details, playInfo, resources] = requests;
+  row.mobile.detailsStatus = details.status;
+  row.mobile.playInfoStatus = playInfo.status;
+  row.mobile.resourceStatus = resources.status;
+  for (const response of requests) {
+    if (response.error && !row.mobile.error) row.mobile.error = response.error;
+  }
+
+  const detailsData = unwrapData(details.json);
+  const detectors = Array.isArray(detailsData.resourceDetectors) ? detailsData.resourceDetectors : [];
+  row.mobile.resourceDetectorCount = detectors.length;
+  const detectorRows = mobileCandidateRows(details.json, 'mobile-detector', sample);
+  row.mobile.detectorCandidateCount = detectorRows.length;
+  const playInfoRows = mobileCandidateRows(playInfo.json, 'mobile-play-info', sample);
+  row.mobile.playInfoCandidateCount = playInfoRows.length;
+
+  const resourceData = unwrapData(resources.json);
+  const items = Array.isArray(resourceData.list) ? resourceData.list : [];
+  row.mobile.resourceItemCount = items.length;
+  const resourceRows = mobileCandidateRows(resources.json, 'mobile-resource', sample);
+  row.mobile.resourceCandidateCount = resourceRows.length;
+  const recoveredRows = [];
+  const seenRecoveries = new Set();
+  const failedItems = items.filter((item) => {
+    const resourceId = safeMovieBoxId(item?.resourceId ?? item?.id);
+    const failUrl = String(item?.resourceLink ?? item?.url ?? '');
+    let parsed;
+    try { parsed = new URL(failUrl); } catch { return false; }
+    const season = Number(item?.se ?? item?.season ?? 0);
+    const episode = Number(item?.ep ?? item?.episode ?? 0);
+    const exactEpisode = sample.type === 'tv'
+      ? season === sample.season && episode === sample.episode
+      : season === 0 && episode === 0;
+    const key = `${resourceId}:${failUrl}`;
+    if (!resourceId || !exactEpisode || !isDeprecationUrl(failUrl) || !isPublicMediaUrl(parsed.href) || seenRecoveries.has(key)) return false;
+    seenRecoveries.add(key);
+    return true;
+  }).slice(0, MAX_RESOURCE_POSITION_RECOVERIES);
+
+  for (const original of failedItems) {
+    const resourceId = safeMovieBoxId(original?.resourceId ?? original?.id);
+    const failUrl = String(original?.resourceLink ?? original?.url ?? '');
+    const response = await mobileRequest(
+      mobileResourcePositionEndpoint(subjectId, resourceId, failUrl),
+      { token: context.mobileToken },
+    );
+    row.mobile.resourcePositionAttemptCount++;
+    row.mobile.resourcePositionStatus = response.status;
+    row.mobile.resourcePositionStatuses.push(response.status);
+    if (response.error && !row.mobile.error) row.mobile.error = response.error;
+    const recovered = exactMobileResourcePositionRows(response.json, { ...original, resourceId }, sample);
+    row.mobile.recoveredCandidateCount += recovered.length;
+    recoveredRows.push(...recovered);
+  }
+
+  const candidateRows = [...detectorRows, ...playInfoRows, ...resourceRows, ...recoveredRows];
+  row.mobile.candidateCount = candidateRows.length;
+  row.mobile.signedCandidateCount = candidateRows.filter((candidate) => candidate.signedQueryValid).length;
+  row.mobile.signedBtCandidateCount = candidateRows.filter((candidate) => candidate.signedBtUrl).length;
+  return { candidateRows, items };
 }
 
 async function inspectSample(sample, context) {
@@ -1291,77 +1882,124 @@ async function inspectSample(sample, context) {
     if (!expectedTitle || !expectedYear) return row;
 
     const subjectType = sample.type === 'movie' ? 1 : 2;
-    const search = await apiRequest('/subject/search', {
+    const search = await attemptRequest(() => h5ApiRequest('/subject/search', {
       method: 'POST',
-      headers: apiHeaders(context.guestToken),
-      body: { keyword: expectedTitle, page: 1, perPage: 20, subjectType },
-    });
+      body: { keyword: expectedTitle, page: 1, perPage: 24, subjectType },
+    }));
     row.searchStatus = search.status;
+    row.searchError = search.error || '';
     const items = searchItems(search.json);
     row.searchResultCount = items.length;
+    row.searchResultPreview = searchResultPreview(items);
+    row.searchApiCode = Number.isFinite(Number(search.json?.code)) ? Number(search.json.code) : null;
+    row.searchApiMessage = apiMessageKind(search.json);
     const chosen = chooseExactItem(items, metadata, sample);
-    row.identityMatch = chosen.match;
-    if (!chosen.item) return row;
+    row.webIdentityMatch = chosen.match;
 
-    const item = chosen.item;
-    if (!/^\d{1,32}$/.test(String(item.subjectId ?? '')) ||
-        typeof item.detailPath !== 'string' || !item.detailPath.trim() || item.detailPath.length > 512 ||
-        /[\u0000-\u001f\u007f]/.test(item.detailPath)) {
+    let item = chosen.item;
+    let identitySource = item ? 'h5-web' : 'not-found';
+    let mobileItem = null;
+    try {
+      mobileItem = await findMobileExactItem(metadata, sample, context, row);
+    } catch (error) {
+      if (!row.mobile.error) row.mobile.error = safeErrorName(error);
+    }
+    if (!item && mobileItem) {
+      item = mobileItem;
+      identitySource = 'mobile-bff';
+    }
+    row.identitySource = identitySource;
+    row.identityMatch = item ? (identitySource === 'h5-web' ? chosen.match : row.mobile.identityMatch)
+      : identityMatchPassed(chosen.match) ? chosen.match : row.mobile.identityMatch;
+    if (!item) return row;
+
+    const subjectId = safeMovieBoxId(item.subjectId);
+    if (!subjectId || typeof item.detailPath !== 'string' || !item.detailPath.trim() ||
+        item.detailPath.length > 512 || /[\u0000-\u001f\u007f]/.test(item.detailPath)) {
       row.identityMatch = 'unsafe-or-incomplete-subject-metadata';
       return row;
     }
-    const pageReferer = playerPageReferer(context.playerOrigin, item, sample);
-    const play = await apiRequest('/subject/play', {
-      params: {
-        subjectId: item.subjectId,
-        se: sample.season,
-        ep: sample.episode,
-        detailPath: item.detailPath,
-        streamSignType: 1,
-      },
-      headers: { ...apiHeaders(context.guestToken), Referer: pageReferer },
-    });
+    const selectedItem = { ...item, subjectId };
+    const pageReferer = playerPageReferer(context.playerOrigin, selectedItem, sample);
+    const commonParams = {
+      subjectId,
+      se: sample.season,
+      ep: sample.episode,
+      detailPath: item.detailPath,
+    };
+    const [play, download, officialWebPlay, mobileResult] = await Promise.all([
+      attemptRequest(() => h5ApiRequest('/subject/play', {
+        params: { ...commonParams, streamSignType: 1 },
+        headers: { Referer: pageReferer },
+      })),
+      attemptRequest(() => h5ApiRequest('/subject/download', {
+        params: commonParams,
+        headers: { Referer: DOWNLOAD_REFERER },
+      })),
+      attemptRequest(() => officialWebPlayRequest(selectedItem, sample)),
+      inspectMobileRoutes(subjectId, sample, context, row).catch((error) => {
+        if (!row.mobile.error) row.mobile.error = safeErrorName(error);
+        return { candidateRows: [], items: [] };
+      }),
+    ]);
+
     row.playStatus = play.status;
+    row.playApiCode = Number.isFinite(Number(play.json?.code)) ? Number(play.json.code) : null;
+    row.playApiMessage = apiMessageKind(play.json);
     const playRows = mediaRows(play.json, 'play');
     row.playCandidateCount = playRows.length;
-
-    const download = await apiRequest('/subject/download', {
-      params: {
-        subjectId: item.subjectId,
-        se: sample.season,
-        ep: sample.episode,
-        detailPath: item.detailPath,
-      },
-      headers: { ...apiHeaders(context.guestToken), Referer: pageReferer },
-    });
     row.downloadStatus = download.status;
+    row.downloadApiCode = Number.isFinite(Number(download.json?.code)) ? Number(download.json.code) : null;
+    row.downloadApiMessage = apiMessageKind(download.json);
     const downloadRows = mediaRows(download.json, 'download');
     row.downloadCandidateCount = downloadRows.length;
+    row.downloadSignedCandidateCount = downloadRows.filter((candidate) => candidate.signedQueryValid).length;
+    row.downloadSignedBtCandidateCount = downloadRows.filter((candidate) => candidate.signedBtUrl).length;
 
+    const officialRows = mediaRows(officialWebPlay.json, 'play');
+    row.officialWebPlay = {
+      status: officialWebPlay.status,
+      apiCode: Number.isFinite(Number(officialWebPlay.json?.code)) ? Number(officialWebPlay.json.code) : null,
+      apiMessage: apiMessageKind(officialWebPlay.json),
+      candidateCount: officialRows.length,
+      error: officialWebPlay.error || '',
+    };
+
+    const allUpstreamRows = [
+      ...downloadRows,
+      ...playRows,
+      ...officialRows,
+      ...mobileResult.candidateRows,
+    ];
+    row.signedBtCandidateCount = allUpstreamRows.filter((candidate) => candidate.signedBtUrl).length;
+    row.gates.signedCdnUrl = row.signedBtCandidateCount > 0;
     const candidateInputs = [];
     const seenUrls = new Set();
-    for (const [route, rows] of [['play', playRows], ['download', downloadRows]]) {
-      let accepted = 0;
-      for (const media of rows) {
-        if (accepted >= MAX_ROWS_PER_ROUTE || seenUrls.has(media.url)) continue;
-        seenUrls.add(media.url);
-        candidateInputs.push({
-          ...media,
-          route,
-          pageReferer,
-          key: `moviebox-${sample.type}-${sha256(`${route}:${media.url}`).slice(0, 20)}`,
-          rank: candidateInputs.length,
-        });
-        accepted++;
-      }
+    appendCandidateInputs(candidateInputs, seenUrls, downloadRows, 'download', sample, {}, MAX_DOWNLOAD_ROWS);
+    appendCandidateInputs(candidateInputs, seenUrls, playRows, 'play', sample, { pageReferer });
+    appendCandidateInputs(candidateInputs, seenUrls, officialRows, 'official-web-play', sample, {
+      pageReferer: officialWebPlay.referer || officialWebPlayReferer(selectedItem, sample),
+    });
+    for (const route of ['mobile-detector', 'mobile-play-info', 'mobile-resource']) {
+      appendCandidateInputs(candidateInputs, seenUrls,
+        mobileResult.candidateRows.filter((candidate) => candidate.route === route), route, sample);
     }
-    const inspected = await Promise.all(candidateInputs.map((candidate) => inspectCandidate(candidate)));
+
+    const inspected = await mapConcurrent(candidateInputs, MAX_MEDIA_PROBE_CONCURRENCY,
+      (candidate) => inspectCandidate(candidate));
     row.directCandidates = inspected.map((itemResult) => itemResult.report);
-    const testedCandidates = inspected.flatMap((itemResult) => itemResult.candidate ? [itemResult.candidate] : []);
-    const mediaBytesDirect = row.directCandidates.some((candidate) => candidate.mediaBytesAccessible);
-    row.gates.discovery = row.tmdbMetadata === 'ok' && row.searchStatus === 200 &&
-      identityMatchPassed(row.identityMatch) && (row.playStatus === 200 || row.downloadStatus === 200);
-    row.gates.mediaBytes = mediaBytesDirect;
+    const testedCandidates = inspected
+      .filter((itemResult) => itemResult.candidate)
+      .sort((left, right) => Number(right.report.mediaBytesAccessible) - Number(left.report.mediaBytesAccessible) ||
+        Number(right.report.signedBtUrl) - Number(left.report.signedBtUrl) ||
+        (right.candidate.resolution || 0) - (left.candidate.resolution || 0))
+      .map((itemResult, index) => ({ ...itemResult.candidate, rank: index }));
+    row.gates.discovery = row.tmdbMetadata === 'ok' &&
+      ((row.searchStatus === 200 && identityMatchPassed(row.webIdentityMatch)) ||
+        (row.mobile.searchStatus === 200 && identityMatchPassed(row.mobile.identityMatch))) &&
+      allUpstreamRows.length > 0;
+    row.gates.mediaBytes = row.directCandidates.some((candidate) =>
+      candidate.signedBtUrl && candidate.mediaBytesAccessible);
     if (!testedCandidates.length) return row;
 
     context.candidateCases.set(key, {
@@ -1405,8 +2043,8 @@ async function inspectSample(sample, context) {
       row.browser.currentSourceIsLocalRelay && row.browser.relayResponses > 0 &&
       row.browser.seekReached && row.browser.audioDecoded;
     row.gates.runtime = row.browser.runtimeWithinTolerance;
-    row.gates.passed = row.gates.discovery && row.gates.mediaBytes && row.gates.registry &&
-      row.gates.relay && row.gates.browser && row.gates.runtime;
+    row.gates.passed = row.gates.discovery && row.gates.signedCdnUrl && row.gates.mediaBytes &&
+      row.gates.registry && row.gates.relay && row.gates.browser && row.gates.runtime;
     return row;
   } catch (error) {
     row.error = safeErrorName(error);
@@ -1482,11 +2120,21 @@ try {
     headless: true,
   });
 
-  const guest = await obtainGuestToken();
-  report.guestTokenStatus = guest.status;
-  report.guestTokenIssued = Boolean(guest.token);
-  if (!guest.token) throw new Error(`guest-token-unavailable-${guest.status}`);
-  const domain = await apiRequest('/media-player/get-domain', { headers: apiHeaders(guest.token) });
+  const [guestResult, mobileGuestResult] = await Promise.all([
+    attemptRequest(obtainGuestToken),
+    attemptRequest(obtainMobileGuestToken),
+  ]);
+  const guestToken = guestResult.token || '';
+  const mobileToken = mobileGuestResult.token || '';
+  report.guestTokenStatus = guestResult.status;
+  report.guestTokenIssued = Boolean(guestToken);
+  report.mobileVisitorStatus = mobileGuestResult.status;
+  report.mobileVisitorTokenIssued = Boolean(mobileToken);
+  report.mobileApiHostIndex = Number.isInteger(mobileGuestResult.hostIndex) ? mobileGuestResult.hostIndex : null;
+  report.mobileVisitorError = mobileGuestResult.error || '';
+  const domain = guestToken
+    ? await attemptRequest(() => apiRequest('/media-player/get-domain', { headers: apiHeaders(guestToken) }))
+    : { status: 0, json: null, error: '' };
   const discoveredOrigin = normalizePlayerDomain(domain.json);
   report.playerDomainStatus = domain.status;
   report.playerDomainUsable = Boolean(discoveredOrigin);
@@ -1495,7 +2143,8 @@ try {
   const context = {
     cfg: app.cfg,
     tmdbConfig,
-    guestToken: guest.token,
+    guestToken,
+    mobileToken,
     playerOrigin,
     candidateCases,
     activeCaseKey,
@@ -1508,12 +2157,15 @@ try {
     const row = await inspectSample(sample, context);
     report.cases.push(row);
     const directBytes = row.directCandidates.filter((candidate) => candidate.mediaBytesAccessible).length;
+    const directSignedBt = row.directCandidates.filter((candidate) => candidate.signedBtUrl && candidate.mediaBytesAccessible).length;
     console.log(
       `[moviebox-research] ${row.type}/${row.tmdbId}` +
       `${row.type === 'tv' ? `/${row.season}/${row.episode}` : ''}: ` +
-      `tmdb=${row.tmdbMetadata} search=${row.searchStatus} match=${row.identityMatch} ` +
+      `tmdb=${row.tmdbMetadata} search=${row.searchStatus}/${row.searchResultCount} ` +
+      `match=${row.identityMatch}@${row.identitySource} mobile=${row.mobile.searchStatus}/${row.mobile.identityMatch} ` +
       `play=${row.playStatus}/${row.playCandidateCount} download=${row.downloadStatus}/${row.downloadCandidateCount} ` +
-      `direct-bytes=${directBytes}/${row.directCandidates.length} registry=${row.resolver.httpStatus}/${row.resolver.testSourceOption} ` +
+      `signed-bt=${row.signedBtCandidateCount}/${directSignedBt} direct-bytes=${directBytes}/${row.directCandidates.length} ` +
+      `registry=${row.resolver.httpStatus}/${row.resolver.testSourceOption} ` +
       `relay=${row.relay?.status ?? 0}/${row.gates.relay} ` +
       `browser=${row.browser?.decoded ?? false}/seek:${row.browser?.seekReached ?? false}/audio:${row.browser?.audioRms ?? 'na'} ` +
       `${row.elapsedMs}ms`,
@@ -1524,10 +2176,12 @@ try {
   const tv = report.cases.find((row) => row.type === 'tv');
   report.gates.movieDiscovery = !!movie?.gates.discovery;
   report.gates.tvEpisodeDiscovery = !!tv?.gates.discovery;
+  report.gates.signedCdnUrls = report.cases.length === 2 && report.cases.every((row) => row.gates.signedCdnUrl);
   report.gates.directMediaBytes = report.cases.length === 2 && report.cases.every((row) => row.gates.mediaBytes);
   report.gates.elfuraRegistry = report.cases.length === 2 && report.cases.every((row) => row.gates.registry);
   report.gates.elfuraRelay = report.cases.length === 2 && report.cases.every((row) => row.gates.relay);
   report.gates.browserPlayback = report.cases.length === 2 && report.cases.every((row) => row.gates.browser);
+  report.gates.runtimeWithinTolerance = report.cases.length === 2 && report.cases.every((row) => row.gates.runtime);
   report.gates.passed = report.cases.length === 2 && report.cases.every((row) => row.gates.passed) &&
     report.productionManifestUnchanged;
   report.relayTrafficCounts = {
