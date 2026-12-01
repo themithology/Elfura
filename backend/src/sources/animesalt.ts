@@ -41,9 +41,13 @@ function normalizeTitle(value) {
     .replace(/\s+/g, ' ');
 }
 
+function animesaltEpisodePageTitle(html) {
+  return html.match(/<title\b[^>]*>([^<]+)<\/title\s*>/i)?.[1]?.trim() ?? '';
+}
+
 export function animesaltMatchesEpisodeTitle(html, expected) {
-  const pageTitle = html.match(/<title\b[^>]*>([^<]+)<\/title\s*>/i)?.[1]
-    ?.replace(/\s*[-–|]\s*Anime\s*Salt\s*$/i, '') ?? '';
+  const pageTitle = animesaltEpisodePageTitle(html)
+    .replace(/\s*[-–|]\s*Anime\s*Salt\s*$/i, '');
   const actual = normalizeTitle(pageTitle);
   const wanted = normalizeTitle(expected);
   // Generic names are too weak to prove that a catalogue row is this episode.
@@ -149,9 +153,9 @@ async function defaultFetchPage(url, signal) {
   return { status: response.status, text: await readBoundedText(response, MAX_PAGE_BYTES) };
 }
 
-function note(query, started, stage, ok = false) {
+function note(query, started, stage, ok = false, evidence = {}) {
   const ms = Date.now() - started;
-  query.diag?.push({ adapter: ANIMESALT_SOURCE_ID, lane: 'anime-hls', ok, ms, detail: stage });
+  query.diag?.push({ adapter: ANIMESALT_SOURCE_ID, lane: 'anime-hls', ok, ms, detail: stage, ...evidence });
 }
 
 export function createAnimesaltAdapter(options = {}) {
@@ -173,8 +177,8 @@ export function createAnimesaltAdapter(options = {}) {
     async resolve(query) {
       const started = Date.now();
       let stage = 'invalid-query';
-      const finishEmpty = (reason) => {
-        note(query, started, reason, false);
+      const finishEmpty = (reason, evidence = {}) => {
+        note(query, started, reason, false, evidence);
         return empty();
       };
       const season = query.season ?? 1;
@@ -275,7 +279,15 @@ export function createAnimesaltAdapter(options = {}) {
           return finishEmpty(page?.status ? `episode-page-http-${page.status}` : 'episode-page-unavailable');
         }
         if (!animesaltMatchesEpisodeTitle(page.text, episodeName)) {
-          return finishEmpty('episode-title-unconfirmed');
+          // The diagnostics stream receives normalized text only: no page HTML,
+          // provider URL, iframe, or upstream identifier leaves this adapter.
+          const actualTitle = normalizeTitle(animesaltEpisodePageTitle(page.text)
+            .replace(/\s*[-–|]\s*Anime\s*Salt\s*$/i, '')).slice(0, 120);
+          const expectedTitle = normalizeTitle(episodeName).slice(0, 120);
+          return finishEmpty('episode-title-unconfirmed', {
+            actualEpisodeTitle: actualTitle,
+            expectedEpisodeTitle: expectedTitle,
+          });
         }
         const pageHtml = page.text;
         stage = 'player-frame';

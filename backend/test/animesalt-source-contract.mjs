@@ -276,6 +276,22 @@ assert.equal(explicitAniList.candidates.length, 1, 'an explicit AniList identity
 assert.equal(explicitIdentityLookupCalls, 0, 'an explicit AniList identity does not invoke the ambiguous fallback resolver');
 assert.equal(explicitPlayerCalls, 1);
 
+const mismatchDiagnostics = [];
+const mismatchAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  fetchPage: async () => ({ status: 200, text: '<title>Different Episode - Anime Salt</title>' }),
+  fetchImpl: async () => { throw new Error('title mismatch must fail before player lookup'); },
+});
+const mismatchResult = await mismatchAdapter.resolve({
+  type: 'tv', tmdbId: '46260', season: 1, episode: 1, anilistId: '20',
+  diag: mismatchDiagnostics,
+  resolveMetaFallback: async () => meta,
+});
+assert.deepEqual(mismatchResult.candidates, []);
+assert.equal(mismatchDiagnostics.at(-1).detail, 'episode-title-unconfirmed');
+assert.equal(mismatchDiagnostics.at(-1).actualEpisodeTitle, 'different episode');
+assert.equal(mismatchDiagnostics.at(-1).expectedEpisodeTitle, 'enter naruto uzumaki');
+
 // When AniList already gives an unambiguous route, the catalogue request should
 // overlap the TMDB metadata wait; metadata still gates the player API and exact
 // episode-title proof.

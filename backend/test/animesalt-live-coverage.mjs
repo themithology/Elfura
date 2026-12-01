@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createBackendServer } from '../../dist/backend/index.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
-import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
+import { DEFAULT_TMDB_FALLBACK_KEY, fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
 import { animeSaltEpisodeRouteFromAniList } from '../../dist/backend/sources/animesalt-identity.js';
 
 const samples = [
@@ -72,6 +72,8 @@ function instrumentAnimeSalt(registry) {
         rawCandidates: Array.isArray(result?.candidates) ? result.candidates.length : 0,
         detail: notes.at(-1)?.detail ?? 'no-stage-reported',
         stageOk: notes.at(-1)?.ok ?? false,
+        actualEpisodeTitle: notes.at(-1)?.actualEpisodeTitle ?? null,
+        expectedEpisodeTitle: notes.at(-1)?.expectedEpisodeTitle ?? null,
         ms: Math.round(performance.now() - started),
       });
       return result;
@@ -105,6 +107,48 @@ function hasAnimationGenre(meta) {
 function titleMatches(meta, sample) {
   const actual = normalizeTitle(meta?.rawTitle || meta?.title);
   return sample.aliases.some((alias) => normalizeTitle(alias) === actual);
+}
+async function searchTmdbTvByTitle(title, aliases = [title]) {
+  const expected = new Set(aliases.map(normalizeTitle));
+  expected.add(normalizeTitle(title));
+  const apiKey = process.env.TMDB_API_KEY || DEFAULT_TMDB_FALLBACK_KEY;
+  let lastStatus = null;
+  let lastError = null;
+  for (const base of ['https://api.themoviedb.org/3', 'https://api.tmdb.org/3']) {
+    try {
+      const url = new URL('search/tv', `${base}/`);
+      url.searchParams.set('api_key', apiKey);
+      url.searchParams.set('query', title);
+      url.searchParams.set('language', 'en-US');
+      url.searchParams.set('include_adult', 'false');
+      const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10_000) });
+      lastStatus = response.status;
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        continue;
+      }
+      const payload = await response.json();
+      const matching = (Array.isArray(payload?.results) ? payload.results : [])
+        .filter((row) => [row.name, row.original_name].some((name) => expected.has(normalizeTitle(name))))
+        .map((row) => ({
+          id: String(row.id),
+          title: String(row.name || row.original_name || '').slice(0, 100),
+          originalLanguage: String(row.original_language || ''),
+          animationGenre: Array.isArray(row.genre_ids) && row.genre_ids.includes(16),
+          popularity: Number(row.popularity || 0),
+        }))
+        .filter((row) => /^\d{1,12}$/.test(row.id));
+      matching.sort((a, b) => Number(b.originalLanguage === 'ja' && b.animationGenre) - Number(a.originalLanguage === 'ja' && a.animationGenre) || b.popularity - a.popularity);
+      if (matching.length) {
+        const { popularity: _popularity, ...match } = matching[0];
+        return { status: 'exact-title-match', match };
+      }
+      return { status: 'no-exact-title-match', httpStatus: response.status };
+    } catch (error) {
+      lastError = safeError(error);
+    }
+  }
+  return { status: 'lookup-unavailable', httpStatus: lastStatus, error: lastError };
 }
 async function boundedText(response, maxBytes = MAX_TEXT_BYTES) {
   const declared = Number(response.headers.get('content-length') || 0);
@@ -462,13 +506,42 @@ async function runSample(app, sample) {
   result.bundledRoute = animeSaltEpisodeRouteFromAniList(sample.anilist, 1)
     ? 'mapped'
     : 'missing';
-  let meta;
+  let tmdbId = sample.tmdb;
+  let meta = null;
+  let configuredMetadataError = null;
   try {
     meta = await fetchTmdbMetadata(makeConfig().tmdb, {
-      type: 'tv', tmdbId: sample.tmdb, season: 1, episode: 1,
+      type: 'tv', tmdbId, season: 1, episode: 1,
     });
   } catch (error) {
-    result.tmdb = { available: false, error: safeError(error) };
+    configuredMetadataError = safeError(error);
+  }
+  if (!meta || !meta.rawTitle || !meta.episodeName || !titleMatches(meta, sample)) {
+    const search = await searchTmdbTvByTitle(sample.title, sample.aliases);
+    result.tmdbSearch = {
+      status: search.status,
+      ...(search.match ? { match: { id: search.match.id, title: search.match.title, originalLanguage: search.match.originalLanguage, animationGenre: search.match.animationGenre } } : {}),
+      ...(search.httpStatus ? { httpStatus: search.httpStatus } : {}),
+    };
+    if (search.status === 'exact-title-match' && search.match.id !== tmdbId) {
+      try {
+        const searchedMetadata = await fetchTmdbMetadata(makeConfig().tmdb, {
+          type: 'tv', tmdbId: search.match.id, season: 1, episode: 1,
+        });
+        if (titleMatches(searchedMetadata, sample)) {
+          tmdbId = search.match.id;
+          meta = searchedMetadata;
+          result.configuredTmdbId = sample.tmdb;
+          result.tmdbId = tmdbId;
+          result.tmdbIdResolution = 'exact-title-search';
+        }
+      } catch (error) {
+        result.tmdbSearch.error = safeError(error);
+      }
+    }
+  }
+  if (!meta) {
+    result.tmdb = { available: false, error: configuredMetadataError || 'metadata-unavailable' };
     result.outcome = 'tmdb-metadata-unavailable';
     return result;
   }
@@ -496,8 +569,9 @@ async function runSample(app, sample) {
     return result;
   }
 
-  const automatic = await requestPlayback(app.base, sample);
-  const automaticObservation = observationFor(sample.tmdb);
+  const resolvedSample = { ...sample, tmdb: tmdbId };
+  const automatic = await requestPlayback(app.base, resolvedSample);
+  const automaticObservation = observationFor(tmdbId);
   result.automatic = {
     httpStatus: automatic.httpStatus,
     rawCandidates: automaticObservation?.rawCandidates ?? 0,
@@ -508,8 +582,8 @@ async function runSample(app, sample) {
   let effective = automatic;
   let effectiveObservation = automaticObservation;
   if (!automatic.hasPlayback && result.bundledRoute === 'mapped') {
-    const explicit = await requestPlayback(app.base, sample, sample.anilist);
-    const explicitObservation = observationFor(sample.tmdb, sample.anilist);
+    const explicit = await requestPlayback(app.base, resolvedSample, sample.anilist);
+    const explicitObservation = observationFor(tmdbId, sample.anilist);
     result.explicitRoute = {
       httpStatus: explicit.httpStatus,
       rawCandidates: explicitObservation?.rawCandidates ?? 0,
@@ -534,6 +608,12 @@ async function runSample(app, sample) {
       ? 'candidate-found-but-not-retained-by-live-registry'
       : classifyEmptyStage(stage, result.bundledRoute);
     result.finalStage = stage;
+    if (effectiveObservation?.actualEpisodeTitle || effectiveObservation?.expectedEpisodeTitle) {
+      result.titleMismatch = {
+        actual: effectiveObservation.actualEpisodeTitle,
+        expected: effectiveObservation.expectedEpisodeTitle,
+      };
+    }
     return result;
   }
   result.playback = {
@@ -556,7 +636,7 @@ async function runSample(app, sample) {
   return result;
 }
 function classifyEmptyStage(stage, bundledRoute) {
-  if (!bundledRoute) return 'missing-bundled-anilist-route';
+  if (bundledRoute !== true && bundledRoute !== 'mapped') return 'missing-bundled-anilist-route';
   if (stage === 'tmdb-id-unmapped-or-ambiguous') return 'automatic-tmdb-anilist-crosswalk-missing-or-ambiguous';
   if (stage === 'anilist-id-unmapped-or-ambiguous') return 'bundled-anilist-route-missing-or-ambiguous';
   if (stage === 'episode-title-unconfirmed') return 'upstream-page-title-did-not-match-tmdb-episode';
@@ -569,7 +649,7 @@ function classifyEmptyStage(stage, bundledRoute) {
   if (/unavailable|empty|invalid|http-/.test(stage)) return `upstream-or-adapter-${stage}`;
   return `no-playable-candidate-${stage}`;
 }
-async function investigateFireflyWedding() {
+async function investigateFireflyWedding(app) {
   const query = `query {\n    animeEnglish: Media(search: "Firefly Wedding", type: ANIME) { id type format status episodes title { english romaji native } }\n    animeJapanese: Media(search: "Hotaru no Yomeiri", type: ANIME) { id type format status episodes title { english romaji native } }\n    mangaEnglish: Media(search: "Firefly Wedding", type: MANGA) { id type format status chapters title { english romaji native } }\n    mangaJapanese: Media(search: "Hotaru no Yomeiri", type: MANGA) { id type format status chapters title { english romaji native } }\n  }`;
   try {
     const response = await fetch('https://graphql.anilist.co', {
@@ -578,10 +658,10 @@ async function investigateFireflyWedding() {
       body: JSON.stringify({ query }),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) return { status: 'lookup-unavailable', httpStatus: response.status, anime: [], manga: [] };
+    if (!response.ok) return { status: 'lookup-unavailable', httpStatus: response.status, anime: [], manga: [], probe: null };
     const payload = await response.json();
     if (Array.isArray(payload?.errors) && payload.errors.length) {
-      return { status: 'lookup-unavailable', error: 'anilist-query-error', anime: [], manga: [] };
+      return { status: 'lookup-unavailable', error: 'anilist-query-error', anime: [], manga: [], probe: null };
     }
     const data = payload?.data || {};
     const compact = (row) => row ? {
@@ -598,13 +678,117 @@ async function investigateFireflyWedding() {
     const unique = (rows) => [...new Map(rows.map((row) => [row.id, row])).values()];
     const uniqueAnime = unique(anime);
     const uniqueManga = unique(manga);
-    return {
+    const result = {
       status: uniqueAnime.length ? 'anime-record-found' : uniqueManga.length ? 'manga-record-found-no-anime-record' : 'no-anilist-record-found',
       anime: uniqueAnime,
       manga: uniqueManga,
+      probe: null,
     };
+    if (!uniqueAnime.length) return result;
+
+    const animeRecord = uniqueAnime[0];
+    const sample = {
+      title: 'Firefly Wedding',
+      tmdb: '',
+      anilist: String(animeRecord.id),
+      aliases: ['Firefly Wedding', 'Hotaru no Yomeiri'],
+    };
+    const probe = {
+      title: sample.title,
+      tmdbId: null,
+      anilistId: sample.anilist,
+      bundledRoute: animeRecord.bundledRoute,
+      tmdb: null,
+    };
+    result.probe = probe;
+    const search = await searchTmdbTvByTitle(sample.title, sample.aliases);
+    probe.tmdbSearch = {
+      status: search.status,
+      ...(search.match ? { match: { id: search.match.id, title: search.match.title, originalLanguage: search.match.originalLanguage, animationGenre: search.match.animationGenre } } : {}),
+      ...(search.httpStatus ? { httpStatus: search.httpStatus } : {}),
+    };
+    if (search.status !== 'exact-title-match') {
+      probe.outcome = 'tmdb-tv-identity-not-found-by-exact-title-search';
+      return result;
+    }
+    sample.tmdb = search.match.id;
+    probe.tmdbId = sample.tmdb;
+    let meta;
+    try {
+      meta = await fetchTmdbMetadata(makeConfig().tmdb, { type: 'tv', tmdbId: sample.tmdb, season: 1, episode: 1 });
+    } catch (error) {
+      probe.outcome = 'tmdb-metadata-unavailable';
+      probe.error = safeError(error);
+      return result;
+    }
+    const identityMatches = titleMatches(meta, sample);
+    const animeConfirmed = meta.originalLanguage === 'ja' && hasAnimationGenre(meta);
+    probe.tmdb = {
+      available: !!meta.rawTitle && !!meta.episodeName,
+      title: String(meta.rawTitle || meta.title || '').slice(0, 100),
+      episode: String(meta.episodeName || '').slice(0, 100),
+      originalLanguage: meta.originalLanguage || null,
+      animationGenre: hasAnimationGenre(meta),
+      titleMatchesExpected: identityMatches,
+    };
+    if (!meta.rawTitle || !meta.episodeName) {
+      probe.outcome = 'tmdb-title-or-episode-metadata-missing';
+      return result;
+    }
+    if (!identityMatches || !animeConfirmed) {
+      probe.outcome = 'tmdb-search-result-not-confirmed-as-firefly-wedding-anime';
+      return result;
+    }
+
+    const automatic = await requestPlayback(app.base, sample);
+    const automaticObservation = observationFor(sample.tmdb);
+    probe.automatic = {
+      httpStatus: automatic.httpStatus,
+      rawCandidates: automaticObservation?.rawCandidates ?? 0,
+      stage: automaticObservation?.detail ?? 'not-observed',
+    };
+    let effective = automatic;
+    let effectiveObservation = automaticObservation;
+    if (!automatic.hasPlayback) {
+      const explicit = await requestPlayback(app.base, sample, sample.anilist);
+      const explicitObservation = observationFor(sample.tmdb, sample.anilist);
+      probe.explicitRoute = {
+        httpStatus: explicit.httpStatus,
+        rawCandidates: explicitObservation?.rawCandidates ?? 0,
+        stage: explicitObservation?.detail ?? 'not-observed',
+      };
+      effective = explicit;
+      effectiveObservation = explicitObservation;
+      probe.identityMode = explicit.hasPlayback ? 'explicit-anilist-fallback' : 'explicit-anilist-retry-failed';
+    } else {
+      probe.identityMode = 'automatic-crosswalk';
+    }
+    if (!effective.hasPlayback || !effective.option) {
+      const stage = effectiveObservation?.detail || 'no-candidate';
+      probe.finalStage = stage;
+      probe.outcome = effectiveObservation?.rawCandidates > 0
+        ? 'candidate-found-but-not-retained-by-live-registry'
+        : classifyEmptyStage(stage, probe.bundledRoute);
+      if (effectiveObservation?.actualEpisodeTitle || effectiveObservation?.expectedEpisodeTitle) {
+        probe.titleMismatch = {
+          actual: effectiveObservation.actualEpisodeTitle,
+          expected: effectiveObservation.expectedEpisodeTitle,
+        };
+      }
+      return result;
+    }
+    probe.playback = { httpStatus: effective.httpStatus, optionCount: effective.optionCount };
+    probe.relay = await auditRelayedOption(effective.option, app.base);
+    probe.outcome = probe.relay.ok
+      ? probe.relay.hindiLabelled && probe.relay.hindiMediaBytes
+        ? 'hindi-labelled-audio-bytes-confirmed-through-relay'
+        : probe.relay.hindiLabelled
+          ? 'hindi-track-label-present-audio-bytes-unconfirmed'
+          : 'playable-relay-hindi-track-not-evidenced'
+      : 'candidate-found-but-relay-manifest-failed';
+    return result;
   } catch (error) {
-    return { status: 'lookup-unavailable', error: safeError(error), anime: [], manga: [] };
+    return { status: 'lookup-unavailable', error: safeError(error), anime: [], manga: [], probe: null };
   }
 }
 function matrixCounts(rows) {
@@ -616,6 +800,9 @@ function titleAnnotationSummary(row) {
   return {
     title: row.title,
     tmdbId: row.tmdbId,
+    configuredTmdbId: row.configuredTmdbId || null,
+    tmdbIdResolution: row.tmdbIdResolution || null,
+    tmdbSearch: row.tmdbSearch || null,
     tmdb: row.tmdb ? {
       title: row.tmdb.title,
       episode: row.tmdb.episode,
@@ -647,6 +834,7 @@ function titleAnnotationSummary(row) {
     } : null,
     outcome: row.outcome,
     finalStage: row.finalStage || null,
+    titleMismatch: row.titleMismatch || null,
     error: row.error || null,
   };
 }
@@ -668,6 +856,7 @@ async function main() {
   const load = await runLoadTest();
   const app = await startBackend();
   const rows = [];
+  let fireflyWedding;
   try {
     for (const sample of samples) {
       const row = await runSample(app, sample).catch((error) => ({
@@ -685,11 +874,18 @@ async function main() {
       // throttles clear between distinct AnimeSalt episode pages.
       await sleep(350);
     }
+    fireflyWedding = await investigateFireflyWedding(app);
+    if (fireflyWedding.probe) {
+      annotation(
+        fireflyWedding.probe.outcome === 'hindi-labelled-audio-bytes-confirmed-through-relay' ? 'notice' : 'warning',
+        'FireflyWeddingProbe',
+        JSON.stringify(titleAnnotationSummary(fireflyWedding.probe)),
+      );
+    }
   } finally {
     await stopBackend(app);
   }
 
-  const fireflyWedding = await investigateFireflyWedding();
   annotation(fireflyWedding.status === 'lookup-unavailable' ? 'warning' : 'notice', 'FireflyWeddingIdentity', JSON.stringify(fireflyWedding));
   const summary = {
     titlesAttempted: rows.length,
@@ -718,6 +914,7 @@ async function main() {
       `- Identity search: \`${fireflyWedding.status}\`.`,
       ...fireflyWedding.anime.map((item) => `- AniList anime record: ${item.title} (${item.status || 'unknown status'}, ${item.episodes ?? 'episode count unknown'} episodes); bundled route ${item.bundledRoute}.`),
       ...fireflyWedding.manga.map((item) => `- AniList manga record: ${item.title} (${item.status || 'unknown status'}); it is not evidence of an anime/dub.`),
+      fireflyWedding.probe ? `- AnimeSalt probe: TMDB ${fireflyWedding.probe.tmdbId || 'unresolved'}, AniList ${fireflyWedding.probe.anilistId}, bundled route ${fireflyWedding.probe.bundledRoute}; result \`${fireflyWedding.probe.outcome}\` (stage ${fireflyWedding.probe.finalStage || 'not reached'}).` : '',
       !fireflyWedding.anime.length && !fireflyWedding.manga.length ? '- No matching AniList record was returned; the query may be unavailable or the title may be under another name.' : '',
     ].filter(Boolean);
     await appendFile(process.env.GITHUB_STEP_SUMMARY, [

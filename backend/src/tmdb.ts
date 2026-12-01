@@ -123,7 +123,7 @@ function unwrapPayload(raw: unknown): Record<string, unknown> | null {
   return obj;
 }
 
-const DEFAULT_TMDB_FALLBACK_KEY = '47a1a7df542d3d483227f758a7317dff';
+export const DEFAULT_TMDB_FALLBACK_KEY = '47a1a7df542d3d483227f758a7317dff';
 
 interface TmdbEndpoint {
   base: string;
