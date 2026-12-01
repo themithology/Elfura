@@ -181,12 +181,13 @@ export function createAnimesaltAdapter(options = {}) {
         query.type !== 'tv' ||
         !/^\d{1,12}$/.test(String(query.tmdbId)) ||
         !Number.isSafeInteger(season) ||
-        season !== 1 ||
+        season < 1 ||
+        season > 999 ||
         !Number.isSafeInteger(episode) ||
         episode < 1 ||
         episode > 5000
       ) {
-        return finishEmpty('not-season-one-tv');
+        return finishEmpty('invalid-tv-query');
       }
 
       const signal = query.signal
@@ -204,9 +205,9 @@ export function createAnimesaltAdapter(options = {}) {
         const episodeName = meta.episodeName ?? '';
         if (!episodeName) return finishEmpty('metadata-unavailable');
 
-        // Resolve identity from the supplied TMDB ID and season, then follow the
-        // maintained AniList → AnimeSalt crosswalk. Titles are used only to
-        // verify the selected episode page; they never form a discovery URL.
+        // Use the supplied AniList ID for route identity; when absent, resolve
+        // a unique ID from the TMDB ID + season crosswalk. TMDB's episode title
+        // only verifies the selected page and never forms a discovery URL.
         stage = 'tmdb-id-mapping';
         const rawAniListId = query.anilistId === undefined || query.anilistId === null
           ? ''
@@ -217,9 +218,11 @@ export function createAnimesaltAdapter(options = {}) {
         const tmdbSeasonId = meta.seasons?.find((item) => item.seasonNumber === season)?.tmdbSeasonId;
         const anilistId = rawAniListId || await resolveAniListIdentity(String(query.tmdbId), tmdbSeasonId, signal);
         if (!anilistId) return finishEmpty('tmdb-id-unmapped-or-ambiguous');
-        // Keep AniList's absolute series episode separate from TMDB's season-local episode.
-        const absoluteAniListEpisode = query.anilistEpisode ?? episode;
-        const route = animeSaltEpisodeRouteFromAniList(anilistId, episode, absoluteAniListEpisode);
+        // TMDB's season/episode selected the metadata above. Keep the AniList
+        // episode input independent: route search uses the supplied AniList ID
+        // and its episode number, without deriving an AniList season from TMDB.
+        const aniListEpisode = query.anilistEpisode ?? episode;
+        const route = animeSaltEpisodeRouteFromAniList(anilistId, aniListEpisode);
         if (!route) return finishEmpty('anilist-id-unmapped-or-ambiguous');
 
         stage = 'episode-page';

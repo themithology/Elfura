@@ -183,7 +183,7 @@ export const PARAM_SCHEMA: readonly ParamSpec[] = [
     min: 1,
     max: 5000,
     group: 'source',
-    desc: 'Optional absolute AniList series episode number for the current TMDB season/episode. Source 5 uses it for the AnimeSalt route; when omitted, the TMDB episode number is used.',
+    desc: 'Optional AniList episode number for the supplied AniList media ID. This stays independent from TMDB season/episode; Source 5 uses the AniList ID/episode pair for its AnimeSalt route and falls back to the TMDB episode only when omitted.',
     example: '13',
   },
   {

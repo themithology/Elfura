@@ -40,7 +40,7 @@ export interface ElfuraConfig {
   type?: 'auto' | 'hls' | 'dash' | 'mp4';
   tmdb?: string;
   anilist?: string;
-  /** AniList's absolute series episode corresponding to this TMDB episode. */
+  /** Episode number for the supplied AniList media ID, independent of TMDB season/episode. */
   anilistEpisode?: number;
   mediaType?: 'movie' | 'tv';
   season?: number;

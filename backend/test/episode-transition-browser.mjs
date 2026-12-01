@@ -65,7 +65,7 @@ try {
   assert(second.time<5,`prewarmed episode started at old time: ${JSON.stringify(second)}`);
   assert.equal(second.lang,'hi');assert.equal(second.path,'/embed/tv/1399/1/2');
   assert(!new URLSearchParams(second.search).has('t'),'old start offset survived navigation');
-  assert.equal(new URLSearchParams(second.search).get('anilistEpisode'),'14','iframe URL must track the absolute AniList episode');
+  assert.equal(new URLSearchParams(second.search).get('anilistEpisode'),'14','iframe URL must track the AniList episode separately');
   await page.waitForFunction(()=>window.playerMessages.filter(m=>m.name==='episodeChange').length===1);
   let changes=await page.evaluate(()=>window.playerMessages.filter(m=>m.name==='episodeChange'));
   assert.deepEqual(changes[0].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:2,anilistEpisode:14,previous:{season:1,episode:1}});

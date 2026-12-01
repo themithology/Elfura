@@ -36,7 +36,7 @@ export interface PlaybackRequest {
   anilistId?: string;
   season?: number;
   episode?: number;
-  /** AniList's absolute series episode for the current TMDB season-local episode. */
+  /** Episode number for the supplied AniList media ID; separate from TMDB season/episode. */
   anilistEpisode?: number;
   sourceId?: string;
   preferredLang?: string;

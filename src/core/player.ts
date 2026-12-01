@@ -2730,10 +2730,11 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Translate a target TMDB episode to AniList's absolute series episode index.
-   * The configured value anchors the currently selected TMDB episode. Within a
-   * season, the offset is direct; across seasons, TMDB's episode counts provide
-   * the series-position delta when metadata is available.
+   * Advance the configured AniList episode number for a target TMDB episode.
+   * TMDB season/episode stays separate in every playback request. Within a
+   * season, the AniList number advances by the same local delta; across seasons,
+   * TMDB episode counts estimate the series-wide position when the same AniList
+   * media ID spans those episodes.
    */
   private anilistEpisodeForTarget(targetSeason: number, targetEpisode: number): number | undefined {
     const cfg = this.input.config;

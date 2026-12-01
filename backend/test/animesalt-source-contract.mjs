@@ -80,26 +80,30 @@ assert.equal(await offlineAniListResolver('46260', 54573), '20');
 assert.equal(await offlineAniListResolver('95479', 135856), null,
   'the runtime resolver fails closed on the ambiguous Jujutsu Kaisen TMDB season');
 assert.equal(mappingFetchCalls, 1, 'the full crosswalk feed is cached across lookup requests');
-assert.deepEqual(animeSaltEpisodeRouteFromAniList('20', 1, 1), {
+assert.deepEqual(animeSaltEpisodeRouteFromAniList('20', 1), {
   anilistId: '20', saltId: 'naruto', season: 1, episode: 1, slug: 'naruto-1x1',
 });
-assert.deepEqual(animeSaltEpisodeRouteFromAniList('20', 58, 58), {
+assert.deepEqual(animeSaltEpisodeRouteFromAniList('20', 58), {
   anilistId: '20', saltId: 'naruto', season: 2, episode: 58, slug: 'naruto-2x58',
-}, 'the bundled crosswalk preserves the AnimeSalt absolute episode mapping');
-assert.deepEqual(animeSaltEpisodeRouteFromAniList('145064', 2, 2), {
+}, 'AniList media ID 20 and its episode number map to the matching AnimeSalt route');
+assert.deepEqual(animeSaltEpisodeRouteFromAniList('145064', 1), {
+  anilistId: '145064', saltId: 'jujutsu-kaisen', season: 2, episode: 1, slug: 'jujutsu-kaisen-2x1',
+}, 'AniList media ID 145064 episode one maps to AnimeSalt season two episode one');
+assert.deepEqual(animeSaltEpisodeRouteFromAniList('145064', 2), {
   anilistId: '145064', saltId: 'jujutsu-kaisen', season: 2, episode: 2, slug: 'jujutsu-kaisen-2x2',
-}, 'season-specific AniList entries use their mapped AnimeSalt season');
-assert.deepEqual(animeSaltEpisodeRouteFromAniList('145064', 1, 2), {
-  anilistId: '145064', saltId: 'jujutsu-kaisen', season: 2, episode: 2, slug: 'jujutsu-kaisen-2x2',
-}, 'an explicit AniList episode number is honored even for a single-entry mapping');
+}, 'the AniList media episode selects the mapped AnimeSalt episode');
+assert.deepEqual(animeSaltEpisodeRouteFromAniList('145064', 7), {
+  anilistId: '145064', saltId: 'jujutsu-kaisen', season: 2, episode: 7, slug: 'jujutsu-kaisen-2x7',
+}, 'route search depends only on the AniList ID and AniList episode');
 assert.equal(animeSaltEpisodeRouteFromAniList('11359', 1), null,
   'an episode before a mapping start threshold is unsupported, not routed to the latest mapped season');
-assert.deepEqual(animeSaltEpisodeRouteFromAniList('11359', 98, 98), {
+assert.deepEqual(animeSaltEpisodeRouteFromAniList('11359', 98), {
   anilistId: '11359', saltId: 'dragon-ball-z-kai', season: 4, episode: 98, slug: 'dragon-ball-z-kai-4x98',
 });
-assert.deepEqual(animeSaltEpisodeRouteFromAniList('966', 53, 53), {
+assert.deepEqual(animeSaltEpisodeRouteFromAniList('966', 53), {
   anilistId: '966', saltId: 'shinchan', season: 2, episode: 1, slug: 'shinchan-2x1',
-}, 'episode offsets translate a series-wide episode to a local AnimeSalt episode');
+}, 'episode offsets translate the AniList episode to a local AnimeSalt episode');
+assert.equal(animeSaltEpisodeRouteFromAniList('145064', 0), null, 'invalid AniList episode numbers do not form routes');
 assert.equal(animeSaltEpisodeRouteFromAniList('999999999', 1), null, 'unknown AniList identities do not become guessed slugs');
 assert.equal(animeSaltEpisodeRouteFromAniList('1119', 1), null,
   'the bundled AnimeSalt map also fails closed when one AniList identity has ambiguous movie routes');
@@ -231,11 +235,14 @@ const ambiguousAdapter = createAnimesaltAdapter({
   fetchImpl: async () => { ambiguousPlayerCalls++; throw new Error('ambiguous identity must not reach player API'); },
 });
 const ambiguousResult = await ambiguousAdapter.resolve({
-  type: 'tv', tmdbId: '95479', season: 1, episode: 1,
+  type: 'tv', tmdbId: '95479', season: 2, episode: 1,
   resolveMetaFallback: async () => ({
     ...meta,
-    episodeName: 'Ryomen Sukuna',
-    seasons: [{ seasonNumber: 1, episodeCount: 24, tmdbSeasonId: 135856 }],
+    episodeName: 'Season Two Episode Fixture',
+    seasons: [
+      { seasonNumber: 1, episodeCount: 24, tmdbSeasonId: 135856 },
+      { seasonNumber: 2, episodeCount: 23, tmdbSeasonId: 135857 },
+    ],
   }),
 });
 assert.deepEqual(ambiguousResult.candidates, []);
@@ -269,9 +276,45 @@ assert.equal(explicitAniList.candidates.length, 1, 'an explicit AniList identity
 assert.equal(explicitIdentityLookupCalls, 0, 'an explicit AniList identity does not invoke the ambiguous fallback resolver');
 assert.equal(explicitPlayerCalls, 1);
 
-// TMDB's season-local episode and AniList's absolute series episode are separate
-// inputs. The TMDB S1E1 metadata stays in place while AniList episode 58 selects
-// the corresponding global AnimeSalt route.
+// One lookup keeps the TMDB and AniList identities/episode numbers separate:
+// TMDB S2E1 supplies the exact title to verify, while AniList ID 145064 episode
+// 7 selects the AnimeSalt route. AniList has no season value to infer here.
+const seasonTwoEpisodeName = 'TMDB Season Two Episode One Fixture';
+const seasonTwoPageHtml = `<html><head><title>${seasonTwoEpisodeName} - Anime Salt</title></head><body>${validPlayer}</body></html>`;
+let seasonTwoPageUrl = '';
+let seasonTwoIdentityLookupCalls = 0;
+let seasonTwoPlayerCalls = 0;
+const seasonTwoAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  resolveAniListIdentity: async () => { seasonTwoIdentityLookupCalls++; return null; },
+  fetchPage: async (url) => {
+    seasonTwoPageUrl = url;
+    return { status: 200, text: seasonTwoPageHtml };
+  },
+  fetchImpl: async () => {
+    seasonTwoPlayerCalls++;
+    return Response.json({ videoSource: 'https://media.example/master.m3u8' });
+  },
+});
+const seasonTwoResult = await seasonTwoAdapter.resolve({
+  type: 'tv', tmdbId: '95479', season: 2, episode: 1, anilistId: '145064', anilistEpisode: 7,
+  resolveMetaFallback: async () => ({
+    ...meta,
+    episodeName: seasonTwoEpisodeName,
+    seasons: [
+      { seasonNumber: 1, episodeCount: 24, tmdbSeasonId: 135856 },
+      { seasonNumber: 2, episodeCount: 23, tmdbSeasonId: 135857 },
+    ],
+  }),
+});
+assert.equal(seasonTwoResult.candidates.length, 1, 'Source 5 resolves TMDB S2E1 and the separate AniList ID/episode in one request');
+assert.equal(seasonTwoPageUrl, `${ANIMESALT_SITE_ORIGIN}/episode/jujutsu-kaisen-2x7/`,
+  'the AniList episode, not TMDB S2E1, selects the AnimeSalt route');
+assert.equal(seasonTwoIdentityLookupCalls, 0, 'the supplied season-specific AniList ID is used directly');
+assert.equal(seasonTwoPlayerCalls, 1);
+
+// Keep both episode numbers in one request. The TMDB S1E1 metadata stays in
+// place while AniList media ID 20 and its episode 58 select the mapped route.
 let absoluteEpisodePageUrl = '';
 const absoluteEpisodeAdapter = createAnimesaltAdapter({
   enabled: () => true,
@@ -332,7 +375,8 @@ assert.equal(pageCalls, beforeNonAnime, 'non-Japanese animation metadata must st
 
 for (const invalid of [
   { type: 'movie', tmdbId: '46260', season: 1, episode: 1 },
-  { type: 'tv', tmdbId: '46260', season: 2, episode: 1 },
+  { type: 'tv', tmdbId: '46260', season: 0, episode: 1 },
+  { type: 'tv', tmdbId: '46260', season: 1000, episode: 1 },
   { type: 'tv', tmdbId: 'not-an-id', season: 1, episode: 1 },
   { type: 'tv', tmdbId: '46260', season: 1, episode: 0 },
   { type: 'tv', tmdbId: '46260', season: 1, episode: 5001 },

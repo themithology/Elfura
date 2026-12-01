@@ -102,7 +102,7 @@ Key parameters (full list: `Elfura.schemaDocs()`):
 |---|---|---|---|
 | `tmdb` | id | `94605` | TMDB ID used by the standard playback sources |
 | `anilist` | id | `16498` | Optional explicit AniList identity for Source 5; otherwise a unique TMDB-to-AniList crosswalk is required |
-| `anilistEpisode` | int | `13` | AniList's absolute series episode number for the current TMDB season/episode; Source 5 uses it for route lookup (defaults to the TMDB episode) |
+| `anilistEpisode` | int | `7` | Episode number for the supplied AniList ID, kept separate from TMDB season/episode; Source 5 uses the AniList ID/episode pair for its route (falls back to the TMDB episode only if omitted). |
 | `mediaType` | enum | `tv` | `movie` or `tv` (also accepts `?type=movie\|tv` or `/embed/tv/:id/:s/:e`) |
 | `season` / `episode` | int | `s=1&e=1` | 1-based season & episode for `tv` playback |
 | `source` | id | `source-1` | pin a preferred uniform source adapter |
@@ -220,13 +220,19 @@ code-split and fetched only when needed.
         allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
 ```
 
-For anime playback, the iframe route's `season` and `episode` are TMDB values.
-When TMDB's episode number differs from AniList's series-wide episode number,
-keep the TMDB path and add `anilistEpisode` as a query parameter, for example:
-`/embed/tv/<tmdbId>/1/1?anilist=<aniListId>&anilistEpisode=13`. The number `13`
-is illustrative: supply the AniList episode corresponding to that exact TMDB
-episode. Add `anilist=<id>` too when the automatic TMDB-to-AniList identity is
-ambiguous; if it is unique, the ID can be omitted.
+For anime playback, the iframe route's `season` and `episode` remain TMDB
+values, used to look up that exact episode's metadata and title. Keep the AniList
+identity and episode separate: `anilist` is the AniList media ID and
+`anilistEpisode` is that media's episode number. Send both in the same request
+when they differ from TMDB. For example,
+`/embed/tv/95479/2/1?anilist=145064&anilistEpisode=7` looks up TMDB S2E1 for
+metadata/title verification and uses AniList ID `145064`, episode `7` for the
+Source 5 AnimeSalt route. AniList has no season field: TMDB season/episode are
+not interpreted as an AniList season/episode. Explicit AniList ID and episode
+values are kept separate; if `anilistEpisode` is omitted, Source 5 currently
+falls back to the TMDB episode number. If `anilist` is omitted, the backend
+requires a unique TMDB-to-AniList identity; unresolved or ambiguous mappings
+fail closed rather than guessing a route.
 
 Versioned envelope, origin-locked in both directions:
 
@@ -270,7 +276,7 @@ place. A host can update its episode highlight or URL without reloading it:
 
 The payload includes `{ mediaType: 'tv', tmdbId: '1399', season: 1,
 episode: 2, previous: { season: 1, episode: 1 } }`; when provided, it also
-includes `anilistId` and the separate absolute `anilistEpisode` for that item.
+includes `anilistId` and the separate `anilistEpisode` value for that item.
 It contains no playback tokens or stream URLs. `origin` in the iframe URL must be the **host page's** exact
 origin; omit it only when the host's origin is reliably available in the
 referrer. Keep `postMessage` enabled. The SDK alternative is
@@ -285,7 +291,7 @@ Elfura maintains a strict separation between **Part 1 (`src/`)** and **Part 2 (`
 - **Clean TMDB Embed URLs:**
   - Movie: `/embed/movie/:tmdbId` or `/embed?tmdb=:tmdbId&type=movie`
   - TV Episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`
-  - TV/anime episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`. The path's `season` and `episode` remain TMDB values; optionally add `anilist=<id>` and `anilistEpisode=<absolute AniList episode number>` when identity or numbering differs.
+  - TV/anime episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`. The path's `season` and `episode` remain TMDB values; optionally add `anilist=<id>` and the independent `anilistEpisode=<episode number for that AniList media>`.
 - **Single Uniform Endpoint (`GET/POST /api/v1/playback`):** Resolves TMDB metadata (from your self-hosted `TMDB_API_BASE`) + modular `SourceAdapter` streams into one uniform schema with zero upstream provider names or raw CDN URLs exposed, wrapped in an **AES-256-GCM Sealed Playback Envelope** (`X-Elfura-Envelope: 1`) so DevTools Network Preview and copied cURL commands only see ciphertext.
 - **Smart Hybrid Stream Relay (`GET /api/v1/stream?t=<ticket>`, `RELAY_MODE=hybrid`):** Encrypts upstream URLs and required `Referer`/`Origin` headers inside AES-256-GCM tickets, always relays manifests/subtitles/keys and header-locked or source-identifying streams in memory with zero disk writes, and offloads verified anonymous CORS-safe HTTPS video segments directly to edge CDNs (keeping Cloudflare Proxy & 2 GB RAM Pterodactyl containers safe at scale, with automatic `&p=1` backend-tunnel failover if a viewer's ISP blocks an external CDN).
 - **Pterodactyl Ready (`elfura-pterodactyl.zip`):** [Download the deployment ZIP](https://github.com/themithology/Elfura/blob/arena/46d1e7b8-elfura/elfura-pterodactyl.zip?raw=1), upload it to `/home/container` in Pterodactyl's **Files** tab, and click **Unarchive** (flat-root archive — extracts directly into `/home/container` with pre-built `dist/` and the bundled Source 5 TLS runtime; no npm install step is needed on standard Linux x64 Pterodactyl). Edit `.env` (or Startup variables) with `ELFURA_SECRET`, `TMDB_API_BASE`, and `ALLOWED_ORIGINS`, then click **Start**.
@@ -471,6 +477,6 @@ Five adapters are registered for production traffic: `source-1` (Citadel/RiveStr
 
 The source website check and operator health panel are scoped to the same five adapters. Sources 1–4 use Node networking by default. Source 5 uses `wreq-js@3.2.0` for the catalogue page's TLS fingerprint; the Pterodactyl ZIP bundles the JS runtime and Linux x64 GNU/musl bindings so this works without an npm-install step on those targets. The dependency remains optional for other platforms; if it is absent, Source 5 falls back to Node fetch and may not pass the upstream challenge. An optional Lovable Dumb Broker is available for source-adapter catalogue/discovery requests when both `BROKER_URL` and `FETCH_KEY` are set on the resolver (or the local resolving process). It is off by default; partial or invalid configuration fails closed for broker-eligible requests. The key is sent only as `x-key` over HTTPS and must remain server-side. Requests that explicitly require `redirect: manual` or `redirect: error` stay direct because Dumb Broker follows redirects. TMDB credentials, media-URL liveness checks, browser traffic, and `/api/v1/stream` remain direct; no global fetch interceptor or proxy pool is installed.
 
-Source 5 only attempts TV season 1 when TMDB confirms Japanese animation and the exact episode title matches the page; movies, other seasons, uncertain identity, unsafe player frames, and unsafe manifest URLs fail closed. The embed accepts optional `anilist` and `anilistEpisode` inputs: the first can disambiguate identity, while the second supplies AniList's absolute episode number independently of TMDB's season-local number. They do not add or prioritize a source. The latest live qualification ([run 46465160631](https://github.com/themithology/Elfura/actions/runs/46465160631)) exercised selected episodes through the adapter, relay and Chromium; that does not guarantee every episode or hosting network. The separate approved-source baseline (run [46458538168](https://github.com/themithology/Elfura/actions/runs/46458538168)) still had some source-option byte-recognition caveats; Source 5 does not claim to fix those.
+Source 5 uses TMDB ID/season/episode to fetch and verify metadata for the exact TMDB episode, while the AniList ID/episode pair independently selects the AnimeSalt route. AniList has no season field: a supplied AniList ID identifies the relevant media entry, and `anilistEpisode` is its episode number. These values are kept distinct and used together in one playback request; when `anilistEpisode` is omitted, Source 5 currently falls back to the TMDB episode number. Movies, uncertain identity, unsafe player frames, unsafe manifest URLs, and missing or ambiguous route mappings fail closed rather than guessing. These inputs do not add or prioritize a source. The latest live qualification ([run 46465160631](https://github.com/themithology/Elfura/actions/runs/46465160631)) exercised selected episodes through the adapter, relay and Chromium; that does not guarantee every episode or hosting network. The separate approved-source baseline (run [46458538168](https://github.com/themithology/Elfura/actions/runs/46458538168)) still had some source-option byte-recognition caveats; Source 5 does not claim to fix those.
 
 Website attribution and banning use the browser's `Referer` origin on embed requests. This is best-effort, not authentication: referrers can be absent or spoofed, direct API users are not covered, and already-playing streams are not immediately disconnected. Missing referrers appear as unknown. Use proper authenticated, origin-bound integration credentials and network policy if strong access control is required.

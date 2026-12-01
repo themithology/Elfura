@@ -204,26 +204,22 @@ function readSaltEntries(anilistId: string): SaltRouteEntry[] {
 }
 
 /**
- * Follow Zenkai's published AniList → AnimeSalt mapping semantics using the
- * supplied AniList episode number (or the TMDB-local number as its fallback).
- * Long-running entries can map ranges across multiple AnimeSalt seasons.
+ * Follow Zenkai's published AniList → AnimeSalt mapping using only the
+ * supplied AniList media ID and its episode number. TMDB ID/season/episode are
+ * resolved independently by the caller and are never interpreted as AniList
+ * route fields. Long-running AniList entries can map ranges across AnimeSalt seasons.
  */
 export function animeSaltEpisodeRouteFromAniList(
   rawAniListId: string | number,
-  episode: number,
-  absoluteEpisode: number = episode,
+  anilistEpisode: number,
 ): AnimeSaltEpisodeRoute | null {
   const anilistId = String(rawAniListId).trim();
   if (!/^\d{1,12}$/.test(anilistId)) return null;
-  const requestedEpisode = boundedPositiveInteger(episode, 5000);
-  const requestedAbsoluteEpisode = boundedPositiveInteger(absoluteEpisode, 5000);
-  if (requestedEpisode === null || requestedAbsoluteEpisode === null) return null;
+  const mappingEpisode = boundedPositiveInteger(anilistEpisode, 5000);
+  if (mappingEpisode === null) return null;
 
   const entries = readSaltEntries(anilistId);
   if (!entries.length) return null;
-  // The caller's AniList episode number is authoritative when supplied. When
-  // absent, the adapter passes the TMDB-local number as this same fallback.
-  const mappingEpisode = requestedAbsoluteEpisode;
   const sorted = [...entries].sort((a, b) => b.startEpisode - a.startEpisode);
   const selected = sorted.find((entry) => mappingEpisode >= entry.startEpisode);
   if (!selected || selected.isMovie || selected.season === null || !SALT_ID_RE.test(selected.saltId)) {

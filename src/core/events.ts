@@ -64,7 +64,7 @@ export interface EpisodeChangeData {
   episode: number;
   /** Present when the caller supplied an explicit AniList identity. */
   anilistId?: string;
-  /** AniList's absolute episode number for the newly selected item. */
+  /** AniList media episode number for the newly selected item, separate from its TMDB episode. */
   anilistEpisode?: number;
   previous: { season: number; episode: number };
 }

@@ -145,7 +145,7 @@ rule('the player aborts before the media node does', () => {
 rule('AniList episode overrides stay separate from TMDB route episodes', () => {
   const schema = read('src/core/params.ts');
   assert.match(schema, /key: 'anilistEpisode'/, 'the iframe URL schema exposes an AniList episode field');
-  assert.match(schema, /absolute AniList series episode number/, 'the field is not a TMDB episode offset');
+  assert.match(schema, /supplied AniList media ID.*independent from TMDB season\/episode/, 'the AniList episode is independent of TMDB route values');
   const player = read('src/core/player.ts');
   assert.match(player, /searchParams\.set\('anilistEpisode'/, 'playback requests carry the separate number');
   const source = read('backend/src/sources/animesalt.ts');
