@@ -24,6 +24,12 @@ assert.match(landingPage, /data-service="source-2">QUALIFIED/);
 const landingScript = fs.readFileSync(new URL('../../src/landing.ts', import.meta.url), 'utf8');
 assert.match(landingScript, /isQualifiedSource2 = id === 'source-2'/,
   'the public status panel must distinguish Source 2 qualification from a raw adapter count');
+for (const auditPath of ['../../backend/test/live-sources.mjs', '../../backend/test/live-site-probe.mjs']) {
+  const auditSource = fs.readFileSync(new URL(auditPath, import.meta.url), 'utf8');
+  assert.match(auditSource,
+    /const QUALIFIED_SOURCE_IDS = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/,
+    `${auditPath} must include every qualified source in its default coverage`);
+}
 
 // Removing a source must not relax provider-name filtering for the adapters
 // that remain active.
