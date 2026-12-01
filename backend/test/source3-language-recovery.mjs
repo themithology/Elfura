@@ -81,6 +81,58 @@ try {
   globalThis.fetch = originalFetch;
 }
 
+// A real Nxsha edge can refuse the bare manifest but return its HLS master
+// with the provider site's Referer. Liveness must learn those actual track
+// languages and carry the successful header into the child-playlist checks.
+const nxshaReferer = 'https://nxsha.fixture/';
+const nxshaMaster = [
+  '#EXTM3U',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="audio-en.m3u8"',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Japanese",LANGUAGE="ja",URI="audio-ja.m3u8"',
+  '#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="aud"',
+  'video.m3u8',
+  '',
+].join('\n');
+const nxshaProbeCalls = [];
+try {
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    const referer = new Headers(init.headers).get('referer');
+    nxshaProbeCalls.push({ path: url.pathname, referer });
+    if (url.pathname === '/nxsha/master.m3u8') {
+      return referer === nxshaReferer
+        ? new Response(nxshaMaster, { headers: { 'content-type': 'application/vnd.apple.mpegurl' } })
+        : new Response('forbidden', { status: 403 });
+    }
+    if (url.pathname === '/nxsha/video.m3u8' || url.pathname === '/nxsha/audio-en.m3u8') {
+      assert.equal(referer, nxshaReferer, 'liveness child checks inherit the successful Referer');
+      return new Response('#EXTM3U\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n', {
+        headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+      });
+    }
+    throw new Error(`Unexpected Nxsha liveness request ${url.pathname}`);
+  };
+  const nxshaCandidate = {
+    key: 'nxsha-referer-multiaudio',
+    url: 'https://cdn.nxsha-fixture.example/nxsha/master.m3u8',
+    type: 'hls',
+    quality: 'auto',
+    rank: 0,
+    fallbackReferer: nxshaReferer,
+  };
+  const nxshaProbe = await verifyAndFilterCandidatesDetailed([nxshaCandidate], AbortSignal.timeout(2500));
+  assert(nxshaProbe.probedAlive.has(nxshaCandidate.url));
+  const nxshaChecked = nxshaProbe.candidates[0];
+  assert.deepEqual(candidateEvidence(nxshaChecked)?.discoveredAudioLangs, ['en', 'ja']);
+  assert.equal(nxshaProbeCalls[0].path, '/nxsha/master.m3u8');
+  assert.equal(nxshaProbeCalls[0].referer, null, 'the first liveness request uses the row headers');
+  assert.equal(nxshaProbeCalls[1].path, '/nxsha/master.m3u8');
+  assert.equal(nxshaProbeCalls[1].referer, nxshaReferer, 'the 403 retry uses the provider-site Referer');
+  assert(nxshaProbeCalls.some(call => call.path === '/nxsha/audio-en.m3u8' && call.referer === nxshaReferer));
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
 // Put moov after a 72 KiB mdat so the initial 64 KiB probe cannot see it.
 // Exercise both the bounded parser directly and the liveness probe's real
 // Range-header/Content-Range validation path.

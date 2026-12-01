@@ -115,8 +115,14 @@ interface CachedLivenessEntry extends LivenessProbeOutcome {
 const livenessRamCache = new PolicyCache<CachedLivenessEntry>(MAX_LIVENESS_CACHE);
 const livenessInFlight = new Map<string, Promise<LivenessProbeOutcome>>();
 
-function cacheKeyFor(url: string, headers?: Record<string, string>, restrictedOrigin?: string): string {
-  return `${url}|${JSON.stringify(headers ?? {})}${restrictedOrigin ? `|restricted:${restrictedOrigin}` : ''}`;
+function cacheKeyFor(
+  url: string,
+  headers?: Record<string, string>,
+  restrictedOrigin?: string,
+  fallbackReferer?: string,
+): string {
+  return `${url}|${JSON.stringify(headers ?? {})}${restrictedOrigin ? `|restricted:${restrictedOrigin}` : ''}` +
+    `${fallbackReferer ? `|fallback:${JSON.stringify(fallbackReferer)}` : ''}`;
 }
 
 function getCachedLiveness(key: string): CachedLivenessEntry | null {
@@ -133,7 +139,7 @@ function getCachedLiveness(key: string): CachedLivenessEntry | null {
 
 /** Age of the cached observation; this is not a fresh playback test. */
 export function cachedCandidateEvidenceAgeMs(candidate: RawStreamCandidate): number | null {
-  const hit = getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin));
+  const hit = getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin, candidate.fallbackReferer));
   return hit ? Math.max(0, Date.now() - hit.observedAt) : null;
 }
 
@@ -181,7 +187,7 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
 }
 
 export function cachedCandidateEvidence(candidate: RawStreamCandidate): LivenessProbeOutcome | null {
-  return getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin));
+  return getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin, candidate.fallbackReferer));
 }
 
 function setCachedLiveness(key: string, outcome: LivenessProbeOutcome): void {
@@ -357,14 +363,14 @@ function awaitProbe(task: Promise<LivenessProbeOutcome>, signal?: AbortSignal): 
 }
 
 async function runSingleProbe(
-  cand: Pick<RawStreamCandidate, 'url' | 'type' | 'headers' | 'probeMp4Audio' | 'restrictedOrigin'>,
+  cand: Pick<RawStreamCandidate, 'url' | 'type' | 'headers' | 'probeMp4Audio' | 'restrictedOrigin' | 'fallbackReferer'>,
   outerSignal?: AbortSignal,
 ): Promise<LivenessProbeOutcome> {
   if (!isSafeUpstreamUrl(cand.url) || (cand.restrictedOrigin && (!matchesRestrictedOrigin(cand.url, cand.restrictedOrigin) || cand.type !== 'hls'))) {
     return { alive: false, confirmedDead: true };
   }
 
-  const key = cacheKeyFor(cand.url, cand.headers, cand.restrictedOrigin);
+  const key = cacheKeyFor(cand.url, cand.headers, cand.restrictedOrigin, cand.fallbackReferer);
   const cached = getCachedLiveness(key);
   if (cached) return cached;
 
@@ -451,21 +457,37 @@ async function runSingleProbe(
         return ok;
       }
 
-      const manifestHeaders: Record<string, string> = {
+      let manifestHeaders: Record<string, string> = {
         'User-Agent': DEFAULT_PROBE_UA,
         Accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, application/dash+xml, */*;q=0.8',
         ...(cand.headers ?? {}),
       };
-
-      // One request, plus one retry for a temporary refusal. Providers throttle
-      // bursts, and asking twice a moment apart is the difference between "this
-      // source is gone" and "this source did not like that particular request".
-      // A retry only happens for statuses that are explicitly transient, so a
-      // genuinely missing stream still costs exactly one request.
-      const probeInit: RequestInit = { method: 'GET', headers: manifestHeaders, redirect: cand.restrictedOrigin ? 'manual' : 'follow', signal: sig };
-      const probe = () => cand.restrictedOrigin ? restrictedFetchWithRedirects(cand.url, probeInit, cand.restrictedOrigin) : fetch(cand.url, probeInit);
+      const fallbackReferer = cand.restrictedOrigin ? null : safeCandidateFallbackReferer(cand.fallbackReferer);
+      const probe = (requestHeaders: Record<string, string> = manifestHeaders) => {
+        const init: RequestInit = {
+          method: 'GET',
+          headers: requestHeaders,
+          redirect: cand.restrictedOrigin ? 'manual' : 'follow',
+          signal: sig,
+        };
+        return cand.restrictedOrigin
+          ? restrictedFetchWithRedirects(cand.url, init, cand.restrictedOrigin)
+          : fetch(cand.url, init);
+      };
       let res = await probe();
-      if (isTransientHttpStatus(res.status)) {
+      let fallbackAttempted = false;
+      if (res.status === 403 && fallbackReferer && refererHeader(manifestHeaders) !== fallbackReferer) {
+        fallbackAttempted = true;
+        await res.body?.cancel().catch(() => {});
+        const retryHeaders = headersWithReferer(manifestHeaders, fallbackReferer);
+        res = await probe(retryHeaders);
+        if (res.ok) manifestHeaders = retryHeaders;
+      }
+      // A bare request still gets the ordinary transient retry. Once the
+      // provider-site Referer fallback was tried, do not issue a third request
+      // with the original header set; that would not match playback and can
+      // mistake a header-policy refusal for a dead stream.
+      if (!fallbackAttempted && isTransientHttpStatus(res.status)) {
         try {
           await res.body?.cancel();
         } catch {
@@ -516,7 +538,7 @@ async function runSingleProbe(
           return dead;
         }
         if (!/\btype\s*=\s*["']dynamic["']/i.test(bodyText)) {
-          seedManifestRamCache(cand.url, cand.headers, {
+          seedManifestRamCache(cand.url, manifestHeaders, {
             finalUrl,
             kind: 'dash',
             bodyText,
@@ -604,7 +626,7 @@ async function runSingleProbe(
       }
 
       if (isMaster || /#EXT-X-ENDLIST\b/i.test(bodyText)) {
-        seedManifestRamCache(cand.url, cand.headers, {
+        seedManifestRamCache(cand.url, manifestHeaders, {
           finalUrl,
           kind: 'hls',
           bodyText,
@@ -680,24 +702,24 @@ export async function verifyAndFilterCandidatesDetailed(
   // Track priority so Multi-Audio streams and lowest-latency primaries ALWAYS probe in Wave 0!
   const uniqueTargets = new Map<
     string,
-    { url: string; type: 'hls' | 'dash' | 'mp4'; headers?: Record<string, string>; probeMp4Audio?: boolean; restrictedOrigin?: string; priority: number }
+    { url: string; type: 'hls' | 'dash' | 'mp4'; headers?: Record<string, string>; probeMp4Audio?: boolean; restrictedOrigin?: string; fallbackReferer?: string; priority: number }
   >();
   for (const c of candidates) {
-    const pKey = cacheKeyFor(c.url, c.headers, c.restrictedOrigin);
+    const pKey = cacheKeyFor(c.url, c.headers, c.restrictedOrigin, c.fallbackReferer);
     // An explicit provider Multi-Audio claim only raises inspection priority;
     // the manifest must still prove and name the tracks before playback sees it.
     const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (c.multiAudio || c.audioLabel === 'Multi-Audio' ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
     const prev = uniqueTargets.get(pKey);
     if (!prev || candPrio < prev.priority) {
-      uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, priority: candPrio });
+      uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: candPrio });
     }
     if (c.standbyUrl && c.standbyUrl !== c.url) {
       const sHeaders = c.standbyHeaders ?? c.headers;
-      const sKey = cacheKeyFor(c.standbyUrl, sHeaders, c.restrictedOrigin);
+      const sKey = cacheKeyFor(c.standbyUrl, sHeaders, c.restrictedOrigin, c.fallbackReferer);
       const standbyPrio = candPrio + 1500;
       const prevS = uniqueTargets.get(sKey);
       if (!prevS || standbyPrio < prevS.priority) {
-        uniqueTargets.set(sKey, { url: c.standbyUrl, type: c.type, headers: sHeaders, restrictedOrigin: c.restrictedOrigin, priority: standbyPrio });
+        uniqueTargets.set(sKey, { url: c.standbyUrl, type: c.type, headers: sHeaders, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: standbyPrio });
       }
     }
   }
@@ -827,9 +849,9 @@ export async function verifyAndFilterCandidatesDetailed(
   };
 
   const outcomeFor = (cand: RawStreamCandidate) => ({
-    primary: outcomes.get(cacheKeyFor(cand.url, cand.headers, cand.restrictedOrigin)),
+    primary: outcomes.get(cacheKeyFor(cand.url, cand.headers, cand.restrictedOrigin, cand.fallbackReferer)),
     standby: cand.standbyUrl && cand.standbyUrl !== cand.url
-      ? outcomes.get(cacheKeyFor(cand.standbyUrl, cand.standbyHeaders ?? cand.headers, cand.restrictedOrigin))
+      ? outcomes.get(cacheKeyFor(cand.standbyUrl, cand.standbyHeaders ?? cand.headers, cand.restrictedOrigin, cand.fallbackReferer))
       : undefined,
   });
   const kept: RawStreamCandidate[] = [];
@@ -914,7 +936,7 @@ export async function verifyAndFilterCandidatesDetailed(
  * plus up to two audio segments. URLs and response bodies never leave the
  * server. This still cannot prove that a viewer's browser can play the stream.
  */
-function safeDiagnosticFallbackReferer(raw: unknown): string | null {
+function safeCandidateFallbackReferer(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 2048 || /[\r\n]/.test(raw)) return null;
   try {
     const url = new URL(raw);
@@ -925,12 +947,12 @@ function safeDiagnosticFallbackReferer(raw: unknown): string | null {
   }
 }
 
-function diagnosticReferer(headers?: Record<string, string>): string | undefined {
+function refererHeader(headers?: Record<string, string>): string | undefined {
   const entry = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'referer');
   return entry?.[1];
 }
 
-function diagnosticHeadersWithReferer(headers: Record<string, string>, referer: string): Record<string, string> {
+function headersWithReferer(headers: Record<string, string>, referer: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(headers)) {
     if (name.toLowerCase() !== 'referer') result[name] = value;
@@ -952,7 +974,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
   // returns 403 is retried with the provider's own site Referer. When that
   // retry succeeds, children inherit the working header just as rewritten
   // playlist tickets do. Restricted-origin probes intentionally never use it.
-  const fallbackReferer = candidate.restrictedOrigin ? null : safeDiagnosticFallbackReferer(candidate.fallbackReferer);
+  const fallbackReferer = candidate.restrictedOrigin ? null : safeCandidateFallbackReferer(candidate.fallbackReferer);
   let refererFallbackUsed = false;
   const wholeRequest = AbortSignal.timeout(9000);
 
@@ -970,7 +992,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
       }
       const init: RequestInit = { headers: requestHeaders, redirect: 'manual', signal: wholeRequest };
       const protectRedirectHeaders = hasSensitiveHeader ||
-        (!!fallbackReferer && diagnosticReferer(requestHeaders) === fallbackReferer);
+        (!!fallbackReferer && refererHeader(requestHeaders) === fallbackReferer);
       const response = candidate.restrictedOrigin
         ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin)
         : await fetch(url, init);
@@ -998,9 +1020,9 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
       let fetched = await fetchTextResponse(stage, startUrl, headers);
       if (!fetched) return null;
       if (stage === 'manifest' && fetched.response.status === 403 && fallbackReferer &&
-          diagnosticReferer(headers) !== fallbackReferer) {
+          refererHeader(headers) !== fallbackReferer) {
         await fetched.response.body?.cancel().catch(() => {});
-        const retryHeaders = diagnosticHeadersWithReferer(headers, fallbackReferer);
+        const retryHeaders = headersWithReferer(headers, fallbackReferer);
         checkStage = 'manifest-fallback';
         fetched = await fetchTextResponse(checkStage, startUrl, retryHeaders);
         if (!fetched) return null;

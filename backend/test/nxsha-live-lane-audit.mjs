@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createNxshaAdapter, nxCandidatesDetailed, rowLanguages } from '../../dist/backend/sources/nxsha.js';
+import { isPublicMediaUrl } from '../../dist/backend/security.js';
 import {
   candidateEvidence,
   diagnoseCandidatePlayback,
@@ -28,6 +29,7 @@ const CASES = [
 const HASH_SECRET = process.env.ELFURA_SECRET || 'nxsha-live-lane-audit-only';
 const PROBE_BATCH_SIZE = 16;
 const PLAYBACK_CONCURRENCY = 4;
+const MARKER_URL_PROBE_LIMIT = 4;
 const langPreference = process.env.NXSHA_AUDIT_PREFERRED_LANG || 'hi';
 
 const auditOrigin = (process.env.ELFURA_NXSHA_ORIGIN?.trim() || 'https://nxsha.space').replace(/\/+$/, '');
@@ -45,6 +47,143 @@ function fingerprint(candidate) {
 function laneFingerprint(lane) {
   return crypto.createHmac('sha256', HASH_SECRET).update(`lane:${lane}`).digest('hex').slice(0, 8);
 }
+function markerUrlShape(rawUrl) {
+  try {
+    const url = new URL(rawUrl, auditOrigin);
+    const extension = path.posix.extname(url.pathname).toLowerCase().slice(1);
+    return {
+      scheme: url.protocol.slice(0, -1),
+      pathExtension: /^[a-z0-9]{1,10}$/.test(extension) ? extension : null,
+      hasQuery: !!url.search,
+      hasCredentials: !!(url.username || url.password),
+      safePublicHttps: isPublicMediaUrl(url.href),
+    };
+  } catch {
+    return { safePublicHttps: false, invalidUrl: true };
+  }
+}
+
+function markerBytesKind(bytes) {
+  if (!bytes?.length) return 'empty';
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return 'matroska-ebml-signature';
+  }
+  if (bytes.length >= 8 && Buffer.from(bytes.subarray(4, 8)).toString('ascii') === 'ftyp') return 'mp4-ftyp-signature';
+  const prefix = Buffer.from(bytes.subarray(0, 32)).toString('utf8').trimStart().toLowerCase();
+  if (prefix.startsWith('#extm3u')) return 'hls-playlist';
+  if (prefix.startsWith('<?xml') || prefix.startsWith('<mpd')) return 'dash-xml';
+  if (prefix.startsWith('<!doctype html') || prefix.startsWith('<html')) return 'html';
+  if (prefix.startsWith('{') || prefix.startsWith('[')) return 'json';
+  return 'unknown-bytes';
+}
+
+function markerRequestHeaders(row, includeRowHeaders = true) {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (compatible; ElfuraNxshaAudit/1.0)',
+    Accept: '*/*',
+    Range: 'bytes=0-63',
+  };
+  if (!includeRowHeaders || !row?.headers || typeof row.headers !== 'object') return headers;
+  for (const [key, value] of Object.entries(row.headers)) {
+    if (typeof value !== 'string' || !value || value.length > 2048 || value.includes('\r') || value.includes('\n')) continue;
+    if (/^referer$/i.test(key)) headers.Referer = value;
+    else if (/^origin$/i.test(key)) headers.Origin = value;
+    else if (/^user-agent$/i.test(key)) headers['User-Agent'] = value;
+  }
+  return headers;
+}
+
+async function probeMarkerUrl(rawUrl, row) {
+  let current;
+  try {
+    current = new URL(rawUrl, auditOrigin);
+  } catch {
+    return { status: 'invalid-url' };
+  }
+  if (current.protocol !== 'https:' || current.username || current.password || !isPublicMediaUrl(current.href)) {
+    return { status: 'blocked-unsafe-url' };
+  }
+
+  const signal = AbortSignal.timeout(5000);
+  let headers = markerRequestHeaders(row);
+  let redirects = 0;
+  let crossOriginRedirects = 0;
+  try {
+    for (let depth = 0; depth <= 3; depth++) {
+      const response = await fetch(current.href, { method: 'GET', headers, redirect: 'manual', signal });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        await response.body?.cancel().catch(() => {});
+        if (!location) return { status: 'redirect-without-location', httpStatus: response.status, redirects };
+        if (depth === 3) return { status: 'redirect-limit', httpStatus: response.status, redirects };
+        let next;
+        try {
+          next = new URL(location, current);
+        } catch {
+          return { status: 'invalid-redirect', httpStatus: response.status, redirects };
+        }
+        if (next.protocol !== 'https:' || next.username || next.password || !isPublicMediaUrl(next.href)) {
+          return { status: 'blocked-unsafe-redirect', httpStatus: response.status, redirects };
+        }
+        if (next.origin !== current.origin) {
+          crossOriginRedirects++;
+          // Row-supplied headers are not forwarded to another host.
+          headers = markerRequestHeaders(row, false);
+        }
+        redirects++;
+        current = next;
+        continue;
+      }
+
+      const contentTypeValue = (response.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase();
+      const contentTypeParts = contentTypeValue.split('/');
+      const contentType = contentTypeParts.length === 2 &&
+        contentTypeParts.every(part => /^[a-z0-9!#$&^_.+-]+$/.test(part))
+        ? contentTypeValue.slice(0, 80) : null;
+      const contentRange = response.headers.get('content-range') ?? '';
+      const rangeParts = contentRange.toLowerCase().startsWith('bytes 0-') ? contentRange.slice(8).split('/') : [];
+      const rangeSpan = rangeParts[0]?.split('-') ?? [];
+      const rangeStartsAtZero = rangeParts.length === 2 && rangeSpan.length === 2 && rangeSpan[0] === '0' &&
+        /^[0-9]+$/.test(rangeSpan[1]) && (rangeParts[1] === '*' || /^[0-9]+$/.test(rangeParts[1]));
+      if (!(response.status === 200 || response.status === 206)) {
+        await response.body?.cancel().catch(() => {});
+        return {
+          status: 'http-error', httpStatus: response.status, contentType,
+          rangeHonored: false, redirects, crossOriginRedirects,
+        };
+      }
+      let bytes = new Uint8Array(0);
+      if (response.body) {
+        const reader = response.body.getReader();
+        try {
+          const chunk = await reader.read();
+          if (chunk.value) bytes = chunk.value.subarray(0, 64);
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      }
+      return {
+        status: 'response',
+        httpStatus: response.status,
+        contentType,
+        rangeHonored: response.status === 206 && rangeStartsAtZero,
+        signature: markerBytesKind(bytes),
+        signatureBytes: bytes.length,
+        redirects,
+        crossOriginRedirects,
+      };
+    }
+  } catch (error) {
+    return {
+      status: error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : 'network-error',
+      error: error instanceof Error ? error.name.replace(/[^a-zA-Z]/g, '').slice(0, 40) : 'Error',
+      redirects,
+      crossOriginRedirects,
+    };
+  }
+  return { status: 'not-probed', redirects, crossOriginRedirects };
+}
+
 function safeMetadataText(value) {
   let text;
   try {
@@ -134,10 +273,15 @@ function summarizePlayback(result) {
 }
 
 const COMPACT_MARKER_SCAN = /\[[^\]]*[+&][^\]]*\]/g;
+assert.equal(markerUrlShape('https://cdn.fixture.example/video.mkv?token=not-a-real-token').pathExtension, 'mkv');
+assert.equal(markerUrlShape('https://cdn.fixture.example/video.mkv?token=not-a-real-token').hasQuery, true);
+assert.equal(markerBytesKind(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])), 'matroska-ebml-signature');
 
 async function runCase(sample) {
   const compactLanguageMarkerRows = [];
   const markerProbeCandidatesByFingerprint = new Map();
+  const markerRawRowsByFingerprint = new Map();
+  const markerUrlProbesByFingerprint = new Map();
   const seenCompactMarkerRows = new Set();
   const unknownMetadataSamples = [];
   const unknownRowFieldKeys = new Set();
@@ -164,6 +308,9 @@ async function runCase(sample) {
           const signature = `${candidateFingerprint ?? 'unmatched'}:${marker}`;
           if (seenCompactMarkerRows.has(signature) || compactLanguageMarkerRows.length >= 6) continue;
           seenCompactMarkerRows.add(signature);
+          if (candidateFingerprint && typeof rawUrl === 'string' && !markerRawRowsByFingerprint.has(candidateFingerprint)) {
+            markerRawRowsByFingerprint.set(candidateFingerprint, { rawUrl, row });
+          }
           oneRowParse ??= nxCandidatesDetailed({ sources: [row] }, auditOrigin);
           const parsedCandidate = oneRowParse.candidates[0];
           const parsedCandidateFingerprint = parsedCandidate ? fingerprint(parsedCandidate) : undefined;
@@ -177,6 +324,7 @@ async function runCase(sample) {
             marker,
             providerFields,
             providerMediaType: safeMetadataText(row.type ?? row.format) ?? null,
+            providerUrlShape: typeof rawUrl === 'string' ? markerUrlShape(rawUrl) : { invalidUrl: true },
             parsedMarkerLanguages: markerLanguages,
             parseAccepted: !!parsedCandidate,
             parseRejections: Object.keys(oneRowParse.rejected),
@@ -212,6 +360,13 @@ async function runCase(sample) {
   const laneDiag = [];
   const started = Date.now();
   const resolved = await adapter.resolve({ ...sample, diag: laneDiag, signal: AbortSignal.timeout(30_000) });
+  const markerUrlProbeEntries = [...markerRawRowsByFingerprint.entries()];
+  await Promise.all(markerUrlProbeEntries.slice(0, MARKER_URL_PROBE_LIMIT).map(async ([fingerprint, source]) => {
+    markerUrlProbesByFingerprint.set(fingerprint, await probeMarkerUrl(source.rawUrl, source.row));
+  }));
+  for (const [fingerprint] of markerUrlProbeEntries.slice(MARKER_URL_PROBE_LIMIT)) {
+    markerUrlProbesByFingerprint.set(fingerprint, { status: 'skipped-probe-budget' });
+  }
   const serverList = laneDiag.find(entry => entry.lane === 'server-list');
   const laneEntries = laneDiag.filter(entry => entry.advertised === true && entry.lane !== 'server-list');
   const advertisedLaneEntries = laneDiag.filter(entry => entry.advertised === true && entry.status !== 'excluded-invalid-advertisement');
@@ -401,6 +556,7 @@ async function runCase(sample) {
     const probe = candidate?.probe ?? targeted?.probe;
     return {
       ...row,
+      rawUrlProbe: row.fingerprint ? markerUrlProbesByFingerprint.get(row.fingerprint) ?? { status: 'not-probed' } : { status: 'no-fingerprint' },
       candidateMatched: !!candidate,
       targetedProbeUsed: !!targeted,
       candidateType: type,
@@ -412,7 +568,7 @@ async function runCase(sample) {
       measuredEvidenceKind: !probe ? 'none'
         : type === 'mp4' ? 'mp4-audio-track-metadata-probe'
         : probe.manifestKind ?? 'hls-or-dash-manifest-probe',
-      measuredProbeStatus: probe?.status ?? 'candidate-not-returned',
+      measuredProbeStatus: probe?.status ?? (!row.parseAccepted ? 'not-probed-parser-rejected' : 'candidate-not-returned'),
       playback: candidate?.playback ?? targeted?.playback ?? null,
     };
   });
@@ -502,7 +658,7 @@ async function runCase(sample) {
     lanes,
     complete: !!serverList && serverList.status !== 'server-list-failed' &&
       serverList.status !== 'server-list-invalid' && advertisedLaneEntries.length === distinctLaneCount,
-    note: 'Manifest and media-byte checks run directly against candidates; root-manifest 403 retries use Nxsha’s provider-site Referer and propagate it to children. MP4 audio labels come from measured container metadata. This does not claim browser playback.',
+    note: 'The parser accepts HLS/DASH/MP4 only. Candidate manifest/media-byte checks run directly; rejected marker rows get a safe, bounded Range bytes=0-63 signature probe with URLs and response bodies omitted. Root-manifest 403 retries use Nxsha’s provider-site Referer and propagate it to children. MP4 audio labels come from measured container metadata. This does not claim browser playback or promote provider language claims to measured tracks.',
   };
   console.log(`::notice title=NxshaAudit::${JSON.stringify({ ...languageSummary, selected: selectedEntries.length })}`);
   return report;
