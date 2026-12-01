@@ -164,7 +164,7 @@ async function probeMarkerUrl(rawUrl, row) {
         contentTypeParts.every(part => /^[a-z0-9!#$&^_.+-]+$/.test(part))
         ? contentTypeValue.slice(0, 80) : null;
       const contentRange = response.headers.get('content-range') ?? '';
-      const rangeParts = contentRange.toLowerCase().startsWith('bytes 0-') ? contentRange.slice(8).split('/') : [];
+      const rangeParts = contentRange.toLowerCase().startsWith('bytes 0-') ? contentRange.slice(6).split('/') : [];
       const rangeSpan = rangeParts[0]?.split('-') ?? [];
       const rangeStartsAtZero = rangeParts.length === 2 && rangeSpan.length === 2 && rangeSpan[0] === '0' &&
         /^[0-9]+$/.test(rangeSpan[1]) && (rangeParts[1] === '*' || /^[0-9]+$/.test(rangeParts[1]));
