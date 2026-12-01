@@ -1271,6 +1271,59 @@ function summarizeRun() {
   originalConsole.log(`  sanitized report: ${OUTPUT_PATH}`);
 }
 
+function emitWorkflowAnnotation() {
+  if (process.env.GITHUB_ACTIONS !== 'true') return;
+  const atom = value => String(value ?? 'none').replace(/[^A-Za-z0-9_.:+-]/g, '_').slice(0, 96) || 'none';
+  const gates = Object.entries(report.gates)
+    .map(([name, passed]) => `${atom(name)}=${Boolean(passed)}`).join(',');
+  const cases = report.cases.map(row => {
+    const candidateDetails = row.candidates.map(candidate => {
+      const languages = [...new Set(candidate.languages || [])].map(atom).sort().join('+') || 'none';
+      const video = candidate.videoBytes
+        ? `${Boolean(candidate.videoBytes.valid ?? candidate.manifestValid)}-${Number(candidate.videoBytes.status || 0)}` +
+          `-${Number(candidate.videoBytes.segmentStatus || 0)}-${Number(candidate.videoBytes.segmentBytes || candidate.videoBytes.bytes || 0)}` +
+          `-${atom(candidate.videoBytes.segmentKind || candidate.videoBytes.kind)}-${atom(candidate.videoBytes.reason)}`
+        : 'none';
+      const audio = (candidate.audioBytes || []).map(track =>
+        `${atom(track.language)}:${Boolean(track.valid)}:${Number(track.segmentStatus || track.status || 0)}:${Number(track.segmentBytes || 0)}`,
+      ).join('+') || 'none';
+      return `${atom(candidate.type)}-${atom(candidate.quality)}-m${Boolean(candidate.manifestValid)}` +
+        `-a${Number(candidate.audioRenditionCount || 0)}/${Number(candidate.distinctAudioLanguageCount || 0)}[${languages}]` +
+        `-v${video}-as[${audio}]-err${atom(candidate.error)}`;
+    }).join(',') || 'none';
+    const playback = row.playback || {};
+    const relay = row.relay || {};
+    const relayAudio = (relay.audioSegments || []).map(track =>
+      `${atom(track.language)}:${Boolean(track.valid)}:${Number(track.status || 0)}:${Number(track.bytes || 0)}`,
+    ).join('+') || 'none';
+    const rejected = row.rejectedCandidates || {};
+    return `${atom(row.type)}:${Number(row.tmdbId || 0)}${row.type === 'tv' ? `:${Number(row.season || 0)}x${Number(row.episode || 0)}` : ''}` +
+      `/raw${Number(row.candidateCount || 0)}/safe${Number(row.adapterCandidateCount || 0)}` +
+      `/title${Number(row.titleLabelMatches || 0)}/server${atom(row.serverResolutionMode)}` +
+      `/exact${Number(row.exactServerRequestCount || 0)}/watch${Number(row.watchConfigPageCount || 0)}:${Number(row.watchConfigServerCount || 0)}` +
+      `/reject${Number(rejected.dataUri || 0)}:${Number(rejected.unsafeUrl || 0)}:${Number(rejected.unsupported || 0)}` +
+      `/streams[${candidateDetails}]` +
+      `/play${Number(playback.status || 0)}:${Boolean(playback.mediaIdentityMatches)}:${atom(playback.sourceId)}:${atom(playback.type)}` +
+      `:${Boolean(playback.localRelayTicket)}:${(playback.availableAudioLangs || []).map(atom).join('+') || 'none'}:${atom(playback.error)}` +
+      `/relay${Boolean(relay.masterValid)}:${Boolean(relay.mediaValid)}:${Number(relay.mediaBytes || 0)}` +
+      `:video${Boolean(relay.videoSegment?.valid)}:${Number(relay.videoSegment?.status || 0)}:${Number(relay.videoSegment?.bytes || 0)}:${atom(relay.videoSegment?.kind)}` +
+      `:audio${Number(relay.audioRenditionCount || 0)}[${(relay.languages || []).map(atom).join('+') || 'none'}]` +
+      `:segments[${relayAudio}]:${atom(relay.error)}/error${atom(row.error)}`;
+  }).join(';') || 'none';
+  const network = report.network.hosts.slice(0, 8).map(host => {
+    const statuses = Object.entries(host.statuses || {}).map(([status, count]) => `${Number(status)}x${Number(count)}`).join('+') || 'none';
+    return `${atom(host.host)}=${Number(host.requests || 0)}[${statuses}]`;
+  }).join(',') || 'none';
+  const blocked = report.network.blocked.slice(0, 8)
+    .map(row => `${atom(row.host)}:${atom(row.method)}:${atom(row.reason)}`).join(',') || 'none';
+  const raw = `passed=${Boolean(report.gates.passed)}; failure=${atom(report.failure)}; ` +
+    `requests=${requestCount}/${MAX_HTTP_REQUESTS}; peak=${peakConcurrency}/${MAX_CONCURRENT_REQUESTS}; ` +
+    `production-unchanged=${Boolean(report.productionManifestUnchanged)}; gates=${gates}; ` +
+    `cases=${cases}; network=${network}; blocked=${blocked}`;
+  const message = raw.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  originalConsole.log(`::notice file=.github/workflows/multimovies-research-qualification.yml,line=1,title=Sanitized MultiMovies result::${message}`);
+}
+
 async function run() {
   assert.equal(process.env.GITHUB_ACTIONS, 'true', 'live MultiMovies requests are allowed only in GitHub Actions');
   assert.deepEqual(approvedSourceIds(), EXPECTED_PRODUCTION_IDS, 'the production source manifest must remain unchanged during research');
@@ -1393,6 +1446,7 @@ async function run() {
   await writeReport();
   summarizeRun();
   if (!report.gates.passed) throw new Error('one or more bounded MultiMovies qualification gates did not pass');
+  emitWorkflowAnnotation();
 }
 
 async function cleanup() {
@@ -1415,6 +1469,7 @@ if (process.argv[2] === '--self-test') {
     report.failure = safeName(error);
     refreshNetworkReport();
     try { await writeReport(); } catch { /* preserve the original test failure */ }
+    emitWorkflowAnnotation();
     originalConsole.error(`MultiMovies live qualification failed: ${safeName(error)}`);
     process.exitCode = 1;
   } finally {
