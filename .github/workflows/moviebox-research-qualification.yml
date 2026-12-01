@@ -1,0 +1,48 @@
+name: MovieBox pre-integration qualification
+
+# Research-only gate. The script appends a disposable adapter to one in-memory
+# SourceRegistry so it can exercise Elfura's resolver, relay, and browser player;
+# it never edits or imports MovieBox into the production source manifest.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/test/moviebox-research-live.mjs'
+      - '.github/workflows/moviebox-research-qualification.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: moviebox-pre-integration-qualification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  public-web-api-and-media-bytes:
+    name: guest API, exact title identity, relay, and Chromium gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Build Elfura's backend and player bundle
+        run: npm run build
+      - name: Pin production source IDs and relay safety boundaries
+        run: node backend/test/approved-source-contract.mjs && node backend/test/vidly-restricted-origin.mjs
+      - name: Install the isolated Chromium test client
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Probe MovieBox discovery, bytes, Elfura relay, and browser playback
+        run: node backend/test/moviebox-research-live.mjs
+      - name: Preserve sanitized qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: moviebox-pre-integration-qualification-${{ github.run_id }}
+          path: ${{ runner.temp }}/moviebox-qualification-*.json
+          if-no-files-found: warn
+          retention-days: 30
