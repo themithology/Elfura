@@ -882,13 +882,14 @@ async function main() {
         error: safeError(error),
       }));
       rows.push(row);
-      const note = JSON.stringify(titleAnnotationSummary(row));
-      annotation(row.outcome === 'hindi-labelled-audio-bytes-confirmed-through-relay' ? 'notice' : 'warning', 'AnimeSaltCoverage', note);
       console.log(`[animesalt-title] ${JSON.stringify(row)}`);
       // Keep the public catalogue's request rate low and let transient upstream
       // throttles clear between distinct AnimeSalt episode pages.
       await sleep(350);
     }
+    // GitHub limits workflow-command annotations per step. Keep the entire
+    // matrix in one structured annotation so late titles are not silently lost.
+    annotation('notice', 'AnimeSaltCoverageMatrix', JSON.stringify(rows.map(titleAnnotationSummary)));
     fireflyWedding = await investigateFireflyWedding(app);
     if (fireflyWedding.probe) {
       annotation(
@@ -919,11 +920,18 @@ async function main() {
       const identity = tmdb?.available ? `${tmdb.title}${tmdb.titleMatchesExpected ? '' : ' (mismatch)'}` : 'unavailable';
       const automatic = row.automatic ? `${row.automatic.httpStatus}/${row.automatic.stage}` : 'not attempted';
       const effective = row.identityMode || row.outcome;
+      const route = row.explicitRoute || row.automatic;
+      const episodeProof = route?.episodeVerification
+        ? `${route.episodeVerification} (${route.mappedSeason}x${route.mappedEpisode})`
+        : 'not confirmed';
+      const titleMismatch = row.titleMismatch
+        ? `${row.titleMismatch.actual || 'unknown'} ≠ ${row.titleMismatch.expected || 'unknown'}`
+        : '—';
       const relay = row.relay?.ok ? 'HLS relayed' : row.relay?.reason || 'not reached';
       const hindi = row.relay?.hindiLabelled
         ? row.relay.hindiMediaBytes ? 'label + segment bytes' : `label only (${row.relay.hindiMediaCheck})`
         : 'not evidenced';
-      return `| ${row.title} | ${identity.replace(/\|/g, '\\|')} | ${row.bundledRoute || 'unknown'} | ${automatic.replace(/\|/g, '\\|')} | ${effective.replace(/\|/g, '\\|')} | ${relay} | ${hindi} |`;
+      return `| ${row.title} | ${identity.replace(/\|/g, '\\|')} | ${row.bundledRoute || 'unknown'} | ${automatic.replace(/\|/g, '\\|')} | ${episodeProof} | ${titleMismatch} | ${effective.replace(/\|/g, '\\|')} | ${relay} | ${hindi} |`;
     });
     const fireflyLines = [
       `- Identity search: \`${fireflyWedding.status}\`.`,
@@ -941,8 +949,8 @@ async function main() {
       `- Explicit AniList identity fallbacks used after automatic lookup returned no playable option: ${summary.explicitIdentityFallbacks}.`,
       `- Outcome counts: \`${JSON.stringify(summary.outcomeCounts)}\`.`,
       '',
-      '| Anime | TMDB identity | Bundled route | Automatic lookup (HTTP/stage) | Effective result | Relay | Hindi evidence |',
-      '|---|---|---|---|---|---|---|',
+      '| Anime | TMDB identity | Bundled route | Automatic lookup (HTTP/stage) | Episode proof | Title mismatch | Effective result | Relay | Hindi evidence |',
+      '|---|---|---|---|---|---|---|---|---|',
       ...table,
       '',
       '### “Firefly Wedding” identity check',
