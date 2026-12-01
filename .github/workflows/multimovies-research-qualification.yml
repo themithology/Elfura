@@ -2,10 +2,11 @@ name: MultiMovies pre-integration qualification
 
 # Research-only: one movie and one TV episode, run on GitHub's public egress.
 # The pinned NAMA provider is cloned into runner temp and executed only for this
-# compatibility probe. A single mode constant is changed in that ephemeral copy
-# to test URL-based HLS masters instead of generated data: playlists. This
-# workflow never registers Source 2 or changes the production source manifest.
-# It is a low-rate read-only qualification, not a load test.
+# compatibility probe. The runner temporarily switches the HLS extractor to
+# return each original URL-based master separately instead of a generated,
+# cross-source data: playlist. This may sacrifice merged audio; the report must
+# show what the source master itself contains. No code is copied into Elfura,
+# and this workflow never changes the production source manifest.
 on:
   workflow_dispatch:
   push:
@@ -53,7 +54,7 @@ jobs:
           git -C "$RUNNER_TEMP/multimovies-nama" fetch --quiet --depth 1 origin "$NAMA_PINNED_COMMIT"
           git -C "$RUNNER_TEMP/multimovies-nama" checkout --quiet --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/multimovies-nama" rev-parse HEAD)" = "$NAMA_PINNED_COMMIT"
-      - name: Switch the ephemeral provider to URL-master mode
+      - name: Switch the ephemeral provider to per-source URL-HLS mode
         env:
           MULTIMOVIES_PROVIDER_PATH: ${{ runner.temp }}/multimovies-nama/providers/multimovies.js
         run: |
@@ -61,17 +62,58 @@ jobs:
           node --input-type=module <<'NODE'
           import { readFile, writeFile } from 'node:fs/promises';
           const providerPath = process.env.MULTIMOVIES_PROVIDER_PATH;
-          const source = await readFile(providerPath, 'utf8');
+          let source = await readFile(providerPath, 'utf8');
           const upstreamMode = 'var PER_RES_MODE = "data";';
           const researchMode = 'var PER_RES_MODE = "master";';
           if (source.split(upstreamMode).length !== 2) {
             throw new Error('pinned provider mode marker changed; refusing an unreviewed patch');
           }
-          await writeFile(providerPath, source.replace(upstreamMode, researchMode));
-          if (! (await readFile(providerPath, 'utf8')).includes(researchMode)) {
-            throw new Error('ephemeral URL-master mode patch was not applied');
+          source = source.replace(upstreamMode, researchMode);
+
+          const streamSignature = 'function mmStreamsFromParsed(parsed, ctx) {';
+          if (source.split(streamSignature).length !== 2) {
+            throw new Error('pinned URL playlist builder changed; refusing an unreviewed patch');
           }
-          console.log('Applied URL-master mode to the runner-temp provider copy only.');
+          source = source.replace(streamSignature, 'function mmStreamsFromParsed(parsed, ctx, sourceUrl) {');
+          const streamStart = source.indexOf('function mmStreamsFromParsed(parsed, ctx, sourceUrl) {');
+          const streamEnd = source.indexOf('// sources:', streamStart);
+          if (streamStart < 0 || streamEnd < 0) throw new Error('could not isolate the pinned URL playlist builder');
+          const streamBody = source.slice(streamStart, streamEnd);
+          const dataPlaylist = 'var url = "data:application/vnd.apple.mpegurl;base64," + namaBase64(fpBuildPlaylist(parsed, v));';
+          if (streamBody.split(dataPlaylist).length !== 2) {
+            throw new Error('pinned data-playlist output changed; refusing an unreviewed patch');
+          }
+          source = source.slice(0, streamStart) +
+            streamBody.replace(dataPlaylist, 'var url = sourceUrl || "data:application/vnd.apple.mpegurl;base64," + namaBase64(fpBuildPlaylist(parsed, v));') +
+            source.slice(streamEnd);
+
+          const hlsMarker = 'function mmHlsStreams(sources, ctx) {';
+          const hlsStart = source.indexOf(hlsMarker);
+          const hlsEnd = source.indexOf('function mmMergeAudio', hlsStart);
+          const listMarker = '    if (!list.length) return [];';
+          const listPosition = source.indexOf(listMarker, hlsStart);
+          if (hlsStart < 0 || hlsEnd < 0 || listPosition < 0 || listPosition > hlsEnd) {
+            throw new Error('could not isolate the pinned HLS source selector');
+          }
+          const urlSourceBranch = [
+            listMarker,
+            '    return [].concat.apply([], list.map(function (item) {',
+            '      var itemCtx = Object.assign({}, ctx);',
+            '      if (!item.parsed.media.some(function (track) { return track.type === "AUDIO"; }) && item.iso) {',
+            '        itemCtx.fallbackAudio = [{ lang: item.iso, name: mmLangName(item.iso) }];',
+            '      }',
+            '      return mmStreamsFromParsed(item.parsed, itemCtx, item.src.url);',
+            '    }));',
+          ].join(String.fromCharCode(10));
+          source = source.slice(0, listPosition) + urlSourceBranch + source.slice(listPosition + listMarker.length);
+          await writeFile(providerPath, source);
+          const patched = await readFile(providerPath, 'utf8');
+          if (!patched.includes(researchMode) ||
+              !patched.includes('function mmStreamsFromParsed(parsed, ctx, sourceUrl) {') ||
+              !patched.includes('mmStreamsFromParsed(item.parsed, itemCtx, item.src.url)')) {
+            throw new Error('runner-temp URL-HLS patch verification failed');
+          }
+          console.log('Applied per-source URL-HLS mode to the runner-temp provider copy only.');
           NODE
       - name: Probe two titles through the pinned MultiMovies provider
         run: node backend/test/multimovies-research-live.mjs
@@ -79,7 +121,7 @@ jobs:
           MULTIMOVIES_NAMA_CHECKOUT: ${{ runner.temp }}/multimovies-nama
           MULTIMOVIES_PROVIDER_PATH: ${{ runner.temp }}/multimovies-nama/providers/multimovies.js
           MULTIMOVIES_NAMA_COMMIT: 63298475847880dcc675b98e094212173c7b7a45
-          MULTIMOVIES_PROVIDER_MODE: url-master
+          MULTIMOVIES_PROVIDER_MODE: per-source-url
       - name: Preserve sanitized evidence
         if: always()
         uses: actions/upload-artifact@v4

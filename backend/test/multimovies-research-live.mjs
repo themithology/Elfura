@@ -694,6 +694,7 @@ async function inspectStream(stream) {
   const result = {
     type,
     quality: safeQuality(stream),
+    provider: String(stream?.provider || '').replace(/[^A-Za-z0-9 ._-]/g, '').slice(0, 40) || 'unknown',
     titleLabelMatches: testCase ? titleLabelMatches(stream, testCase) : false,
     audioRenditionCount: 0,
     distinctAudioLanguageCount: 0,
@@ -1301,7 +1302,8 @@ function emitWorkflowAnnotation() {
       const audio = (candidate.audioBytes || []).map(track =>
         `${atom(track.language)}:${Boolean(track.valid)}:${Number(track.segmentStatus || track.status || 0)}:${Number(track.segmentBytes || 0)}`,
       ).join('+') || 'none';
-      return `${atom(candidate.type)}-${atom(candidate.quality)}-m${Boolean(candidate.manifestValid)}` +
+      return `${atom(candidate.type)}-${atom(candidate.quality)}-p${atom(candidate.provider)}-uri${atom(candidate.uriScheme)}` +
+        `-m${Boolean(candidate.manifestValid)}` +
         `-a${Number(candidate.audioRenditionCount || 0)}/${Number(candidate.distinctAudioLanguageCount || 0)}[${languages}]` +
         `-v${video}-as[${audio}]-err${atom(candidate.error)}`;
     }).join(',') || 'none';
@@ -1353,9 +1355,11 @@ async function run() {
   assert.equal(actualCommit, commit, 'the research runner must use the exact reviewed NAMA commit');
   assert.equal(path.resolve(providerPath), path.join(path.resolve(checkout), 'providers', 'multimovies.js'));
   await access(providerPath);
-  assert.equal(report.upstream.providerMode, 'url-master', 'the live qualification must use the ephemeral URL-master experiment');
+  assert.equal(report.upstream.providerMode, 'per-source-url', 'the live qualification must use the ephemeral per-source URL-HLS experiment');
   const providerSource = await readFile(providerPath, 'utf8');
-  assert.match(providerSource, /\bvar PER_RES_MODE\s*=\s*["']master["'];/, 'the ephemeral provider must return its original URL-based HLS master');
+  assert.match(providerSource, /\bvar PER_RES_MODE\s*=\s*["']master["'];/, 'the ephemeral provider must select URL-based HLS masters');
+  assert.match(providerSource, /function mmStreamsFromParsed\(parsed, ctx, sourceUrl\)/, 'the ephemeral provider must support per-source HLS URLs');
+  assert.match(providerSource, /mmStreamsFromParsed\(item\.parsed, itemCtx, item\.src\.url\)/, 'synthetic merged playlists must be bypassed during the relay experiment');
   const require = createRequire(import.meta.url);
   const { getStreams } = require(providerPath);
   assert.equal(typeof getStreams, 'function', 'the pinned provider must export getStreams');
