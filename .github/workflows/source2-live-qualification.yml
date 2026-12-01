@@ -1,8 +1,9 @@
 name: Source 2 live movie and TV qualification
 
-# Real-network qualification only. Source 2's sampled qualification requires
-# both matrix cases to pass their exact identity and sealed-relay media-byte
-# gates. Fixture tests below validate helpers only.
+# Real-network qualification only. It checks Source 2 in both focused requests
+# and the normal combined playback path at its production default budget. Every
+# case requires exact title identity and sealed-relay media bytes; fixtures below
+# validate helpers only.
 on:
   workflow_dispatch:
   push:
@@ -49,6 +50,15 @@ jobs:
             episode: '1'
             title: 'Dead End Job S1E1 — Source 2'
             expectedTitle: 'Dead End Job'
+          - name: inception-combined-default-budget-tmdb-27205
+            type: movie
+            tmdb: '27205'
+            title: 'Inception movie — Source 2 in combined default-budget flow'
+            expectedTitle: 'Inception'
+            sources: 'combined'
+            resolveBudget: '5000'
+            resolveTimeout: '9000'
+            maxResolve: '6000'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -65,9 +75,13 @@ jobs:
           NODE_ENV: production
           ELFURA_SECRET: live-audit-only-not-a-production-secret
           ELFURA_MULTIMOVIES_ENABLED: '1'
+          ELFURA_CITADEL_ENABLED: '0'
+          ELFURA_NXSHA_ENABLED: '0'
+          ELFURA_VIDLY_ENABLED: '0'
+          ELFURA_ANIMESALT_ENABLED: '0'
           RELAY_MODE: full
-          ELFURA_RESOLVE_BUDGET_MS: '16000'
-          RESOLVE_TIMEOUT_MS: '16000'
+          ELFURA_RESOLVE_BUDGET_MS: ${{ matrix.resolveBudget || '16000' }}
+          RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '16000' }}
           TMDB_TIMEOUT_MS: '8000'
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}
@@ -75,8 +89,8 @@ jobs:
           AUDIT_EPISODE: ${{ matrix.episode || '1' }}
           AUDIT_TITLE: ${{ matrix.title }}
           AUDIT_EXPECT_TITLE: ${{ matrix.expectedTitle }}
-          AUDIT_SOURCES: 'source-2'
-          AUDIT_MAX_RESOLVE_MS: '16000'
+          AUDIT_SOURCES: ${{ matrix.sources || 'source-2' }}
+          AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '16000' }}
           AUDIT_REQUIRE_MULTI_LANG: '0'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'
           AUDIT_REQUIRE_EXACT_SOURCE2_IDENTITY: '1'

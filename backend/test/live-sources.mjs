@@ -44,8 +44,9 @@ const MAX_RESOLVE_MS = Math.max(0, Number(process.env.AUDIT_MAX_RESOLVE_MS || 0)
 const REQUIRE_MULTI_LANG = process.env.AUDIT_REQUIRE_MULTI_LANG === '1';
 const REQUIRE_ALL_OPTIONS = process.env.AUDIT_REQUIRE_ALL_OPTIONS === '1';
 const REQUIRE_EXACT_SOURCE2_IDENTITY = process.env.AUDIT_REQUIRE_EXACT_SOURCE2_IDENTITY === '1';
-if (REQUIRE_EXACT_SOURCE2_IDENTITY && !AUDIT_SOURCES.includes('source-2')) {
-  throw new Error('exact Source 2 identity qualification requires AUDIT_SOURCES=source-2');
+if (REQUIRE_EXACT_SOURCE2_IDENTITY &&
+    !AUDIT_SOURCES.includes('source-2') && !AUDIT_SOURCES.includes('combined')) {
+  throw new Error('exact Source 2 identity qualification requires AUDIT_SOURCES=source-2 or combined');
 }
 if (REQUIRE_EXACT_SOURCE2_IDENTITY && !EXPECT_TITLE.trim()) {
   throw new Error('exact Source 2 identity qualification requires AUDIT_EXPECT_TITLE');
@@ -78,7 +79,7 @@ const app = createBackendServer({
   resolveTimeoutMs: 20_000,
   rateLimitPerMin: 1000,
 });
-if (AUDIT_SOURCES.includes('source-2')) {
+if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
   const adapterIndex = app.registry.adapters.findIndex((adapter) => adapter.id === 'source-2');
   if (adapterIndex < 0) throw new Error('Source 2 is missing from the production registry');
   // Replace only the instrumentation hook. Transport remains the production
@@ -440,7 +441,7 @@ async function resolveSource(sourceId) {
   if (!res.ok || !payload.ok || !Array.isArray(payload.sources) || !payload.sources.length) {
     throw new Error(`${sourceId} resolution failed (${res.status})`);
   }
-  if (sourceId === 'source-2' && REQUIRE_EXACT_SOURCE2_IDENTITY) {
+  if ((sourceId === 'source-2' || sourceId === 'combined') && REQUIRE_EXACT_SOURCE2_IDENTITY) {
     const media = payload.media || {};
     if (media.type !== TYPE || String(media.tmdbId || '') !== TMDB_ID ||
         (TYPE === 'tv' && (Number(media.season) !== Number(SEASON) || Number(media.episode) !== Number(EPISODE)))) {
@@ -535,7 +536,7 @@ try {
       } else if (candidateFailuresForSource > 0 && !REQUIRE_ALL_OPTIONS) {
         annotate('warning', 'ElfuraPartial', `${TITLE_LABEL} ${sourceId}: ${playableOptions}/${options.length} option(s) yielded bytes; ${candidateFailuresForSource} alternative(s) were denied`);
       }
-      if (REQUIRE_EXACT_SOURCE2_IDENTITY && sourceId === 'source-2' &&
+      if (REQUIRE_EXACT_SOURCE2_IDENTITY && (sourceId === 'source-2' || sourceId === 'combined') &&
           !report.some((row) => row.ok && row.sourceId === 'source-2' && hasVerifiedRelayMediaBytes(row.checks))) {
         failed++;
         report.push({ id: sourceId, sourceId, ok: false, error: 'Source 2 did not return verified media bytes through the sealed relay' });
