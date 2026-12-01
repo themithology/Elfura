@@ -1035,18 +1035,35 @@ function mmVidbolt(srv, ctx) {
   var headers = { Referer: origin + "/", Origin: origin, "User-Agent": NAMA_UA };
   var c = Object.assign({}, ctx, { headers: headers, host: namaHost(srv.url) });
   return namaFetchJson(origin + "/api/resolve?" + q, { headers: { Referer: srv.url } }).then(function (j) {
-    var sources = ((j.stream && j.stream.sources) || []).filter(function (s) {
+    var allSources = (j.stream && j.stream.sources) || [];
+    var hlsSources = allSources.filter(function (s) {
       return s.kind === "hls";
     });
-    return mmHlsStreams(
+    var hls = mmHlsStreams(
       mmPickSources(
-        sources.map(function (s) {
+        hlsSources.map(function (s) {
           return { url: s.url, label: s.language };
         }),
         ctx.meta
       ),
       c
     );
+    // VidBolt can return direct MP4-only sources for a title or episode. Keep
+    // the normal HLS path preferred, but use its language/quality-tagged MP4s
+    // when no HLS master can be parsed, matching the Vidrift fallback behavior.
+    return hls.then(function (streams) {
+      if (streams.length) return streams;
+      return mmPickSources(
+        allSources.filter(function (s) {
+          return s.kind === "mp4";
+        }).map(function (s) {
+          return { url: s.url, label: s.language, quality: s.quality };
+        }),
+        ctx.meta
+      ).map(function (s) {
+        return mmMp4Stream(s.url, s.label, mmQualityHeight(s.quality), c);
+      });
+    });
   });
 }
 

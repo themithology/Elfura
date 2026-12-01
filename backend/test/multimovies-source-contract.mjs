@@ -6,6 +6,7 @@ import {
   multimoviesCandidates,
   MULTIMOVIES_SOURCE_ID,
 } from '../../dist/backend/sources/multimovies.js';
+import { getStreams as getMultimoviesProviderStreams } from '../../dist/backend/sources/multimovies-provider.js';
 
 const expectedIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
 assert.deepEqual(approvedSourceIds(), expectedIds);
@@ -140,6 +141,107 @@ assert.equal(liveFetchCalls, 1);
 assert.deepEqual(observedUpstreamResponses, [{
   url: 'https://catalog.fixture.example/search', method: 'POST', status: 200,
 }], 'the live qualification hook observes real response statuses without capturing bodies');
+
+async function qualifyVidboltMp4Fixture({ type, tmdbId, title, year, season, episode, searchResult, sources }) {
+  const resolvedIdentities = [];
+  const watchUrl = type === 'movie'
+    ? `https://vidbolt.xyz/movie/${tmdbId}`
+    : `https://vidbolt.xyz/tv/${tmdbId}/${season}/${episode}`;
+  const watchConfig = `const watchConfig = ${JSON.stringify({ initialServers: [{ name: 'VidBolt', url: watchUrl }] })};`;
+  const fetchFixture = async input => {
+    const url = new URL(String(input));
+    if (url.href === 'https://multimovies.wtf/') {
+      return new Response('<a href="https://m1.multimovies.courses" class="cta-primary">Watch</a>');
+    }
+    if (url.origin === 'https://m1.multimovies.courses' && url.pathname === '/api/search') {
+      return Response.json(searchResult);
+    }
+    if (url.origin === 'https://m1.multimovies.courses') {
+      if (type === 'tv' && url.pathname === `/tv/${tmdbId}`) return new Response('');
+      if (url.pathname === (type === 'movie'
+        ? `/movie/${tmdbId}`
+        : `/tv/${tmdbId}/season/${season}/episode/${episode}`)) {
+        return new Response(watchConfig);
+      }
+    }
+    if (url.origin === 'https://vidbolt.xyz' && url.pathname === '/api/resolve') {
+      resolvedIdentities.push({
+        type: url.searchParams.get('type'),
+        id: url.searchParams.get('id'),
+        season: url.searchParams.get('season'),
+        episode: url.searchParams.get('episode'),
+      });
+      return Response.json({ stream: { sources } });
+    }
+    throw new Error(`Unexpected Source 2 fixture request: ${url.origin}${url.pathname}`);
+  };
+  const adapter = createMultimoviesAdapter({
+    enabled: () => true,
+    fetchImpl: fetchFixture,
+    getStreams: getMultimoviesProviderStreams,
+  });
+  const result = await adapter.resolve({
+    type,
+    tmdbId,
+    ...(type === 'tv' ? { season, episode } : {}),
+    resolveMetaFallback: async () => ({
+      rawTitle: title,
+      originalTitle: title,
+      year,
+      originalLanguage: 'ja',
+      seasons: [],
+    }),
+  });
+  assert.deepEqual(resolvedIdentities, [{
+    type,
+    id: tmdbId,
+    season: type === 'tv' ? String(season) : null,
+    episode: type === 'tv' ? String(episode) : null,
+  }], `${title}: the provider requests the exact movie or episode from VidBolt`);
+  assert(result.candidates.length > 0, `${title}: VidBolt MP4-only payloads must produce Source 2 candidates`);
+  assert(result.candidates.every(candidate => candidate.type === 'mp4'), `${title}: MP4 fallback retains direct-stream type`);
+  assert(result.candidates.every(candidate => candidate.headers.Referer === 'https://vidbolt.xyz/'),
+    `${title}: MP4 fallback keeps only the sanitized VidBolt referer`);
+  return result;
+}
+
+const yourNameMp4Result = await qualifyVidboltMp4Fixture({
+  type: 'movie',
+  tmdbId: '372058',
+  title: 'Your Name',
+  year: '2016',
+  searchResult: {
+    movies: [{ type: 'movie', title: 'Your Name', year: '2016', url: '/movie/372058' }],
+    tv_shows: [],
+  },
+  sources: [
+    { kind: 'mp4', language: 'Japanese', quality: '1080p', url: 'https://cdn.fixture.example/your-name-ja-1080.mp4' },
+    { kind: 'mp4', language: 'English', quality: '720p', url: 'https://cdn.fixture.example/your-name-en-720.mp4' },
+  ],
+});
+assert.deepEqual(yourNameMp4Result.candidates.map(candidate => [candidate.quality, candidate.claimedAudioLang]), [
+  ['1080p', 'ja'], ['720p', 'en'],
+], 'Your Name fixture preserves VidBolt MP4 quality and language metadata');
+
+const narutoMp4Result = await qualifyVidboltMp4Fixture({
+  type: 'tv',
+  tmdbId: '46260',
+  title: 'Naruto',
+  year: '2002',
+  season: 1,
+  episode: 1,
+  searchResult: {
+    movies: [],
+    tv_shows: [{ type: 'tv', title: 'Naruto', year: '2002', url: '/tv/46260' }],
+  },
+  sources: [
+    { kind: 'mp4', language: 'Japanese', quality: '1080p', url: 'https://cdn.fixture.example/naruto-ja-1080.mp4' },
+    { kind: 'mp4', language: 'Tamil', quality: '720p', url: 'https://cdn.fixture.example/naruto-ta-720.mp4' },
+  ],
+});
+assert.deepEqual(narutoMp4Result.candidates.map(candidate => [candidate.quality, candidate.claimedAudioLang]), [
+  ['1080p', 'ja'], ['720p', 'ta'],
+], 'Naruto episode fixture preserves VidBolt MP4 quality and language metadata');
 
 let episodeMeta;
 const tvAdapter = createMultimoviesAdapter({
