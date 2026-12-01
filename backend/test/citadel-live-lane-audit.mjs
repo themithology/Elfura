@@ -54,7 +54,7 @@ function unknownLabelFields(row) {
   }
   return fields;
 }
-function conflictingLabelSamples(rows, now) {
+function conflictingLabelGroups(rows, now) {
   if (!Array.isArray(rows)) return [];
   const groups = new Map();
   for (let index = 0; index < rows.length; index++) {
@@ -63,13 +63,23 @@ function conflictingLabelSamples(rows, now) {
     const url = new URL(parsed.candidate.url);
     const key = `${url.origin}${url.pathname}`;
     const group = groups.get(key) ?? [];
-    group.push({ lang: parsed.lang, fields: unknownLabelFields(rows[index]) });
+    group.push({ lang: parsed.lang, fields: unknownLabelFields(rows[index]), candidate: parsed.candidate });
     groups.set(key, group);
   }
   return [...groups.entries()]
     .filter(([, group]) => new Set(group.map(row => row.lang).filter(lang => lang !== 'und')).size > 1)
     .slice(0, 4)
-    .map(([key, group]) => ({ fingerprint: fingerprint(key), claims: group.slice(0, 4) }));
+    .map(([key, claims]) => ({ key, fingerprint: fingerprint(key), claims: claims.slice(0, 4) }));
+}
+function conflictingLabelSamples(groups) {
+  return groups.map(group => ({
+    fingerprint: group.fingerprint,
+    claims: group.claims.map(({ lang, fields, candidate }) => ({
+      lang,
+      fields,
+      urlFingerprint: fingerprint(candidate.url),
+    })),
+  }));
 }
 async function captureJson(response) {
   if (!response.body) return { body: null, bytes: 0, truncated: false };
@@ -93,6 +103,30 @@ async function captureJson(response) {
     } catch {
       return { body: null, bytes, truncated: false };
     }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+async function captureText(response, maxBytes = 512_000) {
+  if (!response.body) return null;
+  const reader = response.clone().body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } catch {
+    return null;
   } finally {
     await reader.cancel().catch(() => {});
   }
@@ -125,22 +159,53 @@ async function runCase(sample) {
   const measuredAt = Date.now();
   const detail = citadelCandidatesDetailed(capture.body, measuredAt);
   const rows = capture.body?.data?.sources;
-  const conflictingSamples = conflictingLabelSamples(rows, measuredAt);
-  const unknownCandidates = detail.candidates.filter(candidate => !candidate.claimedAudioLang);
-  const unknownProbe = unknownCandidates.length
-    ? await verifyAndFilterCandidatesDetailed(unknownCandidates, AbortSignal.timeout(4_500))
-    : { candidates: [], probedAlive: new Set(), probedDead: new Set() };
+  const conflictingGroups = conflictingLabelGroups(rows, measuredAt);
+  const conflictingSamples = conflictingLabelSamples(conflictingGroups);
+  const diagnosticCandidates = new Map();
+  for (const candidate of detail.candidates.filter(item => !item.claimedAudioLang)) {
+    diagnosticCandidates.set(candidate.url, candidate);
+  }
+  for (const group of conflictingGroups) {
+    for (const claim of group.claims) diagnosticCandidates.set(claim.candidate.url, claim.candidate);
+  }
+  const diagnosticList = [...diagnosticCandidates.values()];
+  const diagnosticUrls = new Set(diagnosticList.map(candidate => candidate.url));
+  const manifestFingerprints = new Map();
+  const originalFetch = globalThis.fetch;
+  let unknownProbe;
+  try {
+    // Hash the bounded HLS body while the normal liveness verifier reads it.
+    // The report can compare conflicting signed URLs without exposing either
+    // the URL or manifest text (which may itself contain signed child links).
+    globalThis.fetch = async (input, init) => {
+      const response = await originalFetch(input, init);
+      const url = String(input);
+      if (diagnosticUrls.has(url) && response.ok) {
+        const text = await captureText(response);
+        if (text !== null) manifestFingerprints.set(url, fingerprint(text));
+      }
+      return response;
+    };
+    unknownProbe = diagnosticList.length
+      ? await verifyAndFilterCandidatesDetailed(diagnosticList, AbortSignal.timeout(4_500))
+      : { candidates: [], probedAlive: new Set(), probedDead: new Set() };
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   const measuredByUrl = new Map(unknownProbe.candidates.map(candidate => [candidate.url, candidate]));
-  const unknownManifestEvidence = unknownCandidates.map(candidate => {
+  const unknownManifestEvidence = diagnosticList.map(candidate => {
     const checked = measuredByUrl.get(candidate.url);
     const evidence = checked ? candidateEvidence(checked) : null;
+    const url = new URL(candidate.url);
     return {
-      fingerprint: fingerprint(`${new URL(candidate.url).origin}${new URL(candidate.url).pathname}`),
+      fingerprint: fingerprint(`${url.origin}${url.pathname}`),
+      urlFingerprint: fingerprint(candidate.url),
       state: unknownProbe.probedAlive.has(candidate.url)
         ? 'alive'
         : unknownProbe.probedDead.has(candidate.url) ? 'confirmed-dead' : 'unverified',
       manifestKind: evidence?.manifestKind ?? null,
       languages: evidence?.discoveredAudioLangs ?? [],
+      manifestFingerprint: manifestFingerprints.get(candidate.url) ?? null,
     };
   });
   const unknownSamples = [];
