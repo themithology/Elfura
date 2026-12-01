@@ -64,9 +64,13 @@ jobs:
               guestTokenIssued: report.guestTokenIssued,
               mobileVisitorStatus: report.mobileVisitorStatus,
               mobileVisitorTokenIssued: report.mobileVisitorTokenIssued,
+              mobileVisitorApiCode: report.mobileVisitorApiCode,
+              mobileVisitorApiMessage: report.mobileVisitorApiMessage,
               mobileApiHostIndex: report.mobileApiHostIndex,
               mobileVisitorError: report.mobileVisitorError || '',
               playerDomainStatus: report.playerDomainStatus,
+              playerDomainApiCode: report.playerDomainApiCode,
+              playerDomainApiMessage: report.playerDomainApiMessage,
               playerDomainUsable: report.playerDomainUsable,
               cases: (report.cases || []).map((row) => ({
                 type: row.type,

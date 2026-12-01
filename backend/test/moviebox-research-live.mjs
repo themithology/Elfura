@@ -76,8 +76,12 @@ const report = {
   guestTokenIssued: false,
   mobileVisitorStatus: 0,
   mobileVisitorTokenIssued: false,
+  mobileVisitorApiCode: null,
+  mobileVisitorApiMessage: '',
   mobileApiHostIndex: null,
   playerDomainStatus: 0,
+  playerDomainApiCode: null,
+  playerDomainApiMessage: '',
   playerDomainUsable: false,
   cases: [],
   gates: {
@@ -123,14 +127,6 @@ function sha256(value) {
 function apiUrl(endpoint, params = {}) {
   const url = new URL(`${API_BASE.replace(/\/+$/, '')}/${String(endpoint).replace(/^\/+/, '')}`);
   url.searchParams.set('host', 'moviebox.ph');
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
-  }
-  return url;
-}
-
-function h5ApiUrl(endpoint, params = {}) {
-  const url = new URL(`${API_BASE.replace(/\/+$/, '')}/${String(endpoint).replace(/^\/+/, '')}`);
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
   }
@@ -207,28 +203,8 @@ async function apiRequest(endpoint, { method = 'GET', params = {}, headers = {},
     redirect: 'manual',
     signal: signal ?? AbortSignal.timeout(API_TIMEOUT_MS),
   });
-  const json = response.ok ? await boundedJson(response) : null;
-  if (!response.ok) await response.body?.cancel().catch(() => {});
-  return { status: response.status, json };
-}
-
-async function h5ApiRequest(endpoint, { method = 'GET', params = {}, headers = {}, body, signal } = {}) {
-  const response = await fetch(h5ApiUrl(endpoint, params), {
-    method,
-    headers: {
-      'User-Agent': USER_AGENT,
-      Accept: 'application/json',
-      'X-Client-Info': '{"timezone":"UTC"}',
-      Referer: DOWNLOAD_REFERER,
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      ...headers,
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    redirect: 'manual',
-    signal: signal ?? AbortSignal.timeout(API_TIMEOUT_MS),
-  });
-  const json = response.ok ? await boundedJson(response) : null;
-  if (!response.ok) await response.body?.cancel().catch(() => {});
+  const json = await boundedJson(response);
+  if (!response.ok && !json) await response.body?.cancel().catch(() => {});
   return { status: response.status, json };
 }
 
@@ -371,8 +347,8 @@ async function mobileRequest(endpoint, { method = 'GET', body, token = '', signa
         redirect: 'manual',
         signal: signal ?? AbortSignal.timeout(API_TIMEOUT_MS),
       });
-      const json = response.ok ? await boundedJson(response) : null;
-      if (!response.ok) await response.body?.cancel().catch(() => {});
+      const json = await boundedJson(response);
+      if (!response.ok && !json) await response.body?.cancel().catch(() => {});
       let xUserToken = '';
       const rawXUser = response.headers.get('x-user') || '';
       if (rawXUser.length <= 16_384) {
@@ -561,8 +537,8 @@ async function officialWebPlayRequest(item, sample) {
     redirect: 'manual',
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
-  const json = response.ok ? await boundedJson(response) : null;
-  if (!response.ok) await response.body?.cancel().catch(() => {});
+  const json = await boundedJson(response);
+  if (!response.ok && !json) await response.body?.cancel().catch(() => {});
   return { status: response.status, json, referer };
 }
 
@@ -1882,8 +1858,9 @@ async function inspectSample(sample, context) {
     if (!expectedTitle || !expectedYear) return row;
 
     const subjectType = sample.type === 'movie' ? 1 : 2;
-    const search = await attemptRequest(() => h5ApiRequest('/subject/search', {
+    const search = await attemptRequest(() => apiRequest('/subject/search', {
       method: 'POST',
+      headers: apiHeaders(context.guestToken),
       body: { keyword: expectedTitle, page: 1, perPage: 24, subjectType },
     }));
     row.searchStatus = search.status;
@@ -1928,13 +1905,13 @@ async function inspectSample(sample, context) {
       detailPath: item.detailPath,
     };
     const [play, download, officialWebPlay, mobileResult] = await Promise.all([
-      attemptRequest(() => h5ApiRequest('/subject/play', {
+      attemptRequest(() => apiRequest('/subject/play', {
         params: { ...commonParams, streamSignType: 1 },
-        headers: { Referer: pageReferer },
+        headers: { ...apiHeaders(context.guestToken), Referer: pageReferer },
       })),
-      attemptRequest(() => h5ApiRequest('/subject/download', {
+      attemptRequest(() => apiRequest('/subject/download', {
         params: commonParams,
-        headers: { Referer: DOWNLOAD_REFERER },
+        headers: { ...apiHeaders(context.guestToken), Referer: DOWNLOAD_REFERER },
       })),
       attemptRequest(() => officialWebPlayRequest(selectedItem, sample)),
       inspectMobileRoutes(subjectId, sample, context, row).catch((error) => {
@@ -2130,6 +2107,8 @@ try {
   report.guestTokenIssued = Boolean(guestToken);
   report.mobileVisitorStatus = mobileGuestResult.status;
   report.mobileVisitorTokenIssued = Boolean(mobileToken);
+  report.mobileVisitorApiCode = Number.isFinite(Number(mobileGuestResult.json?.code)) ? Number(mobileGuestResult.json.code) : null;
+  report.mobileVisitorApiMessage = apiMessageKind(mobileGuestResult.json);
   report.mobileApiHostIndex = Number.isInteger(mobileGuestResult.hostIndex) ? mobileGuestResult.hostIndex : null;
   report.mobileVisitorError = mobileGuestResult.error || '';
   const domain = guestToken
@@ -2137,6 +2116,8 @@ try {
     : { status: 0, json: null, error: '' };
   const discoveredOrigin = normalizePlayerDomain(domain.json);
   report.playerDomainStatus = domain.status;
+  report.playerDomainApiCode = Number.isFinite(Number(domain.json?.code)) ? Number(domain.json.code) : null;
+  report.playerDomainApiMessage = apiMessageKind(domain.json);
   report.playerDomainUsable = Boolean(discoveredOrigin);
   const playerOrigin = discoveredOrigin || API_SITE;
 
