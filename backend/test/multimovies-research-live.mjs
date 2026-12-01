@@ -21,7 +21,7 @@ import { Readable, Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { access, appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createBackendServer } from '../../dist/backend/index.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
@@ -1088,7 +1088,11 @@ async function resolveThroughElfura(base, testCase) {
 const report = {
   kind: 'multimovies-preintegration-research',
   generatedAt: new Date().toISOString(),
-  upstream: { repository: 'mayurgj/nama', commit: process.env.MULTIMOVIES_NAMA_COMMIT || '' },
+  upstream: {
+    repository: 'mayurgj/nama',
+    commit: process.env.MULTIMOVIES_NAMA_COMMIT || '',
+    providerMode: process.env.MULTIMOVIES_PROVIDER_MODE || 'upstream-default',
+  },
   productionSourceIds: [],
   productionManifestUnchanged: false,
   testOnlyAdapterId: TEST_SOURCE_ID,
@@ -1255,7 +1259,7 @@ async function writeReport() {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, [
       '## MultiMovies pre-integration qualification',
       '',
-      `Pinned upstream revision: \`${report.upstream.commit.slice(0, 12)}\` (ephemeral checkout; no upstream code copied into Elfura).`,
+      `Pinned upstream revision: \`${report.upstream.commit.slice(0, 12)}\`; ephemeral provider mode: \`${report.upstream.providerMode}\` (temporary runner-only edit; no upstream code copied into Elfura).`,
       '',
       '| Sample | Provider candidates | Exact server path observed | Manifest audio codes | Test-only registry | Relay bytes |',
       '|---|---:|---|---|---|---|',
@@ -1327,8 +1331,8 @@ function emitWorkflowAnnotation() {
   const blocked = report.network.blocked.slice(0, 8)
     .map(row => `${atom(row.host)}:${atom(row.method)}:${atom(row.reason)}`).join(',') || 'none';
   const raw = `passed=${Boolean(report.gates.passed)}; failure=${atom(report.failure)}; ` +
-    `requests=${requestCount}/${MAX_HTTP_REQUESTS}; peak=${peakConcurrency}/${MAX_CONCURRENT_REQUESTS}; ` +
-    `production-unchanged=${Boolean(report.productionManifestUnchanged)}; gates=${gates}; ` +
+    `provider-mode=${atom(report.upstream.providerMode)}; requests=${requestCount}/${MAX_HTTP_REQUESTS}; ` +
+    `peak=${peakConcurrency}/${MAX_CONCURRENT_REQUESTS}; production-unchanged=${Boolean(report.productionManifestUnchanged)}; gates=${gates}; ` +
     `cases=${cases}; network=${network}; blocked=${blocked}`;
   const message = raw.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
   originalConsole.log(`::notice file=.github/workflows/multimovies-research-qualification.yml,line=1,title=Sanitized MultiMovies result::${message}`);
@@ -1349,6 +1353,9 @@ async function run() {
   assert.equal(actualCommit, commit, 'the research runner must use the exact reviewed NAMA commit');
   assert.equal(path.resolve(providerPath), path.join(path.resolve(checkout), 'providers', 'multimovies.js'));
   await access(providerPath);
+  assert.equal(report.upstream.providerMode, 'url-master', 'the live qualification must use the ephemeral URL-master experiment');
+  const providerSource = await readFile(providerPath, 'utf8');
+  assert.match(providerSource, /\bvar PER_RES_MODE\s*=\s*["']master["'];/, 'the ephemeral provider must return its original URL-based HLS master');
   const require = createRequire(import.meta.url);
   const { getStreams } = require(providerPath);
   assert.equal(typeof getStreams, 'function', 'the pinned provider must export getStreams');
