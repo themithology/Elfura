@@ -39,15 +39,16 @@ try {
  start=Date.now();const traitFirst=await reg.resolvePlayback({type:'tv',tmdbId:'999006',season:1,episode:1,anilistId:'145064',anilistEpisode:7});const traitMs=Date.now()-start;
  assert(traitFirst?.sources.some(source=>source.sourceId==='fixture-fast'),'Fast verified fixture must be returned before slower trait fixture');
  assert(traitFirst.sources.some(source=>source.sourceId==='fixture-slow-trait'),'Anime trait source that answers inside the bounded join should join the first response');
- assert(traitMs<1700,`Trait enrichment held first playback for ${traitMs}ms`);
+ assert(traitMs<2300,`Trait enrichment held first playback for ${traitMs}ms`);
 
  // A hung anime lane cannot hold the fallback beyond the same bounded join.
  reg=new SourceRegistry(cfg);reg.adapters=[fake('fixture-fast',async()=>({candidates:[good]})),{...fake('fixture-anime-stuck',never),traits:['animeEpisode']}];
  start=Date.now();const boundedAnime=await reg.resolvePlayback({type:'tv',tmdbId:'999007',season:1,episode:1,anilistId:'145064',anilistEpisode:7});const boundedAnimeMs=Date.now()-start;
  assert(boundedAnime?.sources.some(source=>source.sourceId==='fixture-fast'));
  assert(boundedAnime?.pendingSources.includes('fixture-anime-stuck'));
- assert(boundedAnimeMs<1700,`A stuck anime trait held the fast response for ${boundedAnimeMs}ms`);
- // Fairness: a fast fixture answering first must not silence one that needs ~1.2 s.
+ assert(boundedAnimeMs<2300,`A stuck anime trait held the fast response for ${boundedAnimeMs}ms`);
+ // A fast adapter must not cause a source that finishes inside the 1.5 s join
+ // window to be relegated to a later wave.
  const slow={key:'slow',url:'https://cdn.example.org/slow.mp4',type:'mp4',quality:'auto',rank:0};
  const sleeper=ms=>new Promise(r=>setTimeout(r,ms));
  globalThis.fetch=async url=>String(url).startsWith('https://cdn.example.org/')?new Response(new Uint8Array(2048),{status:206,headers:{'content-type':'video/mp4'}}):never();
@@ -55,8 +56,8 @@ try {
  start=Date.now();const fair=await reg.resolvePlayback({type:'movie',tmdbId:'999005'});const fairMs=Date.now()-start;
  const fairIds=(fair?.sources??[]).map(s=>s.sourceId);
  assert(fairIds.includes('fixture-fast'),`Fast fixture missing: ${fairIds.join(',')}`);
- if (!fairIds.includes('fixture-slow')) assert(fair?.pendingSources?.includes('fixture-slow'),`Slow fixture was neither listed nor left pending: ${JSON.stringify(fair?.pendingSources)}`);
- assert(fairMs<1800,`Fast first response was held by the late fixture: ${fairMs}ms`);
+ assert(fairIds.includes('fixture-slow'),`Source finishing inside the join window was omitted: ${JSON.stringify({fairIds,pending:fair?.pendingSources})}`);
+ assert(fairMs<3000,`First-wave collection exceeded its bounded join + probe budget: ${fairMs}ms`);
 
  console.log(`✓ Startup budget: fixture fast ${fastMs}ms, no sources ${failMs}ms, stalled verification ${probeMs}ms, current registry ${newSourcesMs}ms, anime join ${traitMs}ms (hung ${boundedAnimeMs}ms), late join ${fairMs}ms.`);
 }finally{globalThis.fetch=original;clearInterval(keepAlive)}

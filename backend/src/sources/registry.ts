@@ -26,12 +26,12 @@ import { selectPlaybackCandidates, MAX_LISTED_SOURCES, MAX_SEPARATE_DUBS } from 
 // spike re-resolving the same episode and the first one paying for it.
 const MAX_ADAPTER_CACHE_ENTRIES = 1024;
 const ADAPTER_CACHE_TTL_MS = 4 * 60_000;
-/** Tiny collection grace; slow sources are returned by the existing late-wave path. */
+/** Small collection grace; slow sources are returned by the existing late-wave path. */
 const EARLY_GRACE_MS = 150;
-/** First playable resolution does not wait for every source to finish. */
-const MIN_JOIN_MS = 350;
-/** Small, trait-gated join window to let a quick AnimeSalt result join a ready fallback. */
-const ANIME_FIRST_WAVE_JOIN_MS = 900;
+/** Give concurrent adapters 1.5 s to join the first playable wave before returning it. */
+const MIN_JOIN_MS = 1_500;
+/** Total trait-gated first-wave window for a quick AnimeSalt result to join a fallback. */
+const ANIME_FIRST_WAVE_JOIN_MS = 1_800;
 /** Floor for one probe window; an inconclusive lane stays available as fallback. */
 const PROBE_MIN_WINDOW_MS = 1000;
 /** Upper bound for the first answer when no adapter has produced candidates yet. */
@@ -694,19 +694,19 @@ export class SourceRegistry {
         const isPriorityAnime = () => params.type === 'tv' && (params.season ?? 1) === 1 &&
             readyMedia?.originalLanguage === 'ja' &&
             !!readyMedia.genres?.some(g => g.toLowerCase() === 'animation');
-        // Give a quick anime-episode lane one small chance to join an already
-        // usable first response. This is only for AniList/confirmed-anime TV
-        // lookups, only while a fallback exists, and never waits past the bound;
-        // every other request keeps the normal fast-source deadline unchanged.
+        // Anime-episode lanes may use the same bounded first-wave window when a
+        // fallback already exists. Treat this as a total deadline from resolve
+        // start, not an extra delay stacked on top of the general adapter join.
         const hasAnimeJoinHint = params.type === 'tv' && (
             hasAniListRouteHint || (readyMedia?.originalLanguage === 'ja' &&
                 !!readyMedia.genres?.some(g => g.toLowerCase() === 'animation'))
         );
-        if (!lateOnly && hasAnimeJoinHint && animePendingCount > 0 && remaining() > 0 &&
+        const animeJoinRemainingMs = Math.max(0, ANIME_FIRST_WAVE_JOIN_MS - (Date.now() - resolveStartedAt));
+        if (!lateOnly && hasAnimeJoinHint && animePendingCount > 0 && animeJoinRemainingMs > 0 && remaining() > 0 &&
             slots.some(slot => (slot?.result?.candidates?.length ?? 0) > 0)) {
             await Promise.race([
                 animeTasksSettled,
-                wait(Math.min(ANIME_FIRST_WAVE_JOIN_MS, remaining())),
+                wait(Math.min(animeJoinRemainingMs, remaining())),
             ]);
         }
         const verifyCurrentSlots = async (probeFloorMs = PROBE_MIN_WINDOW_MS) => {
