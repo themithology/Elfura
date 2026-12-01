@@ -43,7 +43,7 @@ jobs:
           node backend/test/multimovies-research-live.mjs --self-test
       - name: Fetch the reviewed NAMA revision into ephemeral runner storage
         env:
-          NAMA_PINNED_COMMIT: 63298475847880dcc675b8e094212173c7b7a45
+          NAMA_PINNED_COMMIT: 63298475847880dcc675b98e094212173c7b7a45
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/multimovies-nama"
@@ -57,7 +57,7 @@ jobs:
         env:
           MULTIMOVIES_NAMA_CHECKOUT: ${{ runner.temp }}/multimovies-nama
           MULTIMOVIES_PROVIDER_PATH: ${{ runner.temp }}/multimovies-nama/providers/multimovies.js
-          MULTIMOVIES_NAMA_COMMIT: 63298475847880dcc675b8e094212173c7b7a45
+          MULTIMOVIES_NAMA_COMMIT: 63298475847880dcc675b98e094212173c7b7a45
       - name: Preserve sanitized evidence
         if: always()
         uses: actions/upload-artifact@v4
