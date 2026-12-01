@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createNxshaAdapter, rowLanguages } from '../../dist/backend/sources/nxsha.js';
+import { createNxshaAdapter, nxCandidatesDetailed, rowLanguages } from '../../dist/backend/sources/nxsha.js';
 import {
   candidateEvidence,
   diagnoseCandidatePlayback,
@@ -137,6 +137,7 @@ const COMPACT_MARKER_SCAN = /\[[^\]]*[+&][^\]]*\]/g;
 
 async function runCase(sample) {
   const compactLanguageMarkerRows = [];
+  const markerProbeCandidatesByFingerprint = new Map();
   const seenCompactMarkerRows = new Set();
   const unknownMetadataSamples = [];
   const unknownRowFieldKeys = new Set();
@@ -154,6 +155,7 @@ async function runCase(sample) {
       const providerFields = Object.fromEntries(['label', 'language', 'quality']
         .filter(key => typeof row[key] === 'string')
         .map(key => [key, safeMetadataText(row[key])]));
+      let oneRowParse;
       for (const value of Object.values(providerFields)) {
         if (typeof value !== 'string') continue;
         for (const marker of value.match(COMPACT_MARKER_SCAN) ?? []) {
@@ -162,12 +164,22 @@ async function runCase(sample) {
           const signature = `${candidateFingerprint ?? 'unmatched'}:${marker}`;
           if (seenCompactMarkerRows.has(signature) || compactLanguageMarkerRows.length >= 6) continue;
           seenCompactMarkerRows.add(signature);
+          oneRowParse ??= nxCandidatesDetailed({ sources: [row] }, auditOrigin);
+          const parsedCandidate = oneRowParse.candidates[0];
+          const parsedCandidateFingerprint = parsedCandidate ? fingerprint(parsedCandidate) : undefined;
+          if (parsedCandidate && parsedCandidateFingerprint) {
+            markerProbeCandidatesByFingerprint.set(parsedCandidateFingerprint, parsedCandidate);
+          }
           compactLanguageMarkerRows.push({
             ...(candidateFingerprint ? { fingerprint: candidateFingerprint } : {}),
+            ...(parsedCandidateFingerprint ? { parsedCandidateFingerprint } : {}),
             lane: laneFingerprint(lane),
             marker,
             providerFields,
+            providerMediaType: safeMetadataText(row.type ?? row.format) ?? null,
             parsedMarkerLanguages: markerLanguages,
+            parseAccepted: !!parsedCandidate,
+            parseRejections: Object.keys(oneRowParse.rejected),
           });
         }
       }
@@ -301,6 +313,50 @@ async function runCase(sample) {
       playback,
     };
   });
+  const candidateReportsByFingerprint = new Map(candidateReports.map(candidate => [candidate.fingerprint, candidate]));
+  const markerTargetedEvidenceByFingerprint = new Map();
+  const unresolvedMarkerProbes = [...markerProbeCandidatesByFingerprint.entries()]
+    .filter(([fingerprint]) => !candidateReportsByFingerprint.has(fingerprint));
+  await Promise.all(unresolvedMarkerProbes.map(async ([fingerprint, candidate]) => {
+    try {
+      const result = await verifyAndFilterCandidatesDetailed(
+        [candidate],
+        AbortSignal.timeout(6000),
+        new Set([candidate.url]),
+      );
+      const checked = result.candidates.find(item => item.url === candidate.url);
+      const evidence = checked ? candidateEvidence(checked) : candidateEvidence(candidate);
+      const probeStatus = result.probedAlive.has(candidate.url) ? 'manifest-reachable'
+        : result.probedDead.has(candidate.url) ? 'manifest-confirmed-dead'
+        : evidence ? evidence.alive ? 'manifest-reachable' : evidence.confirmedDead ? 'manifest-confirmed-dead' : 'manifest-inconclusive'
+        : 'not-probed-in-window';
+      let playback = { status: 'not-run', browserPlaybackChecked: false };
+      if (probeStatus !== 'manifest-confirmed-dead') {
+        try {
+          playback = summarizePlayback(await diagnoseCandidatePlayback(checked ?? candidate));
+        } catch (error) {
+          playback = {
+            status: 'diagnostic-threw',
+            reason: error instanceof Error ? error.name : 'Error',
+            browserPlaybackChecked: false,
+          };
+        }
+      }
+      markerTargetedEvidenceByFingerprint.set(fingerprint, {
+        type: candidate.type,
+        quality: candidate.quality,
+        probe: safeProbe(evidence, probeStatus),
+        playback,
+      });
+    } catch (error) {
+      markerTargetedEvidenceByFingerprint.set(fingerprint, {
+        type: candidate.type,
+        quality: candidate.quality,
+        probe: safeProbe(null, 'targeted-probe-threw'),
+        playback: { status: 'diagnostic-not-run', reason: error instanceof Error ? error.name : 'Error', browserPlaybackChecked: false },
+      });
+    }
+  }));
 
   const lanes = laneDiag.map(entry => {
     const laneCandidates = resolved.candidates.filter(candidate =>
@@ -336,23 +392,28 @@ async function runCase(sample) {
   // so a probe-budget omission is not mistaken for a language-free stream.
   const directManifestRecoveredUnknownCandidates = unknownClaimCandidates.filter(candidate =>
     (candidate.playback?.manifestLanguages ?? []).length > 0);
-  const candidateReportsByFingerprint = new Map(candidateReports.map(candidate => [candidate.fingerprint, candidate]));
   const compactLanguageMarkerSamples = compactLanguageMarkerRows.map(row => {
     const candidate = row.fingerprint ? candidateReportsByFingerprint.get(row.fingerprint) : undefined;
+    const targeted = row.parsedCandidateFingerprint
+      ? markerTargetedEvidenceByFingerprint.get(row.parsedCandidateFingerprint)
+      : undefined;
+    const type = candidate?.type ?? targeted?.type ?? null;
+    const probe = candidate?.probe ?? targeted?.probe;
     return {
       ...row,
       candidateMatched: !!candidate,
-      candidateType: candidate?.type ?? null,
-      candidateQuality: candidate?.quality ?? null,
+      targetedProbeUsed: !!targeted,
+      candidateType: type,
+      candidateQuality: candidate?.quality ?? targeted?.quality ?? null,
       selectedForPlayback: candidate?.selectedForPlayback ?? false,
       providerClaimedAudio: candidate?.claimedAudio ?? null,
-      providerClaimedLanguages: candidate?.claimedLanguages ?? [],
-      measuredAudioLanguages: candidate?.probe.languages ?? [],
-      measuredEvidenceKind: candidate?.type === 'mp4'
+      providerClaimedLanguages: candidate?.claimedLanguages ?? row.parsedMarkerLanguages,
+      measuredAudioLanguages: probe?.languages ?? [],
+      measuredEvidenceKind: type === 'mp4'
         ? 'mp4-audio-track-metadata-probe'
-        : candidate?.probe.manifestKind ?? 'hls-or-dash-manifest-probe',
-      measuredProbeStatus: candidate?.probe.status ?? 'candidate-not-returned',
-      playback: candidate?.playback ?? null,
+        : probe?.manifestKind ?? 'hls-or-dash-manifest-probe',
+      measuredProbeStatus: probe?.status ?? 'candidate-not-returned',
+      playback: candidate?.playback ?? targeted?.playback ?? null,
     };
   });
   const unknownDubCandidates = candidateReports.filter(candidate => unknownDubFingerprints.has(candidate.fingerprint));
