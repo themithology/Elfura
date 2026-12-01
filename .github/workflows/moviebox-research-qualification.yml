@@ -55,11 +55,20 @@ jobs:
           const reportPath = path.join(process.env.RUNNER_TEMP, `moviebox-qualification-${process.env.GITHUB_RUN_ID}.json`);
           try {
             const report = JSON.parse(await readFile(reportPath, 'utf8'));
-            const summary = {
+            const emit = (title, value) => {
+              let message = JSON.stringify(value)
+                .replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+              if (message.length > 3500) {
+                message = JSON.stringify({ truncated: true, detailsAvailableInArtifact: true });
+              }
+              console.log(`::notice title=${title}::${message}`);
+            };
+            emit('MovieBox qualification summary', {
               kind: report.kind,
               generatedAt: report.generatedAt,
               productionManifestIds: report.productionManifestIds,
               productionManifestUnchanged: report.productionManifestUnchanged,
+              testOnlyAdapterInjected: report.testOnlyAdapterInjected,
               guestTokenStatus: report.guestTokenStatus,
               guestTokenIssued: report.guestTokenIssued,
               mobileVisitorStatus: report.mobileVisitorStatus,
@@ -72,7 +81,14 @@ jobs:
               playerDomainApiCode: report.playerDomainApiCode,
               playerDomainApiMessage: report.playerDomainApiMessage,
               playerDomainUsable: report.playerDomainUsable,
-              cases: (report.cases || []).map((row) => ({
+              gates: report.gates,
+              relayTrafficCounts: report.relayTrafficCounts,
+              browserTrafficCounts: report.browserTrafficCounts,
+              failure: report.failure || '',
+            });
+            for (const row of report.cases || []) {
+              const episode = row.type === 'tv' ? ` S${row.season}E${row.episode}` : '';
+              emit(`MovieBox ${row.type} ${row.tmdbId}${episode}`, {
                 type: row.type,
                 tmdbId: row.tmdbId,
                 season: row.season,
@@ -80,45 +96,93 @@ jobs:
                 expectedTitle: row.expectedTitle,
                 expectedYear: row.expectedYear,
                 tmdbMetadata: row.tmdbMetadata,
-                searchStatus: row.searchStatus,
-                searchResultCount: row.searchResultCount,
-                searchResultPreview: row.searchResultPreview,
-                searchApiCode: row.searchApiCode,
-                searchApiMessage: row.searchApiMessage,
-                searchError: row.searchError || '',
-                webIdentityMatch: row.webIdentityMatch,
-                mobileIdentityMatch: row.mobile?.identityMatch,
-                identityMatch: row.identityMatch,
-                identitySource: row.identitySource,
-                playStatus: row.playStatus,
-                playApiCode: row.playApiCode,
-                playApiMessage: row.playApiMessage,
-                playCandidateCount: row.playCandidateCount,
-                downloadStatus: row.downloadStatus,
-                downloadApiCode: row.downloadApiCode,
-                downloadApiMessage: row.downloadApiMessage,
-                downloadCandidateCount: row.downloadCandidateCount,
-                downloadSignedCandidateCount: row.downloadSignedCandidateCount,
-                downloadSignedBtCandidateCount: row.downloadSignedBtCandidateCount,
-                signedBtCandidateCount: row.signedBtCandidateCount,
+                search: {
+                  status: row.searchStatus,
+                  code: row.searchApiCode,
+                  message: row.searchApiMessage,
+                  error: row.searchError || '',
+                  resultCount: row.searchResultCount,
+                  preview: (row.searchResultPreview || []).slice(0, 6).map((item) => ({
+                    title: String(item.title || '').slice(0, 70), type: item.type, year: item.year,
+                  })),
+                },
+                identity: {
+                  web: row.webIdentityMatch,
+                  mobile: row.mobile?.identityMatch,
+                  selected: row.identityMatch,
+                  source: row.identitySource,
+                },
+                play: {
+                  status: row.playStatus, code: row.playApiCode, message: row.playApiMessage,
+                  candidateCount: row.playCandidateCount,
+                },
+                download: {
+                  status: row.downloadStatus, code: row.downloadApiCode, message: row.downloadApiMessage,
+                  candidateCount: row.downloadCandidateCount,
+                  signed: row.downloadSignedCandidateCount,
+                  signedBt: row.downloadSignedBtCandidateCount,
+                },
                 officialWebPlay: row.officialWebPlay,
-                mobile: row.mobile,
-                directCandidates: row.directCandidates,
+                mobile: {
+                  searchStatus: row.mobile?.searchStatus,
+                  resultCount: row.mobile?.searchResultCount,
+                  resultPreview: (row.mobile?.resultPreview || []).slice(0, 4).map((item) => ({
+                    title: String(item.title || '').slice(0, 60), type: item.type, year: item.year,
+                  })),
+                  detailsStatus: row.mobile?.detailsStatus,
+                  playInfoStatus: row.mobile?.playInfoStatus,
+                  resourceStatus: row.mobile?.resourceStatus,
+                  resourcePositionStatuses: row.mobile?.resourcePositionStatuses,
+                  candidateCount: row.mobile?.candidateCount,
+                  signedBtCandidateCount: row.mobile?.signedBtCandidateCount,
+                  error: row.mobile?.error || '',
+                },
+                directProbeCount: (row.directCandidates || []).length,
+                signedBtCandidateCount: row.signedBtCandidateCount,
+                directProbes: (row.directCandidates || []).slice(0, 8).map((candidate) => ({
+                  route: candidate.route,
+                  type: candidate.type,
+                  resolution: candidate.resolution,
+                  pathClass: candidate.pathClass,
+                  signedQueryValid: candidate.signedQueryValid,
+                  signedBtUrl: candidate.signedBtUrl,
+                  status: candidate.status,
+                  rangeStatus: candidate.rangeStatus,
+                  noRangeStatus: candidate.noRangeStatus,
+                  result: candidate.result,
+                  bytes: candidate.bytes,
+                  mediaKind: candidate.mediaKind,
+                  hostFamily: candidate.hostFamily,
+                  mediaBytesAccessible: candidate.mediaBytesAccessible,
+                  manifestValid: candidate.manifestValid,
+                })),
                 resolver: row.resolver,
-                relay: row.relay,
-                browser: row.browser,
+                relay: row.relay && {
+                  status: row.relay.status,
+                  kind: row.relay.kind,
+                  sameOrigin: row.relay.sameOrigin,
+                  manifestValid: row.relay.manifestValid,
+                  rewrittenChildren: row.relay.rewrittenChildren,
+                  mediaStatus: row.relay.mediaStatus,
+                  mediaBytes: row.relay.mediaBytes,
+                  mediaBytesAccessible: row.relay.mediaBytesAccessible,
+                },
+                browser: row.browser && {
+                  decoded: row.browser.decoded,
+                  seekReached: row.browser.seekReached,
+                  audioDecoded: row.browser.audioDecoded,
+                  audioRms: row.browser.audioRms,
+                  runtimeWithinTolerance: row.browser.runtimeWithinTolerance,
+                  currentSourceId: row.browser.currentSourceId,
+                  currentSourceIsLocalRelay: row.browser.currentSourceIsLocalRelay,
+                  relayResponses: row.browser.relayResponses,
+                  error: row.browser.error || '',
+                },
                 gates: row.gates,
                 error: row.error || '',
                 elapsedMs: row.elapsedMs,
-              })),
-              gates: report.gates,
-              relayTrafficCounts: report.relayTrafficCounts,
-              browserTrafficCounts: report.browserTrafficCounts,
-              failure: report.failure || '',
-            };
-            const message = JSON.stringify(summary)
-              .replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-            console.log(`::notice title=Sanitized MovieBox qualification details::${message}`);
+              });
+            }
           } catch (error) {
             console.log(`::warning title=MovieBox qualification evidence unavailable::${error.name || 'Error'}`);
           }
