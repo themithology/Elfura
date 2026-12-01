@@ -93,6 +93,16 @@ function markerRequestHeaders(row, includeRowHeaders = true) {
   return headers;
 }
 
+function validatedSiteReferer() {
+  try {
+    const url = new URL(auditOrigin);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !isPublicMediaUrl(url.origin)) return null;
+    return `${url.origin}/`;
+  } catch {
+    return null;
+  }
+}
+
 async function probeMarkerUrl(rawUrl, row) {
   let current;
   try {
@@ -106,11 +116,24 @@ async function probeMarkerUrl(rawUrl, row) {
 
   const signal = AbortSignal.timeout(5000);
   let headers = markerRequestHeaders(row);
+  const siteReferer = validatedSiteReferer();
+  let refererFallbackAttempted = false;
+  let refererFallbackSucceeded = false;
   let redirects = 0;
   let crossOriginRedirects = 0;
   try {
     for (let depth = 0; depth <= 3; depth++) {
-      const response = await fetch(current.href, { method: 'GET', headers, redirect: 'manual', signal });
+      let response = await fetch(current.href, { method: 'GET', headers, redirect: 'manual', signal });
+      const currentReferer = Object.entries(headers).find(([name]) => name.toLowerCase() === 'referer')?.[1];
+      if (depth === 0 && response.status === 403 && siteReferer && currentReferer !== siteReferer) {
+        refererFallbackAttempted = true;
+        await response.body?.cancel().catch(() => {});
+        const retryHeaders = Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'referer'));
+        retryHeaders.Referer = siteReferer;
+        response = await fetch(current.href, { method: 'GET', headers: retryHeaders, redirect: 'manual', signal });
+        if (response.status >= 200 && response.status < 400) headers = retryHeaders;
+        refererFallbackSucceeded = response.ok;
+      }
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get('location');
         await response.body?.cancel().catch(() => {});
@@ -150,6 +173,7 @@ async function probeMarkerUrl(rawUrl, row) {
         return {
           status: 'http-error', httpStatus: response.status, contentType,
           rangeHonored: false, redirects, crossOriginRedirects,
+          refererFallbackAttempted, refererFallbackSucceeded,
         };
       }
       let bytes = new Uint8Array(0);
@@ -171,6 +195,8 @@ async function probeMarkerUrl(rawUrl, row) {
         signatureBytes: bytes.length,
         redirects,
         crossOriginRedirects,
+        refererFallbackAttempted,
+        refererFallbackSucceeded,
       };
     }
   } catch (error) {
@@ -179,9 +205,44 @@ async function probeMarkerUrl(rawUrl, row) {
       error: error instanceof Error ? error.name.replace(/[^a-zA-Z]/g, '').slice(0, 40) : 'Error',
       redirects,
       crossOriginRedirects,
+      refererFallbackAttempted,
+      refererFallbackSucceeded,
     };
   }
-  return { status: 'not-probed', redirects, crossOriginRedirects };
+  return { status: 'not-probed', redirects, crossOriginRedirects, refererFallbackAttempted, refererFallbackSucceeded };
+}
+
+async function testMarkerUrlProbe() {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  const siteReferer = validatedSiteReferer();
+  try {
+    globalThis.fetch = async (_input, init = {}) => {
+      requests.push(new Headers(init.headers).get('referer'));
+      if (requests.length === 1) return new Response('forbidden', { status: 403, headers: { 'content-type': 'text/html' } });
+      assert.equal(new Headers(init.headers).get('referer'), siteReferer,
+        'a validated provider-site Referer is used only for the initial raw-row 403 retry');
+      return new Response(Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3), {
+        status: 206,
+        headers: { 'content-type': 'video/x-matroska', 'content-range': 'bytes 0-3/100' },
+      });
+    };
+    const probe = await probeMarkerUrl('https://cdn.fixture.example/video.mkv?token=not-a-real-token', { headers: {} });
+    if (siteReferer) {
+      assert.equal(requests.length, 2);
+      assert.equal(requests[0], null);
+      assert.equal(probe.signature, 'matroska-ebml-signature');
+      assert.equal(probe.rangeHonored, true);
+      assert.equal(probe.refererFallbackAttempted, true);
+      assert.equal(probe.refererFallbackSucceeded, true);
+    } else {
+      assert.equal(requests.length, 1);
+      assert.equal(probe.status, 'http-error');
+    }
+    assert(!JSON.stringify(probe).includes('not-a-real-token'), 'raw URL credentials never enter marker probe output');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 }
 
 function safeMetadataText(value) {
@@ -658,11 +719,13 @@ async function runCase(sample) {
     lanes,
     complete: !!serverList && serverList.status !== 'server-list-failed' &&
       serverList.status !== 'server-list-invalid' && advertisedLaneEntries.length === distinctLaneCount,
-    note: 'The parser accepts HLS/DASH/MP4 only. Candidate manifest/media-byte checks run directly; rejected marker rows get a safe, bounded Range bytes=0-63 signature probe with URLs and response bodies omitted. Root-manifest 403 retries use Nxsha’s provider-site Referer and propagate it to children. MP4 audio labels come from measured container metadata. This does not claim browser playback or promote provider language claims to measured tracks.',
+    note: 'The parser accepts HLS/DASH/MP4 only. Candidate manifest/media-byte checks run directly; rejected marker rows get a safe, bounded Range bytes=0-63 signature probe with URLs and response bodies omitted. Initial 403s may retry once with the validated Nxsha site Referer; successful manifest headers propagate to child requests. MP4 audio labels come from measured container metadata. This does not claim browser playback or promote provider language claims to measured tracks.',
   };
   console.log(`::notice title=NxshaAudit::${JSON.stringify({ ...languageSummary, selected: selectedEntries.length })}`);
   return report;
 }
+
+await testMarkerUrlProbe();
 
 const reports = [];
 for (const sample of CASES) {
