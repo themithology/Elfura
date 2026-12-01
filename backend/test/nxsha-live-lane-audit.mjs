@@ -14,6 +14,9 @@ import { selectPlaybackCandidates } from '../../dist/backend/sources/selection.j
 // exercised lanes the earlier Hollywood/anime-only surveys never queried.
 const CASES = [
   { key: 'naruto-s1e1', type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
+  // The API has rotated this filename row across live surveys; repeat Naruto
+  // once so an absent marker in one response is not mistaken for no marker.
+  { key: 'naruto-s1e1-marker-recheck', type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
   { key: 'rrr', type: 'movie', tmdbId: '579974' },
   { key: 'kalki-2898-ad', type: 'movie', tmdbId: '801688' },
   { key: 'jawan', type: 'movie', tmdbId: '872906' },
