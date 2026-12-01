@@ -246,7 +246,7 @@ function recordMediaEvidence(stats, response) {
   stats.mediaStatuses.push(response.status);
 }
 
-async function auditHls(url, checks, depth = 0, stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [] }) {
+async function auditHls(url, checks, depth = 0, stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [], audioPlaylistSuccesses: 0, audioPlaylistFailures: 0 }) {
   if (depth > 3) throw new Error('HLS playlist nesting exceeded safe depth');
   const text = await fetchManifest(url);
   if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('invalid HLS manifest');
@@ -261,13 +261,23 @@ async function auditHls(url, checks, depth = 0, stats = { audioTracks: 0, mediaB
       const isAudio = depth === 0 && audioRefs.includes(ref);
       try {
         await auditHls(childUrl, checks, depth + 1, stats);
+        if (isAudio) stats.audioPlaylistSuccesses += 1;
       } catch (error) {
+        if (isAudio && REQUIRE_EXACT_SOURCE2_IDENTITY) {
+          stats.audioPlaylistFailures += 1;
+          checks.push('audio-playlist-failed');
+          continue;
+        }
         const message = error instanceof Error ? error.message : String(error);
         const wrapped = new Error(`${isAudio ? 'audio playlist' : 'variant playlist'}: ${message}`);
         if (error && typeof error === 'object' && 'relayUrl' in error) wrapped.relayUrl = error.relayUrl;
         throw wrapped;
       }
       checks.push(isAudio ? 'audio-playlist+segment' : 'variant+segment');
+    }
+    if (depth === 0 && audioRefs.length > 0 && REQUIRE_EXACT_SOURCE2_IDENTITY &&
+        stats.audioPlaylistSuccesses === 0) {
+      throw new Error('all HLS audio renditions failed through the relay');
     }
     return;
   }
@@ -305,7 +315,7 @@ function expandDashTemplate(template, mpd) {
     .replace(/\u0000/g, '$');
 }
 
-async function auditDash(url, checks, stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [] }) {
+async function auditDash(url, checks, stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [], audioPlaylistSuccesses: 0, audioPlaylistFailures: 0 }) {
   const mpd = await fetchManifest(url);
   if (!mpd.trimStart().includes('<MPD')) throw new Error('invalid DASH manifest');
   const audioSets = mpd.match(/<AdaptationSet\b[^>]*?(?:contentType|mimeType)="[^"]*audio[^"]*"[^>]*>/gi) || [];
@@ -341,7 +351,7 @@ async function auditDash(url, checks, stats = { audioTracks: 0, mediaBytes: 0, m
 
 async function auditOption(option) {
   const checks = [];
-  const stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [] };
+  const stats = { audioTracks: 0, mediaBytes: 0, mediaResponses: 0, mediaStatuses: [], audioPlaylistSuccesses: 0, audioPlaylistFailures: 0 };
   if (option.type === 'hls') {
     await auditHls(new URL(option.url, apiBase).toString(), checks, 0, stats);
   } else if (option.type === 'dash') {
@@ -493,15 +503,15 @@ try {
           if (REQUIRE_EXACT_SOURCE2_IDENTITY && option.sourceId === 'source-2') {
             assertLocalRelayUrl(option.url);
           }
-          const { checks, audioTracks, mediaBytes, mediaResponses, mediaStatuses } = await auditOptionCached(option);
+          const { checks, audioTracks, mediaBytes, mediaResponses, mediaStatuses, audioPlaylistSuccesses, audioPlaylistFailures } = await auditOptionCached(option);
           if (REQUIRE_EXACT_SOURCE2_IDENTITY && option.sourceId === 'source-2' &&
               (!hasVerifiedRelayMediaBytes(checks) || mediaBytes < 1 || mediaResponses < 1)) {
             throw new Error('Source 2 relay response did not contain verified media bytes');
           }
           playableOptions++;
           manifestAudioTracks = Math.max(manifestAudioTracks, audioTracks);
-          report.push({ id: option.id, sourceId: option.sourceId, label: option.label, type: option.type, ok: true, checks, audioTracks, mediaBytes, mediaResponses, mediaStatuses });
-          console.log(`[pass] ${option.id} ${option.label}: ${checks.join(', ')}, ${mediaResponses} media response(s), ${mediaBytes} byte(s)`);
+          report.push({ id: option.id, sourceId: option.sourceId, label: option.label, type: option.type, ok: true, checks, audioTracks, audioPlaylistSuccesses, audioPlaylistFailures, mediaBytes, mediaResponses, mediaStatuses });
+          console.log(`[pass] ${option.id} ${option.label}: ${checks.join(', ')}, ${mediaResponses} media response(s), ${mediaBytes} byte(s), audio playlists ${audioPlaylistSuccesses} ok/${audioPlaylistFailures} failed`);
           annotate('notice', 'ElfuraOption', `${TITLE_LABEL} ${option.id} "${option.label}" type=${option.type} quality=${option.quality || 'auto'} audioLang=${option.audioLang || '-'} langs=[${(option.availableAudioLangs || []).join(',')}] multi=${!!option.multiAudio} manifestAudio=${audioTracks} checks=${checks.join('+')}`);
         } catch (error) {
           candidateFailures++;

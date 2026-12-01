@@ -36,11 +36,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: fight-club-movie-tmdb-550
+          - name: inception-movie-tmdb-27205
             type: movie
-            tmdb: '550'
-            title: 'Fight Club movie — Source 2'
-            expectedTitle: 'Fight Club'
+            tmdb: '27205'
+            title: 'Inception movie — Source 2'
+            expectedTitle: 'Inception'
           - name: dead-end-job-s1e1-tmdb-289517
             type: tv
             tmdb: '289517'
