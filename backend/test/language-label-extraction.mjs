@@ -5,7 +5,7 @@ import { rowLanguage as citadelRowLanguage, citadelCandidates, citadelCandidates
 import { rowLanguage as greyboxRowLanguage, greyboxCandidates } from '../../dist/backend/sources/greybox.js';
 import { rowLanguages as nxshaRowLanguages } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates } from '../../dist/backend/sources/vidly.js';
-import { extractDashAudioLangs } from '../../dist/backend/sources/liveness.js';
+import { candidateEvidence, extractDashAudioLangs, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
 import { extractManifestAudioLangs } from '../../dist/backend/relay.js';
 
 const extractionCases = [
@@ -84,6 +84,36 @@ assert.equal(citadelAmbiguous.claimedAudioLang, undefined);
 const citadelConflict = citadel.find(candidate => candidate.url.includes('index_conflict.'));
 assert(citadelConflict, 'conflicting metadata for a shared signed path becomes one unknown candidate, not a dropped stream');
 assert.equal(citadelConflict.claimedAudioLang, undefined);
+// Conflicting provider labels for one signed rendition remain unknown until its
+// own HLS master identifies the actual tracks; manifest truth then restores them.
+const originalFetch = globalThis.fetch;
+try {
+  const master = [
+    '#EXTM3U',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Hindi",LANGUAGE="hin",DEFAULT=YES,URI="audio-hi.m3u8"',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="eng",URI="audio-en.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="audio"',
+    'video.m3u8',
+  ].join('\n');
+  const media = ['#EXTM3U', '#EXTINF:4,', 'segment.ts', '#EXT-X-ENDLIST'].join('\n');
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/index_conflict.m3u8')) {
+      return new Response(master, { headers: { 'content-type': 'application/vnd.apple.mpegurl' } });
+    }
+    if (url.pathname.endsWith('/audio-hi.m3u8') || url.pathname.endsWith('/video.m3u8')) {
+      return new Response(media, { headers: { 'content-type': 'application/vnd.apple.mpegurl' } });
+    }
+    throw new Error(`unexpected Citadel manifest request ${url.pathname}`);
+  };
+  const result = await verifyAndFilterCandidatesDetailed([citadelConflict], AbortSignal.timeout(2000));
+  const recovered = result.candidates[0];
+  assert.deepEqual(candidateEvidence(recovered)?.discoveredAudioLangs, ['hi', 'en']);
+  assert.equal(recovered.multiAudio, true);
+  assert.deepEqual(recovered.availableAudioLangs, ['hi', 'en']);
+} finally {
+  globalThis.fetch = originalFetch;
+}
 assert(citadel.some(candidate => candidate.url.includes('index_distinct-hindi.')));
 assert(citadel.some(candidate => candidate.url.includes('index_distinct-english.')),
   'separate rendition paths are not collapsed merely because they share a provider identity');

@@ -7,6 +7,7 @@ import {
   createCitadelAdapter,
   parseCitadelRow,
 } from '../../dist/backend/sources/citadel.js';
+import { candidateEvidence, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
 
 // Reuse the exact title spread from the Nxsha audit, adding the two Source 1
 // titles that already have live byte-verification coverage.
@@ -52,6 +53,23 @@ function unknownLabelFields(row) {
     if (Object.keys(fields).length >= 6) break;
   }
   return fields;
+}
+function conflictingLabelSamples(rows, now) {
+  if (!Array.isArray(rows)) return [];
+  const groups = new Map();
+  for (let index = 0; index < rows.length; index++) {
+    const parsed = parseCitadelRow(rows[index], index, now);
+    if (!parsed) continue;
+    const url = new URL(parsed.candidate.url);
+    const key = `${url.origin}${url.pathname}`;
+    const group = groups.get(key) ?? [];
+    group.push({ lang: parsed.lang, fields: unknownLabelFields(rows[index]) });
+    groups.set(key, group);
+  }
+  return [...groups.entries()]
+    .filter(([, group]) => new Set(group.map(row => row.lang).filter(lang => lang !== 'und')).size > 1)
+    .slice(0, 4)
+    .map(([key, group]) => ({ fingerprint: fingerprint(key), claims: group.slice(0, 4) }));
 }
 async function captureJson(response) {
   if (!response.body) return { body: null, bytes: 0, truncated: false };
@@ -107,6 +125,24 @@ async function runCase(sample) {
   const measuredAt = Date.now();
   const detail = citadelCandidatesDetailed(capture.body, measuredAt);
   const rows = capture.body?.data?.sources;
+  const conflictingSamples = conflictingLabelSamples(rows, measuredAt);
+  const unknownCandidates = detail.candidates.filter(candidate => !candidate.claimedAudioLang);
+  const unknownProbe = unknownCandidates.length
+    ? await verifyAndFilterCandidatesDetailed(unknownCandidates, AbortSignal.timeout(4_500))
+    : { candidates: [], probedAlive: new Set(), probedDead: new Set() };
+  const measuredByUrl = new Map(unknownProbe.candidates.map(candidate => [candidate.url, candidate]));
+  const unknownManifestEvidence = unknownCandidates.map(candidate => {
+    const checked = measuredByUrl.get(candidate.url);
+    const evidence = checked ? candidateEvidence(checked) : null;
+    return {
+      fingerprint: fingerprint(`${new URL(candidate.url).origin}${new URL(candidate.url).pathname}`),
+      state: unknownProbe.probedAlive.has(candidate.url)
+        ? 'alive'
+        : unknownProbe.probedDead.has(candidate.url) ? 'confirmed-dead' : 'unverified',
+      manifestKind: evidence?.manifestKind ?? null,
+      languages: evidence?.discoveredAudioLangs ?? [],
+    };
+  });
   const unknownSamples = [];
   const seenSamples = new Set();
   if (Array.isArray(rows)) {
@@ -148,6 +184,8 @@ async function runCase(sample) {
     rowsBeyondFormer40Cap: detail.rowsBeyondFormerCap,
     candidatesAddedBeyondFormer40Cap: beyondForty.length,
     unknownLabelSamples: unknownSamples,
+    conflictingLabelSamples: conflictingSamples,
+    unknownManifestEvidence,
     complete,
     elapsedMs: Date.now() - started,
   };
@@ -182,6 +220,7 @@ const report = {
     parsedSafeRows: cases.reduce((sum, sample) => sum + (sample.parsedSafeRows ?? 0), 0),
     uniqueCandidates: cases.reduce((sum, sample) => sum + (sample.uniqueCandidates ?? 0), 0),
     unknownLanguageCandidates: cases.reduce((sum, sample) => sum + (sample.unknownLanguageCandidates ?? 0), 0),
+    unknownCandidatesWithManifestLanguages: cases.reduce((sum, sample) => sum + (sample.unknownManifestEvidence ?? []).filter(candidate => candidate.languages?.length).length, 0),
     candidatesAddedBeyondFormer40Cap: cases.reduce((sum, sample) => sum + (sample.candidatesAddedBeyondFormer40Cap ?? 0), 0),
   },
 };
