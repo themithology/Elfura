@@ -45,13 +45,49 @@ function animesaltEpisodePageTitle(html) {
   return html.match(/<title\b[^>]*>([^<]+)<\/title\s*>/i)?.[1]?.trim() ?? '';
 }
 
+function cleanAnimesaltEpisodePageTitle(html) {
+  return animesaltEpisodePageTitle(html)
+    .replace(/\s*[-–|]\s*Anime\s*Salt\s*$/i, '')
+    .trim();
+}
+
+function normalizeRouteIdentity(value) {
+  // AnimeSalt slugs commonly remove apostrophes (Journey's End → journeys-end),
+  // while TMDB/page titles may retain them. Treat those as the same identity.
+  return normalizeTitle(htmlUnescape(String(value ?? '')).replace(/[’']/g, ''));
+}
+
 export function animesaltMatchesEpisodeTitle(html, expected) {
-  const pageTitle = animesaltEpisodePageTitle(html)
-    .replace(/\s*[-–|]\s*Anime\s*Salt\s*$/i, '');
-  const actual = normalizeTitle(pageTitle);
+  const actual = normalizeTitle(cleanAnimesaltEpisodePageTitle(html));
   const wanted = normalizeTitle(expected);
   // Generic names are too weak to prove that a catalogue row is this episode.
   return wanted.length >= 5 && !/^(?:episode|ep)\s*\d+$/i.test(wanted) && actual === wanted;
+}
+
+function animesaltMatchesMappedRouteTitle(html, meta, route) {
+  if (!route || !Number.isSafeInteger(route.season) || !Number.isSafeInteger(route.episode)) return false;
+  const pageTitle = cleanAnimesaltEpisodePageTitle(html);
+  const routeParts = /(?:^|\s)(\d{1,3})\s*[x×]\s*(\d{1,4})\s*$/i.exec(pageTitle);
+  if (!routeParts || Number(routeParts[1]) !== route.season || Number(routeParts[2]) !== route.episode) {
+    return false;
+  }
+
+  const pageSeries = normalizeRouteIdentity(pageTitle.slice(0, routeParts.index).trim());
+  const mappedSeries = normalizeRouteIdentity(route.saltId);
+  if (!pageSeries || !mappedSeries || pageSeries !== mappedSeries) return false;
+
+  // The bundled AniList map supplies the AnimeSalt series slug and AniList
+  // episode. Require the fetched page's displayed series/number to match that
+  // mapping and require TMDB's series title to corroborate the same identity.
+  // This is weaker than an exact episode-title match, so callers report it as
+  // mapped-route evidence rather than claiming the episode title was verified.
+  return [meta?.rawTitle, meta?.originalTitle]
+    .filter((title) => typeof title === 'string' && title.trim())
+    .some((title) => {
+      const normalized = normalizeRouteIdentity(title);
+      const shortTitle = normalizeRouteIdentity(String(title).split(/[:：|–—]/, 1)[0]);
+      return normalized === mappedSeries || shortTitle === mappedSeries;
+    });
 }
 
 export function animesaltFindPlayer(html, siteOrigin = ANIMESALT_SITE_ORIGIN) {
@@ -218,9 +254,9 @@ export function createAnimesaltAdapter(options = {}) {
 
         // With an explicit AniList identity, the route is already known. Fetch
         // its page in parallel with TMDB metadata instead of waiting for both
-        // TMDB calls before starting the first AnimeSalt request. The title is
-        // still checked against the exact TMDB season/episode before the player
-        // API is contacted.
+        // TMDB calls before starting the first AnimeSalt request. Before the
+        // player API is contacted, verify either the exact TMDB episode title
+        // or the mapped series + AnimeSalt season/episode shown by the page.
         let pagePromise = null;
         if (route) {
           prefetchedPageController = new AbortController();
@@ -278,17 +314,21 @@ export function createAnimesaltAdapter(options = {}) {
         if (!page || page.status !== 200 || !page.text) {
           return finishEmpty(page?.status ? `episode-page-http-${page.status}` : 'episode-page-unavailable');
         }
-        if (!animesaltMatchesEpisodeTitle(page.text, episodeName)) {
+        const exactEpisodeTitle = animesaltMatchesEpisodeTitle(page.text, episodeName);
+        const mappedRouteTitle = !exactEpisodeTitle && animesaltMatchesMappedRouteTitle(page.text, meta, route);
+        if (!exactEpisodeTitle && !mappedRouteTitle) {
           // The diagnostics stream receives normalized text only: no page HTML,
           // provider URL, iframe, or upstream identifier leaves this adapter.
-          const actualTitle = normalizeTitle(animesaltEpisodePageTitle(page.text)
-            .replace(/\s*[-–|]\s*Anime\s*Salt\s*$/i, '')).slice(0, 120);
+          const actualTitle = normalizeTitle(cleanAnimesaltEpisodePageTitle(page.text)).slice(0, 120);
           const expectedTitle = normalizeTitle(episodeName).slice(0, 120);
           return finishEmpty('episode-title-unconfirmed', {
             actualEpisodeTitle: actualTitle,
             expectedEpisodeTitle: expectedTitle,
           });
         }
+        const episodeVerification = exactEpisodeTitle
+          ? 'episode-title-exact'
+          : 'mapped-series-season-episode';
         const pageHtml = page.text;
         stage = 'player-frame';
         const player = animesaltFindPlayer(pageHtml);
@@ -340,7 +380,11 @@ export function createAnimesaltAdapter(options = {}) {
           return finishEmpty('manifest-unsafe');
         }
 
-        note(query, started, 'hls-candidate', true);
+        note(query, started, 'hls-candidate', true, {
+          episodeVerification,
+          mappedSeason: route.season,
+          mappedEpisode: route.episode,
+        });
         return {
           candidates: [{
             key: manifest.href,

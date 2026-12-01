@@ -276,6 +276,114 @@ assert.equal(explicitAniList.candidates.length, 1, 'an explicit AniList identity
 assert.equal(explicitIdentityLookupCalls, 0, 'an explicit AniList identity does not invoke the ambiguous fallback resolver');
 assert.equal(explicitPlayerCalls, 1);
 
+// The TMDB episode title can be absent from an AnimeSalt page title. Permit a
+// weaker, explicit route proof only when page series + SxE match the bundled
+// AniList mapping and TMDB's canonical series identity corroborates the slug.
+const mappedRouteDiagnostics = [];
+const mappedRouteAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  fetchPage: async (url) => {
+    assert.equal(url, `${ANIMESALT_SITE_ORIGIN}/episode/jujutsu-kaisen-2x7/`);
+    return { status: 200, text: `<title>Jujutsu Kaisen 2x7 - Anime Salt</title>${validPlayer}` };
+  },
+  fetchImpl: async () => Response.json({ videoSource: 'https://media.example/master.m3u8' }),
+});
+const mappedRouteResult = await mappedRouteAdapter.resolve({
+  type: 'tv', tmdbId: '95479', season: 2, episode: 1, anilistId: '145064', anilistEpisode: 7,
+  diag: mappedRouteDiagnostics,
+  resolveMetaFallback: async () => ({
+    ...meta,
+    rawTitle: 'Jujutsu Kaisen',
+    originalTitle: '呪術廻戦',
+    episodeName: 'TMDB Season Two Episode One Fixture',
+  }),
+});
+assert.equal(mappedRouteResult.candidates.length, 1,
+  'a generic page title is usable when its exact mapped AniList route and TMDB series identity agree');
+assert.equal(mappedRouteDiagnostics.at(-1).episodeVerification, 'mapped-series-season-episode');
+assert.equal(mappedRouteDiagnostics.at(-1).mappedSeason, 2);
+assert.equal(mappedRouteDiagnostics.at(-1).mappedEpisode, 7,
+  'mapped-route verification uses AniList episode 7, not TMDB season 2 episode 1');
+
+const wrongEpisodeDiagnostics = [];
+const wrongEpisodeAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  fetchPage: async () => ({
+    status: 200,
+    text: `<title>Jujutsu Kaisen 2x8 - Anime Salt</title>${validPlayer}`,
+  }),
+  fetchImpl: async () => { throw new Error('wrong mapped episode must fail before player lookup'); },
+});
+const wrongEpisodeResult = await wrongEpisodeAdapter.resolve({
+  type: 'tv', tmdbId: '95479', season: 2, episode: 1, anilistId: '145064', anilistEpisode: 7,
+  diag: wrongEpisodeDiagnostics,
+  resolveMetaFallback: async () => ({
+    ...meta, rawTitle: 'Jujutsu Kaisen', originalTitle: '呪術廻戦',
+    episodeName: 'TMDB Season Two Episode One Fixture',
+  }),
+});
+assert.deepEqual(wrongEpisodeResult.candidates, []);
+assert.equal(wrongEpisodeDiagnostics.at(-1).detail, 'episode-title-unconfirmed',
+  'a neighboring AnimeSalt episode must not pass mapped-route verification');
+
+const subtitleRouteAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  fetchPage: async (url) => {
+    assert.equal(url, `${ANIMESALT_SITE_ORIGIN}/episode/demon-slayer-1x1/`);
+    return { status: 200, text: `<title>Demon Slayer 1x1 - Anime Salt</title>${validPlayer}` };
+  },
+  fetchImpl: async () => Response.json({ videoSource: 'https://media.example/master.m3u8' }),
+});
+const subtitleRouteResult = await subtitleRouteAdapter.resolve({
+  type: 'tv', tmdbId: '85937', season: 1, episode: 1, anilistId: '101922', anilistEpisode: 1,
+  resolveMetaFallback: async () => ({
+    ...meta,
+    rawTitle: 'Demon Slayer: Kimetsu no Yaiba',
+    originalTitle: '鬼滅の刃',
+    episodeName: 'Cruelty',
+  }),
+});
+assert.equal(subtitleRouteResult.candidates.length, 1,
+  'the mapped short series name may match a canonical TMDB title with a subtitle');
+
+const apostropheRouteAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  fetchPage: async (url) => {
+    assert.equal(url, `${ANIMESALT_SITE_ORIGIN}/episode/frieren-beyond-journeys-end-1x1/`);
+    return { status: 200, text: `<title>Frieren: Beyond Journey’s End 1x1 - Anime Salt</title>${validPlayer}` };
+  },
+  fetchImpl: async () => Response.json({ videoSource: 'https://media.example/master.m3u8' }),
+});
+const apostropheRouteResult = await apostropheRouteAdapter.resolve({
+  type: 'tv', tmdbId: '209867', season: 1, episode: 1, anilistId: '154587', anilistEpisode: 1,
+  resolveMetaFallback: async () => ({
+    ...meta,
+    rawTitle: "Frieren: Beyond Journey's End",
+    originalTitle: '葬送のフリーレン',
+    episodeName: "The Journey's End",
+  }),
+});
+assert.equal(apostropheRouteResult.candidates.length, 1,
+  'apostrophe differences between TMDB and the mapped AnimeSalt slug must normalize consistently');
+
+const wrongSeriesAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  fetchPage: async () => ({
+    status: 200,
+    text: `<title>Naruto 1x1 - Anime Salt</title>${validPlayer}`,
+  }),
+  fetchImpl: async () => { throw new Error('mismatched series must fail before player lookup'); },
+});
+const wrongSeriesResult = await wrongSeriesAdapter.resolve({
+  type: 'tv', tmdbId: '46260', season: 1, episode: 1, anilistId: '20', anilistEpisode: 1,
+  diag: [],
+  resolveMetaFallback: async () => ({
+    ...meta, rawTitle: 'One Piece', originalTitle: 'ワンピース', episodeName: 'Gold Roger Fixture',
+  }),
+});
+assert.deepEqual(wrongSeriesResult.candidates, [],
+  'the route fallback must not pass when AniList route and TMDB series identity disagree');
+
 const mismatchDiagnostics = [];
 const mismatchAdapter = createAnimesaltAdapter({
   enabled: () => true,
@@ -456,4 +564,4 @@ const unsafeManifest = await unsafeManifestAdapter.resolve({
 });
 assert.deepEqual(unsafeManifest.candidates, [], 'private-network manifest targets must be rejected');
 
-console.log('✓ Source 5 contract: five-source manifest, exact anime episode identity, strict player validation, SSRF rejection, and sealed generic playback output');
+console.log('✓ Source 5 contract: five-source manifest, exact-title/mapped-route episode identity, strict player validation, SSRF rejection, and sealed generic playback output');

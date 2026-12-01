@@ -74,6 +74,9 @@ function instrumentAnimeSalt(registry) {
         stageOk: notes.at(-1)?.ok ?? false,
         actualEpisodeTitle: notes.at(-1)?.actualEpisodeTitle ?? null,
         expectedEpisodeTitle: notes.at(-1)?.expectedEpisodeTitle ?? null,
+        episodeVerification: notes.at(-1)?.episodeVerification ?? null,
+        mappedSeason: notes.at(-1)?.mappedSeason ?? null,
+        mappedEpisode: notes.at(-1)?.mappedEpisode ?? null,
         ms: Math.round(performance.now() - started),
       });
       return result;
@@ -577,6 +580,9 @@ async function runSample(app, sample) {
     rawCandidates: automaticObservation?.rawCandidates ?? 0,
     stage: automaticObservation?.detail ?? 'not-observed',
     stageOk: automaticObservation?.stageOk ?? false,
+    episodeVerification: automaticObservation?.episodeVerification ?? null,
+    mappedSeason: automaticObservation?.mappedSeason ?? null,
+    mappedEpisode: automaticObservation?.mappedEpisode ?? null,
     elapsedMs: automatic.elapsedMs,
   };
   let effective = automatic;
@@ -589,6 +595,9 @@ async function runSample(app, sample) {
       rawCandidates: explicitObservation?.rawCandidates ?? 0,
       stage: explicitObservation?.detail ?? 'not-observed',
       stageOk: explicitObservation?.stageOk ?? false,
+      episodeVerification: explicitObservation?.episodeVerification ?? null,
+      mappedSeason: explicitObservation?.mappedSeason ?? null,
+      mappedEpisode: explicitObservation?.mappedEpisode ?? null,
       elapsedMs: explicit.elapsedMs,
     };
     // Use the explicit route's stage when that retry also fails; otherwise a
@@ -815,11 +824,17 @@ function titleAnnotationSummary(row) {
       httpStatus: row.automatic.httpStatus,
       rawCandidates: row.automatic.rawCandidates,
       stage: row.automatic.stage,
+      episodeVerification: row.automatic.episodeVerification || null,
+      mappedSeason: row.automatic.mappedSeason ?? null,
+      mappedEpisode: row.automatic.mappedEpisode ?? null,
     } : null,
     explicitRoute: row.explicitRoute ? {
       httpStatus: row.explicitRoute.httpStatus,
       rawCandidates: row.explicitRoute.rawCandidates,
       stage: row.explicitRoute.stage,
+      episodeVerification: row.explicitRoute.episodeVerification || null,
+      mappedSeason: row.explicitRoute.mappedSeason ?? null,
+      mappedEpisode: row.explicitRoute.mappedEpisode ?? null,
     } : null,
     identityMode: row.identityMode || null,
     playback: row.playback ? { httpStatus: row.playback.httpStatus, options: row.playback.optionCount } : null,
