@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'backend/src/playback-resolver*.ts'
+      - 'backend/src/source-health.ts'
+      - 'backend/src/sources/index.ts'
       - 'backend/src/sources/registry.ts'
       - 'backend/src/sources/liveness.ts'
       - 'backend/src/sources/net-tap.ts'
@@ -13,6 +15,8 @@ on:
       - 'backend/src/restricted-fetch.ts'
       - 'backend/src/roxy-page.ts'
       - 'backend/test/approved-source-contract.mjs'
+      - 'backend/test/resolver-split.mjs'
+      - 'backend/test/live-sources.mjs'
       - 'backend/test/source3-language-recovery.mjs'
       - 'backend/test/resolver-balance*.mjs'
       - 'backend/test/resolver-late-waves.mjs'
@@ -27,6 +31,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/resolver-balance.yml'
+      - '.github/workflows/source2-live-qualification.yml'
   workflow_dispatch:
 
 permissions:

@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { appendFile, writeFile } from 'node:fs/promises';
 import { createBackendServer } from '../../dist/backend/index.js';
-import { createMultimoviesAdapter } from '../../dist/backend/sources/multimovies.js';
+import { createMultimoviesAdapter, multimoviesCandidates } from '../../dist/backend/sources/multimovies.js';
+import { getStreams as getProviderStreams } from '../../dist/backend/sources/multimovies-provider.js';
 import { approvedSourceIds } from '../../dist/backend/sources/index.js';
 import { exactServerIdentity } from './multimovies-research-utils.mjs';
 import { openStreamTicket, sealStreamTicket } from '../../dist/backend/security.js';
@@ -62,12 +63,95 @@ const auditSecret = crypto.createHash('sha256').update('rezero-live-audit-only')
 let source2ExactIdentityResponses = 0;
 let source2TitleIdentityVerified = false;
 let source2ReturnedTitle = '';
+const source2Trace = {
+  requestsByEndpoint: {},
+  responsesByEndpointStatus: {},
+  providerMeta: null,
+  providerStreamCount: null,
+  normalizedCandidateCount: null,
+  rejectedCandidates: {},
+  providerError: null,
+};
 const source2IdentityCase = {
   type: TYPE,
   tmdbId: TMDB_ID,
   season: Number(SEASON),
   episode: Number(EPISODE),
 };
+
+function source2EndpointCategory(rawUrl) {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    if (host.includes('multimovies')) return 'catalogue';
+    if (host.includes('moviesnexus')) return 'nexus';
+    if (host.includes('vidrift')) return 'vidrift';
+    if (host.includes('vidout')) return 'vidout';
+    if (host.includes('filmu') || host.includes('vidly')) return 'filmu';
+    if (host.includes('vidbolt')) return 'vidbolt';
+    return 'other';
+  } catch {
+    return 'invalid';
+  }
+}
+
+function incrementCounter(bucket, key) {
+  bucket[key] = (bucket[key] || 0) + 1;
+}
+
+function source2TraceSnapshot() {
+  return {
+    requestsByEndpoint: { ...source2Trace.requestsByEndpoint },
+    responsesByEndpointStatus: { ...source2Trace.responsesByEndpointStatus },
+    providerMeta: source2Trace.providerMeta,
+    providerStreamCount: source2Trace.providerStreamCount,
+    normalizedCandidateCount: source2Trace.normalizedCandidateCount,
+    rejectedCandidates: { ...source2Trace.rejectedCandidates },
+    providerError: source2Trace.providerError,
+    exactIdResponses: source2ExactIdentityResponses,
+  };
+}
+
+async function collectSource2ResolverDiagnostic() {
+  const originalAdapters = app.registry.adapters;
+  const source2Adapter = originalAdapters.find((adapter) => adapter.id === 'source-2');
+  if (!source2Adapter) return { error: 'Source 2 adapter missing' };
+  try {
+    // The diagnostics API accepts all configured sources, so isolate this
+    // failure probe to Source 2 while preserving the exact production adapter.
+    app.registry.adapters = [source2Adapter];
+    const diagnosis = await app.registry.diagnosePlayback(source2IdentityCase);
+    const adapter = diagnosis.adapters.find((row) => row.id === 'source-2');
+    return {
+      adapter: adapter ? {
+        ms: adapter.ms,
+        raw: adapter.raw,
+        retained: adapter.retained,
+        manifestReachable: adapter.manifestReachable,
+        manifestMultiAudio: adapter.manifestMultiAudio,
+        types: adapter.types,
+        error: adapter.error,
+        options: adapter.options?.slice(0, 5),
+      } : null,
+      lanes: diagnosis.lanes.filter((lane) => lane.adapter === 'source-2').map((lane) => ({
+        lane: lane.lane,
+        ok: lane.ok,
+        ms: lane.ms,
+        status: lane.status,
+        candidateCount: lane.candidateCount,
+        rejected: lane.rejected,
+      })).slice(0, 5),
+      playbackChecks: diagnosis.playbackChecks.filter((check) => check.sourceId === 'source-2').map((check) => ({
+        type: check.type,
+        claimedAudio: check.claimedAudio,
+        check: check.check,
+      })).slice(0, 5),
+    };
+  } catch (error) {
+    return { error: error instanceof Error ? error.name : 'Error' };
+  } finally {
+    app.registry.adapters = originalAdapters;
+  }
+}
 const app = createBackendServer({
   host: '127.0.0.1',
   port: 0,
@@ -82,10 +166,37 @@ const app = createBackendServer({
 if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
   const adapterIndex = app.registry.adapters.findIndex((adapter) => adapter.id === 'source-2');
   if (adapterIndex < 0) throw new Error('Source 2 is missing from the production registry');
-  // Replace only the instrumentation hook. Transport remains the production
-  // direct guarded egress; the observer records a boolean/count, never a URL.
+  // Replace only instrumentation hooks. Transport remains the production
+  // guarded egress; diagnostics retain endpoint classes/statuses and counts,
+  // never full URLs, headers, tickets, or response bodies.
   app.registry.adapters[adapterIndex] = createMultimoviesAdapter({
+    getStreams: async (meta, options) => {
+      source2Trace.providerMeta = {
+        type: meta.type,
+        tmdbId: meta.tmdbId,
+        title: String(meta.title || '').slice(0, 100),
+        original: String(meta.original || '').slice(0, 100),
+        year: meta.year,
+        ...(meta.type === 'tv' ? { season: meta.season, episode: meta.episode, absEpisode: meta.absEpisode } : {}),
+      };
+      try {
+        const streams = await getProviderStreams(meta, options);
+        source2Trace.providerStreamCount = Array.isArray(streams) ? streams.length : 0;
+        const parsed = multimoviesCandidates(streams);
+        source2Trace.normalizedCandidateCount = parsed.candidates.length;
+        source2Trace.rejectedCandidates = parsed.rejected;
+        return streams;
+      } catch (error) {
+        source2Trace.providerError = error instanceof Error ? error.name : 'Error';
+        throw error;
+      }
+    },
+    onRequest: (url) => {
+      incrementCounter(source2Trace.requestsByEndpoint, source2EndpointCategory(url));
+    },
     onResponse: (url, _method, status) => {
+      const endpoint = source2EndpointCategory(url);
+      incrementCounter(source2Trace.responsesByEndpointStatus, `${endpoint}:${status}`);
       if (status >= 200 && status < 300 && exactServerIdentity(url, source2IdentityCase)) {
         source2ExactIdentityResponses += 1;
       }
@@ -439,6 +550,13 @@ async function resolveSource(sourceId) {
   const resolveMs = Math.round(performance.now() - t0);
   const payload = await res.json().catch(() => ({}));
   if (!res.ok || !payload.ok || !Array.isArray(payload.sources) || !payload.sources.length) {
+    if (REQUIRE_EXACT_SOURCE2_IDENTITY && (sourceId === 'source-2' || sourceId === 'combined')) {
+      const firstAttempt = source2TraceSnapshot();
+      const diagnosis = await collectSource2ResolverDiagnostic();
+      const details = JSON.stringify({ firstAttempt, diagnosis, afterDiagnosis: source2TraceSnapshot() });
+      annotate('error', 'Source2Trace', `${TITLE_LABEL}: ${details}`);
+      throw new Error(`${sourceId} resolution failed (${res.status}); sanitized Source 2 trace attached`);
+    }
     throw new Error(`${sourceId} resolution failed (${res.status})`);
   }
   if ((sourceId === 'source-2' || sourceId === 'combined') && REQUIRE_EXACT_SOURCE2_IDENTITY) {
@@ -578,6 +696,9 @@ const source2RelayHttpStatuses = [...new Set(source2RelayMediaRows.flatMap((row)
 const source2QualificationPassed = REQUIRE_EXACT_SOURCE2_IDENTITY &&
   source2TitleIdentityVerified && source2ExactIdentityResponses > 0 &&
   source2RelayMediaByteOptions > 0 && failed === 0;
+if (REQUIRE_EXACT_SOURCE2_IDENTITY) {
+  annotate('notice', 'Source2Trace', `${TITLE_LABEL}: ${JSON.stringify(source2TraceSnapshot())}`);
+}
 const auditSummary = {
   title: TITLE_LABEL,
   type: TYPE,
@@ -599,6 +720,7 @@ const auditSummary = {
       relayMediaResponses: source2RelayMediaResponses,
       relayMediaBytes: source2RelayMediaBytes,
       relayHttpStatuses: source2RelayHttpStatuses,
+      trace: source2TraceSnapshot(),
     },
   } : {}),
   report,

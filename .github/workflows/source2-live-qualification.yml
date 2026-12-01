@@ -1,9 +1,9 @@
 name: Source 2 live movie and TV qualification
 
-# Real-network qualification only. It checks Source 2 in both focused requests
-# and the normal combined playback path at its production default budget. Every
-# case requires exact title identity and sealed-relay media bytes; fixtures below
-# validate helpers only.
+# Real-network qualification only. It checks several movie and TV identities in
+# focused Source 2 requests, then checks Source 2 in the real combined path with
+# all providers enabled at the production default budget. Every case requires
+# exact title identity and sealed-relay media bytes; fixtures validate helpers only.
 on:
   workflow_dispatch:
   push:
@@ -50,12 +50,52 @@ jobs:
             episode: '1'
             title: 'Dead End Job S1E1 — Source 2'
             expectedTitle: 'Dead End Job'
-          - name: inception-combined-default-budget-tmdb-27205
+          - name: fight-club-movie-tmdb-550
+            type: movie
+            tmdb: '550'
+            title: 'Fight Club movie — Source 2'
+            expectedTitle: 'Fight Club'
+          - name: your-name-movie-tmdb-372058
+            type: movie
+            tmdb: '372058'
+            title: 'Your Name movie — Source 2'
+            expectedTitle: 'Your Name'
+          - name: interstellar-movie-tmdb-157336
+            type: movie
+            tmdb: '157336'
+            title: 'Interstellar movie — Source 2'
+            expectedTitle: 'Interstellar'
+          - name: game-of-thrones-s1e1-tmdb-1399
+            type: tv
+            tmdb: '1399'
+            season: '1'
+            episode: '1'
+            title: 'Game of Thrones S1E1 — Source 2'
+            expectedTitle: 'Game of Thrones'
+          - name: naruto-s1e1-tmdb-46260
+            type: tv
+            tmdb: '46260'
+            season: '1'
+            episode: '1'
+            title: 'Naruto S1E1 — Source 2'
+            expectedTitle: 'Naruto'
+          - name: inception-combined-all-providers-default-budget-tmdb-27205
             type: movie
             tmdb: '27205'
-            title: 'Inception movie — Source 2 in combined default-budget flow'
+            title: 'Inception movie — Source 2 in combined all-provider flow'
             expectedTitle: 'Inception'
             sources: 'combined'
+            includeOtherSources: '1'
+            resolveBudget: '5000'
+            resolveTimeout: '9000'
+            maxResolve: '6000'
+          - name: fight-club-combined-all-providers-default-budget-tmdb-550
+            type: movie
+            tmdb: '550'
+            title: 'Fight Club movie — Source 2 in combined all-provider flow'
+            expectedTitle: 'Fight Club'
+            sources: 'combined'
+            includeOtherSources: '1'
             resolveBudget: '5000'
             resolveTimeout: '9000'
             maxResolve: '6000'
@@ -75,10 +115,10 @@ jobs:
           NODE_ENV: production
           ELFURA_SECRET: live-audit-only-not-a-production-secret
           ELFURA_MULTIMOVIES_ENABLED: '1'
-          ELFURA_CITADEL_ENABLED: '0'
-          ELFURA_NXSHA_ENABLED: '0'
-          ELFURA_VIDLY_ENABLED: '0'
-          ELFURA_ANIMESALT_ENABLED: '0'
+          ELFURA_CITADEL_ENABLED: ${{ matrix.includeOtherSources == '1' && '1' || '0' }}
+          ELFURA_NXSHA_ENABLED: ${{ matrix.includeOtherSources == '1' && '1' || '0' }}
+          ELFURA_VIDLY_ENABLED: ${{ matrix.includeOtherSources == '1' && '1' || '0' }}
+          ELFURA_ANIMESALT_ENABLED: ${{ matrix.includeOtherSources == '1' && '1' || '0' }}
           RELAY_MODE: full
           ELFURA_RESOLVE_BUDGET_MS: ${{ matrix.resolveBudget || '16000' }}
           RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '16000' }}
