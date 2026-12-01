@@ -342,7 +342,10 @@ export function createMultimoviesAdapter(options: FetchOptions = {}): SourceAdap
     id: MULTIMOVIES_SOURCE_ID,
     label: 'Source 2',
     traits: ['aggregator'],
-    discoveryTimeoutMs: 12_000,
+    // One HLS playlist may use the provider's 8 s fetch timeout plus one retry.
+    // Leave enough room for that bounded retry to finish before the registry
+    // cancels a single-source discovery.
+    discoveryTimeoutMs: 20_000,
     enabled,
     async resolve(query: SourceQuery): Promise<RawSourceResult> {
       const started = Date.now();

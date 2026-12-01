@@ -38,6 +38,8 @@ try {
   if (oldFlag === undefined) delete process.env.ELFURA_MULTIMOVIES_ENABLED;
   else process.env.ELFURA_MULTIMOVIES_ENABLED = oldFlag;
 }
+assert.equal(createMultimoviesAdapter().discoveryTimeoutMs, 20_000,
+  'single-source discovery allows one bounded provider playlist retry to complete');
 
 const rows = [
   {
