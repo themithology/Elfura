@@ -61,6 +61,10 @@ export function selectPlaybackCandidates(
     // itself. Only when nothing was measured may the provider claim stand.
     const measuredLangs = evidence?.discoveredAudioLangs;
     const providerLangs = c.availableAudioLangs ?? [];
+    const providerClaims = [...new Set([
+      ...(c.claimedAudioLangs ?? []),
+      ...providerLangs,
+    ].map(lang => normalizeLang(lang).code).filter(lang => lang !== 'und'))];
     const langs = measuredLangs !== undefined
       ? [...new Set(measuredLangs)]
       : evidence?.alive
@@ -69,7 +73,15 @@ export function selectPlaybackCandidates(
     if (measuredLangs !== undefined && langs.length > 1) {
       const measuredMulti = {
         adapter: entry.adapter,
-        candidate: { ...c, multiAudio: true, availableAudioLangs: langs, audioLang: undefined, audioLabel: undefined },
+        candidate: {
+          ...c,
+          multiAudio: true,
+          availableAudioLangs: langs,
+          audioLang: undefined,
+          claimedAudioLang: undefined,
+          claimedAudioLangs: undefined,
+          audioLabel: undefined,
+        },
       };
       if (evidence?.alive) multi.push(measuredMulti);
       else unverifiedMulti.push(measuredMulti);
@@ -80,18 +92,31 @@ export function selectPlaybackCandidates(
     let host = '';
     try { host = new URL(c.url).hostname.toLowerCase(); } catch { continue; }
     // A provider multi-audio flag that no measurement backs never survives into
-    // the response: an unproven claim is what makes a language switch look
-    // available while the audio never changes.
-    single.push({adapter:entry.adapter,candidate:{...c,multiAudio:false,availableAudioLangs:langs.length===1?langs:undefined},
-      alive:!!evidence?.alive,latency:evidence?.rttMs ?? c.latencyMs ?? Number.POSITIVE_INFINITY,host,order:single.length,
-      tier:rankHint ? rankHint(c.url) : 0});
+    // the response as a selectable layout: that false promise makes a language
+    // switch look available while the audio never changes. Explicit language
+    // names can survive separately as display-only `claimedAudioLangs`.
+    const keepProviderClaims = measuredLangs === undefined || langs.length === 0;
+    single.push({
+      adapter: entry.adapter,
+      candidate: {
+        ...c,
+        multiAudio: false,
+        availableAudioLangs: langs.length === 1 ? langs : undefined,
+        claimedAudioLangs: keepProviderClaims && providerClaims.length ? providerClaims : undefined,
+      },
+      alive: !!evidence?.alive,
+      latency: evidence?.rttMs ?? c.latencyMs ?? Number.POSITIVE_INFINITY,
+      host,
+      order: single.length,
+      tier: rankHint ? rankHint(c.url) : 0,
+    });
   }
   const preferred = preferredLang ? normalizeLang(preferredLang).code : 'und';
   const matches = (item: typeof single[number]) => {
     if (preferred === 'und') return false;
     const direct = singleAudioLanguage(item.candidate);
     return (!!direct && normalizeLang(direct).code.split('-')[0] === preferred.split('-')[0]) ||
-      (item.candidate.availableAudioLangs ?? []).some(lang =>
+      [...(item.candidate.availableAudioLangs ?? []), ...(item.candidate.claimedAudioLangs ?? [])].some(lang =>
         normalizeLang(lang).code.split('-')[0] === preferred.split('-')[0]);
   };
   const variantOrder: ('sub' | 'dub')[] = preferred.split('-')[0] === 'en' ? ['dub', 'sub'] : ['sub', 'dub'];

@@ -260,7 +260,7 @@ async function runCase(sample) {
       type: candidate.type,
       quality: candidate.quality,
       claimedAudio: candidate.claimedAudioLang ?? null,
-      claimedLanguages: candidate.availableAudioLangs ?? [],
+      claimedLanguages: candidate.claimedAudioLangs ?? candidate.availableAudioLangs ?? [],
       audioLabel: candidate.audioLabel ?? null,
       claimedMultiAudio: candidate.audioLabel === 'Multi-Audio',
       probe: safeProbe(evidence, probe.status),

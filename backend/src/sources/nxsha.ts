@@ -204,17 +204,25 @@ export function qualityOf(raw) {
 function mergeDuplicateCandidate(existing, incoming) {
     const langs = [...new Set([
         ...(existing.availableAudioLangs ?? []),
+        ...(existing.claimedAudioLangs ?? []),
         ...(existing.claimedAudioLang ? [existing.claimedAudioLang] : []),
         ...(incoming.availableAudioLangs ?? []),
+        ...(incoming.claimedAudioLangs ?? []),
         ...(incoming.claimedAudioLang ? [incoming.claimedAudioLang] : []),
     ])];
     const merged = { ...existing };
     if (langs.length > 1) {
-        merged.availableAudioLangs = langs;
+        // These are provider labels, not verified manifest tracks. Keep them
+        // separate so the source list can show the claim without offering it as
+        // a selectable multi-audio layout.
+        merged.claimedAudioLangs = langs;
         delete merged.claimedAudioLang;
+        delete merged.availableAudioLangs;
     }
-    else if (langs.length === 1 && !merged.claimedAudioLang) {
-        merged.claimedAudioLang = langs[0];
+    else if (langs.length === 1) {
+        if (!merged.claimedAudioLang) merged.claimedAudioLang = langs[0];
+        delete merged.claimedAudioLangs;
+        delete merged.availableAudioLangs;
     }
     if (existing.quality === 'auto' && incoming.quality !== 'auto') merged.quality = incoming.quality;
     if (incoming.audioLabel === 'Multi-Audio') {
@@ -320,7 +328,7 @@ export function nxCandidatesDetailed(payload, origin = DEFAULT_ORIGIN) {
             ...(fallbackReferer ? { fallbackReferer } : {}),
             ...(type === 'mp4' ? { probeMp4Audio: true } : {}),
             ...(langs.length === 1 ? { claimedAudioLang: langs[0] } : {}),
-            ...(langs.length > 1 ? { availableAudioLangs: langs } : {}),
+            ...(langs.length > 1 ? { claimedAudioLangs: langs } : {}),
             // Keep an explicit unknown-language Dub/Sub row eligible and visibly
             // marked as such; this is not used as a language guess or `audioVariant`.
             ...(multi ? { audioLabel: 'Multi-Audio' } : unknownMode ? { audioLabel: unknownMode } : {}),
@@ -362,13 +370,11 @@ export function nxCandidates(payload, origin = DEFAULT_ORIGIN) {
 /**
  * Every language a row names, normalised.
  *
- * The label is the only field this API populates, and it has four shapes that
- * were measured on real rows rather than guessed:
- *
- *   "Hindi"                             — the language, alone
- *   "English"                           — same
- *   "hguider | 1080P | Hindi | English" — a lane name, a height, two languages
- *   "Purstream · pulse · 1080p · MULTI" — a product label naming no language
+ * The live API's language hints arrive inside `label`/`quality` text rather
+ * than a dedicated language property. Audited shapes include standalone
+ * language names, mixed lane/quality labels, product labels, and filenames such
+ * as `Naruto ... [EN+JA].mkv`. The latter is a bracketed compact language list,
+ * not a separate `audioLanguages` field.
  *
  * The shared extractor scans only explicit BCP-47 codes and runtime-known
  * language names inside those labels. It can recover languages beside quality

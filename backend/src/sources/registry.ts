@@ -1339,6 +1339,7 @@ export class SourceRegistry {
                 : {}),
             ...(cand.audioLang ? { audioLang: cand.audioLang } : {}),
             ...(cand.claimedAudioLang && (!cand.audioLang || normalizeLang(cand.audioLang).code === 'und') ? { claimedAudioLang: cand.claimedAudioLang } : {}),
+            ...(cand.claimedAudioLangs?.length ? { claimedAudioLangs: [...new Set(cand.claimedAudioLangs)] } : {}),
             ...(adapter.traits?.length ? { traits: [...adapter.traits] } : {}),
             ...(cand.audioVariant ? { audioVariant: cand.audioVariant } : {}),
             ...(cand.availableAudioLangs?.length ? { availableAudioLangs: cand.availableAudioLangs } : {}),

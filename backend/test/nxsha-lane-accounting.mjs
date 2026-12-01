@@ -42,6 +42,12 @@ const sourceRows = [
     label: 'Pulse | 1080p | Multi-Audio | Hindi | English | Tamil',
   },
   { url: 'https://cdn.nxsha-fixture.example/unknown/master.m3u8', type: 'hls' },
+  {
+    url: 'https://cdn.nxsha-fixture.example/naruto-dvd.mp4',
+    type: 'mp4',
+    label: 'Naruto - S01E01 - Enter - Naruto Uzumaki! DVD [EN+JA].mkv',
+    quality: 'Naruto - S01E01 - Enter - Naruto Uzumaki! DVD [EN+JA].mkv',
+  },
   { url: 'https://cdn.nxsha-fixture.example/unknown-dub/master.m3u8', type: 'hls', label: '1080p | Dub' },
   { url: 'https://cdn.nxsha-fixture.example/shared/master.m3u8', type: 'hls', label: 'Hindi' },
   { url: 'https://cdn.nxsha-fixture.example/shared/master.m3u8', type: 'hls', label: 'English' },
@@ -56,14 +62,41 @@ const sourceRows = [
 ];
 const parsed = nxCandidatesDetailed({ sources: sourceRows }, 'https://nxsha.fixture');
 assert.equal(parsed.rawRows, sourceRows.length);
-assert.equal(parsed.candidates.length, 5, 'multilingual, unlabeled, unknown-language dub, duplicate-URL, and Drive-labeled media rows survive parsing');
+assert.equal(parsed.candidates.length, 6, 'multilingual, unlabeled, compact-language filename, unknown-language dub, duplicate-URL, and Drive-labeled media rows survive parsing');
 assert.equal(parsed.unlabelled, 2, 'missing and unknown-language dub labels stay unknown instead of excluding their media rows');
 assert.equal(parsed.duplicateRows, 1, 'same-lane duplicate URLs are merged, not silently lost');
 const multi = parsed.candidates.find(candidate => candidate.url.endsWith('/multi/master.m3u8'));
-assert.deepEqual(multi.availableAudioLangs, ['hi', 'en', 'ta']);
+assert.deepEqual(multi.claimedAudioLangs, ['hi', 'en', 'ta']);
+assert.equal(multi.availableAudioLangs, undefined,
+  'provider multi-language labels remain claims until a manifest verifies the tracks');
 assert.equal(multi.audioLabel, 'Multi-Audio');
 const unknown = parsed.candidates.find(candidate => candidate.url.endsWith('/unknown/master.m3u8'));
 assert.equal(unknown.claimedAudioLang, undefined);
+const nxshaFilename = parsed.candidates.find(candidate => candidate.url.endsWith('/naruto-dvd.mp4'));
+assert.deepEqual(nxshaFilename.claimedAudioLangs, ['en', 'ja'],
+  'the live Nxsha filename label [EN+JA] yields explicit provider language claims');
+assert.equal(nxshaFilename.availableAudioLangs, undefined,
+  'filename language claims are not misrepresented as verified selectable audio tracks');
+const nxshaFilenameSelected = selectPlaybackCandidates([
+  { adapter: { id: 'source-3', label: 'Source 3' }, candidate: nxshaFilename },
+], 'ja');
+assert.equal(nxshaFilenameSelected.length, 1);
+assert.deepEqual(nxshaFilenameSelected[0].candidate.claimedAudioLangs, ['en', 'ja'],
+  'the unverified language names survive selection as display-only claims');
+assert.equal(nxshaFilenameSelected[0].candidate.availableAudioLangs, undefined);
+assert.equal(nxshaFilenameSelected[0].candidate.multiAudio, false,
+  'unverified filename claims do not promise a selectable multi-audio layout');
+const verifiedNxshaFilename = selectPlaybackCandidates([{
+  adapter: { id: 'source-3', label: 'Source 3' },
+  candidate: {
+    ...nxshaFilename,
+    measuredThisRequest: { alive: true, discoveredAudioLangs: ['en', 'ja'], manifestKind: 'hls-master' },
+  },
+}], 'ja')[0].candidate;
+assert.equal(verifiedNxshaFilename.multiAudio, true);
+assert.deepEqual(verifiedNxshaFilename.availableAudioLangs, ['en', 'ja']);
+assert.equal(verifiedNxshaFilename.claimedAudioLangs, undefined,
+  'measured manifest languages replace the provider claim in the player payload');
 const unknownDub = parsed.candidates.find(candidate => candidate.url.endsWith('/unknown-dub/master.m3u8'));
 assert(unknownDub, 'an unknown-language dub remains available for manifest inspection');
 assert.equal(unknownDub.claimedAudioLang, undefined, 'a bare Dub label is not guessed to mean English');
@@ -100,7 +133,7 @@ const googleHostMedia = parsed.candidates.find(candidate => candidate.url.includ
 assert.equal(googleHostMedia.type, 'mp4');
 assert.equal(googleHostMedia.probeMp4Audio, true, 'hostname/path heuristics do not discard a declared media stream');
 const shared = parsed.candidates.find(candidate => candidate.url.endsWith('/shared/master.m3u8'));
-assert.deepEqual(shared.availableAudioLangs, ['hi', 'en'], 'same URL with separate language labels retains both claims for manifest verification');
+assert.deepEqual(shared.claimedAudioLangs, ['hi', 'en'], 'same URL with separate language labels retains both claims for manifest verification');
 assert.deepEqual(parsed.rejected, {
   embed: 1,
   'non-https': 1,
@@ -153,7 +186,7 @@ const diag = [];
 const resolved = await adapter.resolve({ type: 'movie', tmdbId: '579974', diag });
 assert.deepEqual(new Set(requests), new Set(advertisedNames), 'every distinct advertised lane is requested, including Rive, former non-allowlist, and newly advertised lanes');
 assert.equal(requests.length, advertisedNames.length, 'duplicates are queried once, and no advertised lane is dropped by a cap');
-assert.equal(resolved.candidates.length, 7, 'cross-lane duplicate media is merged while the different-language MP4, unknown dub, and all raw-lane options remain');
+assert.equal(resolved.candidates.length, 8, 'cross-lane duplicate media is merged while the different-language MP4, compact-language filename, unknown dub, and all raw-lane options remain');
 
 const laneResult = lane => diag.find(entry => entry.lane === lane);
 assert.equal(laneResult('server-list').advertisedCount, serverAds.length);
@@ -168,7 +201,7 @@ assert.equal(laneResult('invalid-payload-lane').reason, 'missing-sources-array')
 assert.equal(laneResult('empty-lane').status, 'no-rows');
 assert.equal(laneResult('rive-citadel').status, 'no-rows', 'Rive-family lanes are measured, not pre-excluded');
 assert.equal(laneResult('streamflix').candidateCount, 1, 'a worker hostname and MP4 lane are not dropped by name heuristics');
-assert.equal(laneResult('raw-lane').candidateCount, 5);
+assert.equal(laneResult('raw-lane').candidateCount, 6);
 assert.equal(laneResult('raw-lane').unlabelledRows, 2, 'the bare Dub row remains unknown but eligible');
 assert.equal(laneResult('raw-lane').duplicateRows, 1);
 assert.equal(laneResult('raw-lane').rejectedRows, 7);
@@ -177,7 +210,9 @@ assert.equal(laneResult('invalid-advertisement-45').reason, 'invalid-lane-identi
 assert.equal(diag.filter(entry => entry.status === 'excluded-invalid-advertisement').length, 3);
 const mergedShared = resolved.candidates.find(candidate => candidate.url.endsWith('/shared/master.m3u8'));
 assert.deepEqual(mergedShared.diagnosticLanes, ['raw-lane', 'same-url-lane']);
-assert.deepEqual(mergedShared.availableAudioLangs, ['hi', 'en', 'te']);
+assert.deepEqual(mergedShared.claimedAudioLangs, ['hi', 'en', 'te']);
+assert.equal(mergedShared.availableAudioLangs, undefined,
+  'cross-lane filename/provider claims do not become selectable tracks before manifest verification');
 assert.equal(laneResult('unknown-dub-lane').crossLaneDuplicateRows, 0);
 assert.equal(laneResult('unknown-sub-lane').crossLaneDuplicateRows, 1);
 assert.equal(laneResult('unknown-dub-later-lane').crossLaneDuplicateRows, 1);
@@ -239,6 +274,17 @@ const capRegistry = new SourceRegistry(loadBackendConfig({
   ELFURA_SECRET: 'nxsha-cap-test-secret',
   OPENSUBTITLES_ENABLED: '0',
 }));
+const sealedNxshaFilename = capRegistry.sealCandidate(
+  source3,
+  nxshaFilenameSelected[0].candidate,
+  1,
+  new Map(),
+  '/api/v1/stream',
+);
+assert.deepEqual(sealedNxshaFilename.claimedAudioLangs, ['en', 'ja'],
+  'the Source 3 API response preserves provider language labels for the source menu');
+assert.equal(sealedNxshaFilename.availableAudioLangs, undefined,
+  'display-only claims do not advertise selectable multi-audio tracks');
 const lateWave = { expiresAt: Date.now() + 60_000, entries: new Map(), bytes: 0 };
 capRegistry.finishedLate.set('nxsha-cap-fixture', lateWave);
 capRegistry.recordWaveResult('nxsha-cap-fixture', lateWave, source3, {

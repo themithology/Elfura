@@ -177,6 +177,38 @@ export function languageLabel(lang: string, explicit?: string): string {
 }
 
 /**
+ * Language badge for a source row. Provider-declared lists are display hints
+ * only; only `availableAudioLangs` is used as a discovered track list by the
+ * player, and the backend keeps unverified claims in `claimedAudioLangs`.
+ */
+export function sourceLanguageLabel(source: {
+  audioLang?: string | null;
+  claimedAudioLang?: string | null;
+  claimedAudioLangs?: readonly string[];
+  availableAudioLangs?: readonly string[];
+  multiAudio?: boolean;
+}): string {
+  const normalizeList = (values: readonly string[] | undefined) => [...new Set(
+    (values ?? []).map(canonLang).filter((lang) => lang !== 'und'),
+  )];
+  const available = normalizeList(source.availableAudioLangs);
+  if (available.length > 1) return available.map((lang) => languageLabel(lang)).join(' + ');
+
+  const single = source.audioLang && canonLang(source.audioLang) !== 'und'
+    ? source.audioLang
+    : source.claimedAudioLang && canonLang(source.claimedAudioLang) !== 'und'
+      ? source.claimedAudioLang
+      : undefined;
+  if (single) return languageLabel(single);
+  if (available.length === 1) return languageLabel(available[0]);
+
+  const claimed = normalizeList(source.claimedAudioLangs);
+  if (claimed.length) return claimed.map((lang) => languageLabel(lang)).join(' + ');
+  if (source.multiAudio) return 'Multi-Audio';
+  return 'Unknown';
+}
+
+/**
  * Rank how well `candidate` satisfies `wanted`. Lower is better. -1 = no match.
  *   0 exact canonical tag  hi-in == hi-in  or  hi == hin
  *   1 primary subtag       hi    == hi-in

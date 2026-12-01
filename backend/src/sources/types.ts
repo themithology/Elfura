@@ -113,6 +113,8 @@ export interface RawStreamCandidate {
   audioLang?: string;
   /** Provider-declared language for this single-language row; usable for selection unless manifest evidence contradicts it. */
   claimedAudioLang?: string;
+  /** Provider-declared language list for display only; not evidence of selectable tracks. */
+  claimedAudioLangs?: string[];
   /** Probe bounded MP4 metadata for actual single-track audio language. */
   probeMp4Audio?: boolean;
   /** Provider-declared source mode, not a verified language/manifest track. */

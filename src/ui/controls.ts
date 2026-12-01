@@ -28,7 +28,7 @@
 import type { ElfuraPlayer, EpisodeItemInfo, SeasonSummaryInfo, TitleMediaInfo } from '../core/player';
 import type { SubtitleStyle } from '../subs/style';
 import { FONT_CHOICES, opacityToTransparency, transparencyToOpacity } from '../subs/style';
-import { canonLang, languageLabel, type AudioTrack } from '../core/audio';
+import { canonLang, languageLabel, sourceLanguageLabel, type AudioTrack } from '../core/audio';
 import { SubtitleRenderer } from '../subs/renderer';
 import { mountDvdBounce, type DvdBounce } from './dvd-bounce';
 import { solarIcon } from './solar-icons';
@@ -2648,13 +2648,7 @@ export class PlayerUI {
     const st = this.player.getState();
     for (const s of this.player.getSources()) {
       const qualityBadge = s.quality && s.quality !== 'auto' && !s.label.toUpperCase().includes(s.quality.toUpperCase()) ? s.quality.toUpperCase() : '';
-      const langCode =
-        s.audioLang && canonLang(s.audioLang) !== 'und'
-          ? s.audioLang
-          : s.claimedAudioLang && canonLang(s.claimedAudioLang) !== 'und'
-            ? s.claimedAudioLang
-            : '';
-      const audioBadge = langCode ? languageLabel(langCode) : 'Unknown';
+      const audioBadge = sourceLanguageLabel(s);
       const languageSuffix = audioBadge && !s.label.toLowerCase().includes(audioBadge.toLowerCase()) ? audioBadge : '';
       // Only the active engine knows which manifest representations the
       // current browser can actually select. Do not promise a ladder for an

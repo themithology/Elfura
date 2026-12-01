@@ -15,6 +15,7 @@ const displayNamesStandard = new Intl.DisplayNames(['en'], {
 });
 const displayNamesExonym = new Intl.DisplayNames(['en-AU'], { type: 'language' });
 const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
+const COMPACT_BRACKET_LANGUAGE_LIST = /^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?(?:\s*[+&]\s*[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?)+$/;
 
 let reverseNameIndex: Map<string, string> | null = null;
 
@@ -295,7 +296,15 @@ export function extractLanguageCodes(raw?: string | null): string[] {
     while ((bracketStart = chunk.indexOf('[', bracketStart)) >= 0) {
       const bracketEnd = chunk.indexOf(']', bracketStart + 1);
       if (bracketEnd < 0) break;
-      add(chunk.slice(bracketStart + 1, bracketEnd).trim());
+      const bracketValue = chunk.slice(bracketStart + 1, bracketEnd).trim();
+      add(bracketValue);
+      // The live Nxsha API puts compact audio-language pairs in filenames such
+      // as `[EN+JA]`. Two-letter tokens embedded in arbitrary prose remain
+      // intentionally ambiguous; accept them only in an explicit bracketed
+      // language list, where each member is a standalone locale/code.
+      if (COMPACT_BRACKET_LANGUAGE_LIST.test(bracketValue)) {
+        for (const language of bracketValue.split(/\s*[+&]\s*/)) add(language);
+      }
       bracketStart = bracketEnd + 1;
     }
     const cleaned = cleanLanguageToken(chunk);

@@ -13,6 +13,8 @@ const extractionCases = [
   ['English-2', ['en']],
   ['[Japanese] | 720p', ['ja']],
   ['hguider | 1080P | Hindi | English', ['hi', 'en']],
+  ['Naruto - S01E01 - Enter - Naruto Uzumaki! DVD [EN+JA].mkv', ['en', 'ja']],
+  ['Movie copy [PT-BR + EN].mkv', ['pt-br', 'en']],
   ['Spanish (Latin America)', ['es-419']],
   ['Portuguese (BR)', ['pt-br']],
   ['Hindi 5.1 / English Stereo', ['hi', 'en']],
@@ -39,6 +41,10 @@ assert.equal(normalizeLang('und').code, 'und');
 
 assert.deepEqual(nxshaRowLanguages({ label: '[Portuguese (BR)] FHD 1080P' }), ['pt-br']);
 assert.deepEqual(nxshaRowLanguages({ label: 'hguider | 1080p | Hindi | English' }), ['hi', 'en']);
+assert.deepEqual(nxshaRowLanguages({
+  label: 'Naruto - S01E01 - Enter - Naruto Uzumaki! DVD [EN+JA].mkv',
+  quality: 'Naruto - S01E01 - Enter - Naruto Uzumaki! DVD [EN+JA].mkv',
+}), ['en', 'ja'], 'the observed Nxsha API row stores its compact language pair in label/quality text');
 assert.deepEqual(nxshaRowLanguages({ label: 'FHD 1080p' }), [], 'quality and lane labels remain unknown');
 assert.equal(citadelRowLanguage('1080p Hindi Audio')?.code, 'hi');
 assert.equal(citadelRowLanguage('Hindi / English'), null, 'an ambiguous mixed-language row is not claimed as either one');

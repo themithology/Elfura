@@ -114,6 +114,8 @@ export interface SourceOption {
    * contradictory measured language still wins.
    */
   claimedAudioLang?: string;
+  /** Provider-declared language list for display only; not evidence of selectable tracks. */
+  claimedAudioLangs?: string[];
   /**
    * Whole-stream size measured by the backend, in bytes. Present when the
    * backend reached a real segment; absent means nobody measured this stream,
@@ -700,11 +702,14 @@ export class ElfuraPlayer {
       existing.multiAudio = true;
       existing.availableAudioLangs = candidate.availableAudioLangs;
       existing.audioLang = undefined;
+      existing.claimedAudioLang = undefined;
+      existing.claimedAudioLangs = undefined;
       existing.label = candidate.label;
       changed = true;
     } else if (!existing.multiAudio && canonLang(sourceSingleAudioLang(existing)) === 'und' && candidate.audioLang && candidate.audioLang !== 'und') {
       existing.audioLang = candidate.audioLang;
       existing.availableAudioLangs = candidate.availableAudioLangs;
+      existing.claimedAudioLangs = undefined;
       existing.label = candidate.label;
       changed = true;
     }
