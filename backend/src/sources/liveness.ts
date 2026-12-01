@@ -20,7 +20,7 @@ import {
 import { isSafeUpstreamUrl, matchesRestrictedOrigin } from '../security.js';
 import { restrictedFetchWithRedirects } from '../restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './lang.js';
-import { extractMp4SingleAudioLanguage, extractMp4AudioByRanges } from './mp4-audio.js';
+import { extractMp4AudioLanguages, extractMp4AudioLanguagesByRanges } from './mp4-audio.js';
 import { isImageContentType, sniffMediaBytes } from './media-sniff.js';
 import type { RawStreamCandidate } from './types.js';
 import { PolicyCache } from '../memory-policy.js';
@@ -398,14 +398,14 @@ async function runSingleProbe(
         });
         const finalUrl = res.url || cand.url;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
-        let language: string | null = null;
+        let languages: string[] = [];
         if (cand.probeMp4Audio && res.status === 206 && /^bytes 0-/i.test(res.headers.get('content-range') ?? '') && isSafeUpstreamUrl(finalUrl) && !ct.includes('text/html') && !ct.includes('application/json')) {
           const bytes = await readBoundedBytes(res, 64 * 1024);
-          language = extractMp4SingleAudioLanguage(bytes);
+          languages = extractMp4AudioLanguages(bytes);
           const total = Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1] ?? 0);
-          if (!language && total >= bytes.length && Number.isSafeInteger(total) && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
+          if (!languages.length && total >= bytes.length && Number.isSafeInteger(total) && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
             try {
-              language = await extractMp4AudioByRanges(bytes, total, async (offset, length) => {
+              languages = await extractMp4AudioLanguagesByRanges(bytes, total, async (offset, length) => {
                 const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
                 const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
                 if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
@@ -445,7 +445,7 @@ async function runSingleProbe(
           confirmedDead: false,
           rttMs: elapsed(),
           qualityOptions: 1,
-          ...(language ? { discoveredAudioLangs: [language] } : {}),
+          ...(languages.length ? { discoveredAudioLangs: languages } : {}),
         };
         setCachedLiveness(key, ok);
         return ok;
@@ -684,7 +684,9 @@ export async function verifyAndFilterCandidatesDetailed(
   >();
   for (const c of candidates) {
     const pKey = cacheKeyFor(c.url, c.headers, c.restrictedOrigin);
-    const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (c.multiAudio ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
+    // An explicit provider Multi-Audio claim only raises inspection priority;
+    // the manifest must still prove and name the tracks before playback sees it.
+    const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (c.multiAudio || c.audioLabel === 'Multi-Audio' ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
     const prev = uniqueTargets.get(pKey);
     if (!prev || candPrio < prev.priority) {
       uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, priority: candPrio });

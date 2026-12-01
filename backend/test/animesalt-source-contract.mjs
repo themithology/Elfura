@@ -276,6 +276,34 @@ assert.equal(explicitAniList.candidates.length, 1, 'an explicit AniList identity
 assert.equal(explicitIdentityLookupCalls, 0, 'an explicit AniList identity does not invoke the ambiguous fallback resolver');
 assert.equal(explicitPlayerCalls, 1);
 
+// When AniList already gives an unambiguous route, the catalogue request should
+// overlap the TMDB metadata wait; metadata still gates the player API and exact
+// episode-title proof.
+let parallelMetadataResolved = false;
+let pageStartedBeforeMetadataResolved = false;
+const parallelPageTitle = 'Parallel Metadata Fixture';
+const parallelAdapter = createAnimesaltAdapter({
+  enabled: () => true,
+  resolveAniListIdentity: async () => { throw new Error('explicit route must bypass identity mapping'); },
+  fetchPage: async (url) => {
+    assert.equal(url, `${ANIMESALT_SITE_ORIGIN}/episode/jujutsu-kaisen-1x1/`);
+    pageStartedBeforeMetadataResolved = !parallelMetadataResolved;
+    return { status: 200, text: `<title>${parallelPageTitle} - Anime Salt</title>${validPlayer}` };
+  },
+  fetchImpl: async () => Response.json({ videoSource: 'https://media.example/master.m3u8' }),
+});
+const parallelResult = await parallelAdapter.resolve({
+  type: 'tv', tmdbId: '95479', season: 1, episode: 1, anilistId: '113415', anilistEpisode: 1,
+  resolveMetaFallback: async () => {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    parallelMetadataResolved = true;
+    return { ...meta, episodeName: parallelPageTitle };
+  },
+});
+assert.equal(parallelResult.candidates.length, 1);
+assert.equal(pageStartedBeforeMetadataResolved, true,
+  'the route page fetch starts during metadata lookup instead of adding a serial network round trip');
+
 // One lookup keeps the TMDB and AniList identities/episode numbers separate:
 // TMDB S2E1 supplies the exact title to verify, while AniList ID 145064 episode
 // 7 selects the AnimeSalt route. AniList has no season value to infer here.

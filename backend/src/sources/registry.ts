@@ -30,6 +30,8 @@ const ADAPTER_CACHE_TTL_MS = 4 * 60_000;
 const EARLY_GRACE_MS = 150;
 /** First playable resolution does not wait for every source to finish. */
 const MIN_JOIN_MS = 350;
+/** Small, trait-gated join window to let a quick AnimeSalt result join a ready fallback. */
+const ANIME_FIRST_WAVE_JOIN_MS = 900;
 /** Floor for one probe window; an inconclusive lane stays available as fallback. */
 const PROBE_MIN_WINDOW_MS = 1000;
 /** Upper bound for the first answer when no adapter has produced candidates yet. */
@@ -570,6 +572,10 @@ export class SourceRegistry {
         // priority) asks the adapter what it is instead of checking a list of ids.
         const isAnimeLane = (adapter) => adapter.traits?.includes('animeEpisode') === true;
         const priorityIds = new Set(activeAdapters.filter(isAnimeLane).map((adapter) => adapter.id));
+        let animePendingCount = activeAdapters.filter(isAnimeLane).length;
+        let settleAnimeTasks = () => { };
+        const animeTasksSettled = new Promise((resolve) => { settleAnimeTasks = resolve; });
+        if (!animePendingCount) settleAnimeTasks();
         const slots = activeAdapters.map(() => null);
         let doneCount = 0;
         let firstWithCandidatesDone = false;
@@ -664,6 +670,7 @@ export class SourceRegistry {
             }
             finally {
                 doneCount++;
+                if (isAnimeLane(adapter) && --animePendingCount === 0) settleAnimeTasks();
                 if (doneCount >= activeAdapters.length) {
                     earlyRelease?.();
                 }
@@ -680,11 +687,24 @@ export class SourceRegistry {
         }
         if (lagTimer)
             clearTimeout(lagTimer);
-        // Confirmed Japanese animation prioritizes anime lanes during verification,
-        // but it never extends the first-paint wait for unfinished providers.
         const isPriorityAnime = () => params.type === 'tv' && (params.season ?? 1) === 1 &&
             readyMedia?.originalLanguage === 'ja' &&
             !!readyMedia.genres?.some(g => g.toLowerCase() === 'animation');
+        // Give a quick anime-episode lane one small chance to join an already
+        // usable first response. This is only for AniList/confirmed-anime TV
+        // lookups, only while a fallback exists, and never waits past the bound;
+        // every other request keeps the normal fast-source deadline unchanged.
+        const hasAnimeJoinHint = params.type === 'tv' && (
+            hasAniListRouteHint || (readyMedia?.originalLanguage === 'ja' &&
+                !!readyMedia.genres?.some(g => g.toLowerCase() === 'animation'))
+        );
+        if (!lateOnly && hasAnimeJoinHint && animePendingCount > 0 && remaining() > 0 &&
+            slots.some(slot => (slot?.result?.candidates?.length ?? 0) > 0)) {
+            await Promise.race([
+                animeTasksSettled,
+                wait(Math.min(ANIME_FIRST_WAVE_JOIN_MS, remaining())),
+            ]);
+        }
         const verifyCurrentSlots = async (probeFloorMs = PROBE_MIN_WINDOW_MS) => {
             const ready = slots.filter((x) => x !== null);
             // Breadth first: probe each adapter's best lanes before any adapter's
@@ -700,8 +720,17 @@ export class SourceRegistry {
             if (isPriorityAnime())
                 ready.sort((a, b) => Number(priorityIds.has(b.adapter.id)) - Number(priorityIds.has(a.adapter.id)));
             const perAdapter = ready.map((entry) => {
+                // A provider's Multi-Audio label is not language evidence and is
+                // never published as a verified mode. It is, however, a useful
+                // probe hint: inspect the manifest early so real track languages
+                // can replace the unknown label before the first response is sealed.
+                const candidates = entry.result.candidates;
+                const isAudioLayoutClaim = (candidate) => candidate.multiAudio === true || candidate.audioLabel === 'Multi-Audio';
+                const probeFirst = candidates.filter(isAudioLayoutClaim);
+                const probeFirstSet = new Set(probeFirst);
                 const byLanguage = new Map();
-                for (const cand of entry.result.candidates) {
+                for (const cand of candidates) {
+                    if (probeFirstSet.has(cand)) continue;
                     const lang = cand.claimedAudioLang ?? cand.audioLang ?? '';
                     const bucket = byLanguage.get(lang);
                     if (bucket)
@@ -710,7 +739,7 @@ export class SourceRegistry {
                         byLanguage.set(lang, [cand]);
                 }
                 if (byLanguage.size < 2)
-                    return entry.result.candidates;
+                    return [...probeFirst, ...candidates.filter(candidate => !probeFirstSet.has(candidate))];
                 const ordered = [];
                 const buckets = [...byLanguage.values()];
                 const maxBucket = Math.max(...buckets.map((bucket) => bucket.length));
@@ -719,7 +748,7 @@ export class SourceRegistry {
                         if (bucket[i])
                             ordered.push(bucket[i]);
                 }
-                return ordered;
+                return [...probeFirst, ...ordered];
             });
             const breadth = Math.max(2, Math.floor(VERIFY_BREADTH_TARGET / Math.max(1, perAdapter.length)));
             const tagged = [];
@@ -730,14 +759,21 @@ export class SourceRegistry {
                         tagged.push({ ...cand, key: `${adapterIdx}::${cand.key}` });
                 }
             }
+            const priorityProbeUrls = new Set(tagged
+                .filter(candidate => candidate.multiAudio === true || candidate.audioLabel === 'Multi-Audio')
+                .map(candidate => candidate.url));
+            if (isPriorityAnime()) {
+                for (const candidate of tagged) {
+                    const idx = Number(candidate.key.slice(0, candidate.key.indexOf('::')));
+                    if (priorityIds.has(ready[idx].adapter.id)) priorityProbeUrls.add(candidate.url);
+                }
+            }
             const { candidates: vFlat, verifiedAliveCount, probedDead } = await verifyAndFilterCandidatesDetailed(tagged,
             // The probe decides whether a title is playable at all, so it gets a
             // real floor even when the response budget is nearly spent. Collapsing
             // this to a few milliseconds turned short budgets into empty lists.
-            AbortSignal.timeout(Math.max(lateOnly ? 900 : probeFloorMs, Math.min(lateOnly ? 1_200 : 1_100, remaining()))), isPriorityAnime() ? new Set(tagged.filter(c => {
-                const idx = Number(c.key.slice(0, c.key.indexOf('::')));
-                return priorityIds.has(ready[idx].adapter.id);
-            }).map(c => c.url)) : undefined);
+            AbortSignal.timeout(Math.max(lateOnly ? 900 : probeFloorMs, Math.min(lateOnly ? 1_200 : 1_100, remaining()))),
+            priorityProbeUrls.size ? priorityProbeUrls : undefined);
             const byIdx = new Map();
             for (const vc of vFlat) {
                 const sep = vc.key.indexOf('::');

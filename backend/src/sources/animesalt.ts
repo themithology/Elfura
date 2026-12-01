@@ -160,6 +160,9 @@ export function createAnimesaltAdapter(options = {}) {
   const fetchPage = options.fetchPage ?? defaultFetchPage;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const resolveAniListIdentity = options.resolveAniListIdentity ?? createAnimeSaltAniListResolver(fetchImpl);
+  // Warm the optional TLS client during backend startup, not on the first
+  // viewer's latency-sensitive AnimeSalt lookup.
+  if (!options.fetchPage && enabled()) void optionalBrowserFetch();
 
   return {
     id: ANIMESALT_SOURCE_ID,
@@ -193,45 +196,80 @@ export function createAnimesaltAdapter(options = {}) {
       const signal = query.signal
         ? AbortSignal.any([query.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
         : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      let prefetchedPageController = null;
       try {
-        stage = 'metadata';
-        const meta = await query.resolveMetaFallback?.();
-        if (
-          meta?.originalLanguage !== 'ja' ||
-          !meta.genres?.some((genre) => String(genre).toLowerCase() === 'animation')
-        ) {
-          return finishEmpty('not-confirmed-japanese-animation');
-        }
-        const episodeName = meta.episodeName ?? '';
-        if (!episodeName) return finishEmpty('metadata-unavailable');
-
-        // Use the supplied AniList ID for route identity; when absent, resolve
-        // a unique ID from the TMDB ID + season crosswalk. TMDB's episode title
-        // only verifies the selected page and never forms a discovery URL.
-        stage = 'tmdb-id-mapping';
         const rawAniListId = query.anilistId === undefined || query.anilistId === null
           ? ''
           : String(query.anilistId).trim();
         if (rawAniListId && !/^\d{1,12}$/.test(rawAniListId)) {
           return finishEmpty('invalid-anilist-id');
         }
-        const tmdbSeasonId = meta.seasons?.find((item) => item.seasonNumber === season)?.tmdbSeasonId;
-        const anilistId = rawAniListId || await resolveAniListIdentity(String(query.tmdbId), tmdbSeasonId, signal);
-        if (!anilistId) return finishEmpty('tmdb-id-unmapped-or-ambiguous');
-        // TMDB's season/episode selected the metadata above. Keep the AniList
-        // episode input independent: route search uses the supplied AniList ID
-        // and its episode number, without deriving an AniList season from TMDB.
+        // TMDB's season/episode selects and verifies its metadata. AniList keeps
+        // its own episode number and has no season; do not translate between them.
         const aniListEpisode = query.anilistEpisode ?? episode;
-        const route = animeSaltEpisodeRouteFromAniList(anilistId, aniListEpisode);
-        if (!route) return finishEmpty('anilist-id-unmapped-or-ambiguous');
+        let route = rawAniListId
+          ? animeSaltEpisodeRouteFromAniList(rawAniListId, aniListEpisode)
+          : null;
+        if (rawAniListId && !route) return finishEmpty('anilist-id-unmapped-or-ambiguous');
+
+        // With an explicit AniList identity, the route is already known. Fetch
+        // its page in parallel with TMDB metadata instead of waiting for both
+        // TMDB calls before starting the first AnimeSalt request. The title is
+        // still checked against the exact TMDB season/episode before the player
+        // API is contacted.
+        let pagePromise = null;
+        if (route) {
+          prefetchedPageController = new AbortController();
+          const pageSignal = AbortSignal.any([signal, prefetchedPageController.signal]);
+          const pageUrl = `${ANIMESALT_SITE_ORIGIN}/episode/${route.slug}/`;
+          pagePromise = Promise.resolve()
+            .then(() => fetchPage(pageUrl, pageSignal))
+            .then(page => ({ page }), error => ({ error }));
+        }
+
+        stage = 'metadata';
+        const meta = await query.resolveMetaFallback?.();
+        if (
+          meta?.originalLanguage !== 'ja' ||
+          !meta.genres?.some((genre) => String(genre).toLowerCase() === 'animation')
+        ) {
+          prefetchedPageController?.abort();
+          return finishEmpty('not-confirmed-japanese-animation');
+        }
+        const episodeName = meta.episodeName ?? '';
+        if (!episodeName) {
+          prefetchedPageController?.abort();
+          return finishEmpty('metadata-unavailable');
+        }
+
+        // When no AniList ID was supplied, resolve a unique ID from the TMDB ID
+        // and stable TMDB season ID. This does not change the independent AniList
+        // episode route selected above when an explicit identity was supplied.
+        if (!route) {
+          stage = 'tmdb-id-mapping';
+          const tmdbSeasonId = meta.seasons?.find((item) => item.seasonNumber === season)?.tmdbSeasonId;
+          const anilistId = await resolveAniListIdentity(String(query.tmdbId), tmdbSeasonId, signal);
+          if (!anilistId) return finishEmpty('tmdb-id-unmapped-or-ambiguous');
+          route = animeSaltEpisodeRouteFromAniList(anilistId, aniListEpisode);
+          if (!route) return finishEmpty('anilist-id-unmapped-or-ambiguous');
+        }
 
         stage = 'episode-page';
         let page;
-        try {
-          page = await fetchPage(`${ANIMESALT_SITE_ORIGIN}/episode/${route.slug}/`, signal);
-        } catch (error) {
-          if (signal.aborted) throw error;
-          return finishEmpty('episode-page-unavailable');
+        if (pagePromise) {
+          const result = await pagePromise;
+          if ('error' in result) {
+            if (signal.aborted) throw result.error;
+            return finishEmpty('episode-page-unavailable');
+          }
+          page = result.page;
+        } else {
+          try {
+            page = await fetchPage(`${ANIMESALT_SITE_ORIGIN}/episode/${route.slug}/`, signal);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            return finishEmpty('episode-page-unavailable');
+          }
         }
         if (!page || page.status !== 200 || !page.text) {
           return finishEmpty(page?.status ? `episode-page-http-${page.status}` : 'episode-page-unavailable');
@@ -306,6 +344,7 @@ export function createAnimesaltAdapter(options = {}) {
           }],
         };
       } catch {
+        prefetchedPageController?.abort();
         return finishEmpty(signal.aborted ? 'timeout' : `${stage}-unavailable`);
       }
     },
