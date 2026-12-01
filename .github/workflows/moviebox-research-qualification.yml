@@ -46,3 +46,56 @@ jobs:
           path: ${{ runner.temp }}/moviebox-qualification-*.json
           if-no-files-found: warn
           retention-days: 30
+      - name: Surface sanitized evidence in check annotations
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFile } from 'node:fs/promises';
+          import path from 'node:path';
+          const reportPath = path.join(process.env.RUNNER_TEMP, `moviebox-qualification-${process.env.GITHUB_RUN_ID}.json`);
+          try {
+            const report = JSON.parse(await readFile(reportPath, 'utf8'));
+            const summary = {
+              kind: report.kind,
+              generatedAt: report.generatedAt,
+              productionManifestIds: report.productionManifestIds,
+              productionManifestUnchanged: report.productionManifestUnchanged,
+              guestTokenStatus: report.guestTokenStatus,
+              guestTokenIssued: report.guestTokenIssued,
+              playerDomainStatus: report.playerDomainStatus,
+              playerDomainUsable: report.playerDomainUsable,
+              cases: (report.cases || []).map((row) => ({
+                type: row.type,
+                tmdbId: row.tmdbId,
+                season: row.season,
+                episode: row.episode,
+                expectedTitle: row.expectedTitle,
+                expectedYear: row.expectedYear,
+                tmdbMetadata: row.tmdbMetadata,
+                searchStatus: row.searchStatus,
+                searchResultCount: row.searchResultCount,
+                identityMatch: row.identityMatch,
+                playStatus: row.playStatus,
+                playCandidateCount: row.playCandidateCount,
+                downloadStatus: row.downloadStatus,
+                downloadCandidateCount: row.downloadCandidateCount,
+                directCandidates: row.directCandidates,
+                resolver: row.resolver,
+                relay: row.relay,
+                browser: row.browser,
+                gates: row.gates,
+                error: row.error || '',
+                elapsedMs: row.elapsedMs,
+              })),
+              gates: report.gates,
+              relayTrafficCounts: report.relayTrafficCounts,
+              browserTrafficCounts: report.browserTrafficCounts,
+              failure: report.failure || '',
+            };
+            const message = JSON.stringify(summary)
+              .replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+            console.log(`::notice title=Sanitized MovieBox qualification details::${message}`);
+          } catch (error) {
+            console.log(`::warning title=MovieBox qualification evidence unavailable::${error.name || 'Error'}`);
+          }
+          NODE
