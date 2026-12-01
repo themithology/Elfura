@@ -12,6 +12,7 @@ const {
 const { tapRequests } = await import('../../dist/backend/sources/net-tap.js');
 const { SourceRegistry } = await import('../../dist/backend/sources/registry.js');
 const { loadBackendConfig } = await import('../../dist/backend/config.js');
+const { seal } = await import('../../dist/backend/sources/nxsha.js');
 
 const SECRET = 'dumb-broker-test-key-do-not-log';
 const BROKER_URL = 'https://middlegay.lovable.app';
@@ -151,26 +152,30 @@ const originalEnv = {
   BROKER_URL: process.env.BROKER_URL,
   FETCH_KEY: process.env.FETCH_KEY,
   ROXY_DATA_DIR: process.env.ROXY_DATA_DIR,
-  ELFURA_GREYBOX_ORIGIN: process.env.ELFURA_GREYBOX_ORIGIN,
-  ELFURA_GREYBOX_ENABLED: process.env.ELFURA_GREYBOX_ENABLED,
+  ELFURA_NXSHA_ORIGIN: process.env.ELFURA_NXSHA_ORIGIN,
+  ELFURA_NXSHA_ENABLED: process.env.ELFURA_NXSHA_ENABLED,
 };
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'elfura-broker-test-'));
 try {
   process.env.BROKER_URL = BROKER_URL;
   process.env.FETCH_KEY = SECRET;
   process.env.ROXY_DATA_DIR = dataDir;
-  delete process.env.ELFURA_GREYBOX_ORIGIN;
-  process.env.ELFURA_GREYBOX_ENABLED = '1';
+  process.env.ELFURA_NXSHA_ORIGIN = 'https://nxsha.fixture';
+  process.env.ELFURA_NXSHA_ENABLED = '1';
   globalThis.fetch = fakeTransport;
-  replies.push(brokerReply({ status: 200, headers: { 'content-type': 'application/json' }, body: '{"sources":[]}' }));
+  replies.push(brokerReply({
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ _hash: seal({ servers: [] }) }),
+  }));
   const registry = new SourceRegistry(loadBackendConfig({ NODE_ENV: 'test', ELFURA_SECRET: 'test-secret' }));
-  const greybox = registry.adapters.find((adapter) => adapter.id === 'source-2');
-  assert.ok(greybox);
-  const tapped = await tapRequests(() => greybox.resolve({ type: 'movie', tmdbId: '550' }));
+  const nxsha = registry.adapters.find((adapter) => adapter.id === 'source-3');
+  assert.ok(nxsha);
+  const tapped = await tapRequests(() => nxsha.resolve({ type: 'movie', tmdbId: '550' }));
   assert.equal(tapped.value.candidates.length, 0);
   assert.equal(calls.at(-1).url, `${BROKER_URL}/fetch`);
-  assert.equal(JSON.parse(calls.at(-1).init.body).url.split('/')[2], 'greyboxtv.duckdns.org');
-  assert.deepEqual(tapped.net.map((row) => [row.host, row.status]), [['greyboxtv.duckdns.org', 200]]);
+  assert.match(JSON.parse(calls.at(-1).init.body).url, /^https:\/\/nxsha\.fixture\/api\/servers\?/);
+  assert.deepEqual(tapped.net.map((row) => [row.host, row.status]), [['nxsha.fixture', 200]]);
 } finally {
   globalThis.fetch = originalFetch;
   for (const [key, value] of Object.entries(originalEnv)) {

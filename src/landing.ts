@@ -517,7 +517,7 @@ const refreshStatus = async () => {
     const health = await response.json() as { ok?: boolean; sourceCount?: number };
     if (!health.ok) throw new Error('Health response was not operational');
     const latency = Math.max(1, Math.round(performance.now() - started));
-    const sourceIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+    const sourceIds = ['source-1', 'source-3', 'source-4', 'source-5'];
     const sourceCount = Number.isSafeInteger(health.sourceCount)
       ? Math.max(0, Math.min(sourceIds.length, Number(health.sourceCount)))
       : 0;

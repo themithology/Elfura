@@ -1,4 +1,4 @@
-name: Live verification of the five approved sources
+name: Live verification of the active sources
 
 # Real-network acceptance runs on GitHub Actions, never in the restricted agent
 # sandbox. Each job uses a title measured for the adapters under test and verifies
@@ -39,16 +39,6 @@ jobs:
             episode: '1'
             title: 'Fight Club'
             sources: 'source-1,source-4,combined'
-          - name: fight-club-movie-source-2
-            type: movie
-            tmdb: '550'
-            season: '1'
-            episode: '1'
-            title: 'Fight Club Source 2'
-            sources: 'source-2'
-            resolveBudget: '15000'
-            resolveTimeout: '20000'
-            maxResolve: '15000'
           - name: game-of-thrones-s1e1-source-1-4-and-combined
             type: tv
             tmdb: '1399'
@@ -56,32 +46,6 @@ jobs:
             episode: '1'
             title: 'Game of Thrones S1E1'
             sources: 'source-1,source-4,combined'
-          # Greybox declares a bounded 15s cold-discovery window. Keep its
-          # byte check separate so that exception does not relax the 9s gates
-          # for the other sources or the combined playback path.
-          - name: game-of-thrones-s1e1-source-2
-            type: tv
-            tmdb: '1399'
-            season: '1'
-            episode: '1'
-            title: 'Game of Thrones S1E1 Source 2'
-            sources: 'source-2'
-            resolveBudget: '15000'
-            resolveTimeout: '20000'
-            maxResolve: '15000'
-          # Exercise the exact Greybox title reported by the operator. The live
-          # audit checks every option returned for this source through the relay;
-          # transiently denied alternatives are reported without claiming bytes.
-          - name: breaking-bad-s1e1-source-2-all-options
-            type: tv
-            tmdb: '1396'
-            season: '1'
-            episode: '1'
-            title: 'Breaking Bad S1E1 Source 2'
-            sources: 'source-2'
-            resolveBudget: '15000'
-            resolveTimeout: '20000'
-            maxResolve: '15000'
           # Nxsha queries every dynamically advertised lane in parallel. Give
           # this explicit matrix case its declared 12s discovery window; all
           # other matrix cases keep the default 9s ceiling.

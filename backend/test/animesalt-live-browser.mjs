@@ -16,7 +16,6 @@ import chromiumBinary from '@sparticuz/chromium';
 // Exercise Source 5 alone without mutating the production manifest.
 for (const flag of [
   'ELFURA_CITADEL_ENABLED',
-  'ELFURA_GREYBOX_ENABLED',
   'ELFURA_NXSHA_ENABLED',
   'ELFURA_VIDLY_ENABLED',
 ]) process.env[flag] = '0';
@@ -79,7 +78,7 @@ let sampleInfo = '';
 let server;
 
 try {
-  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5']);
+  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-3', 'source-4', 'source-5']);
   tmpDir = await mkdtemp(path.join(os.tmpdir(), 'elfura-source-5-live-'));
   process.env.ROXY_DATA_DIR = tmpDir;
   process.env.ELFURA_RESOLVE_BUDGET_MS = '12000';
@@ -352,7 +351,7 @@ try {
     await appendFile(process.env.GITHUB_STEP_SUMMARY, [
       '## Source 5 production verification',
       '',
-      '- Production manifest: five generic source IDs; Source 5 exercised from the registered production adapter without replacing the registry.',
+      '- Production manifest: four generic source IDs; Source 5 exercised from the registered production adapter without replacing the registry.',
       '- Live TMDB identity, exact episode matching, manifest-proven Hindi/English, real Chromium audio switching, seek/frame checks, and full backend-relay playback: passed.',
       `- Samples: ${rows.map((row) => `${row.title} S1E${row.episode}`).join(', ')}`,
       `- Registry audio metadata confirmed: ${rows.filter((row) => row.registryAudioEvidence).length}/${rows.length}; any unverified option was checked against its fresh relayed master and real browser audio switching.`,

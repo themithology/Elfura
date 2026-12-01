@@ -3,21 +3,33 @@ import fs from 'node:fs';
 import { SourceRegistry } from '../../dist/backend/sources/registry.js';
 import { APPROVED_SOURCES, approvedSourceIds } from '../../dist/backend/sources/index.js';
 import { citadelCandidates } from '../../dist/backend/sources/citadel.js';
-import { createGreyboxAdapter, greyboxCandidates } from '../../dist/backend/sources/greybox.js';
 import { advertisedLanes, createNxshaAdapter, nxCandidates, openAny, seal } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates, createVidlyAdapter } from '../../dist/backend/sources/vidly.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
-import { rewriteHlsManifest } from '../../dist/backend/relay.js';
+import { isAnonymousSegmentUrl, rewriteHlsManifest } from '../../dist/backend/relay.js';
 
-assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5']);
-assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'Greybox', 'Nxsha', 'Vidly', 'AnimeSalt']);
-assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 5);
+const ACTIVE_SOURCE_IDS = ['source-1', 'source-3', 'source-4', 'source-5'];
+assert.deepEqual(approvedSourceIds(), ACTIVE_SOURCE_IDS);
+assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'Nxsha', 'Vidly', 'AnimeSalt']);
+assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 4);
 const playerSource = fs.readFileSync(new URL('../../src/core/player.ts', import.meta.url), 'utf8');
-assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);
-assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);
+assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-3', 'source-4', 'source-5'\]/);
+assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-3', 'source-4', 'source-5'\]/);
 const landingPage = fs.readFileSync(new URL('../../landing.html', import.meta.url), 'utf8');
 assert.match(landingPage, /data-service="source-5"/);
+assert.doesNotMatch(landingPage, /data-service="source-2"/);
+
+// Removing a source must not relax provider-name filtering for the adapters
+// that remain active.
+for (const activeProviderHost of [
+  'https://cdn.citadel.example/segment.ts',
+  'https://cdn.rivestream.example/segment.ts',
+  'https://cdn.nxsha.example/segment.ts',
+  'https://cdn.vidly.example/segment.ts',
+]) {
+  assert.equal(isAnonymousSegmentUrl(activeProviderHost), false, `${activeProviderHost} must stay on the relay`);
+}
 
 const expires = Math.floor(Date.now() / 1000) + 3600;
 const signedManifest = new URL('https://img1.fcxmb.com/hls_mps/movie/index_266.m3u8');
@@ -29,47 +41,6 @@ const source1 = citadelCandidates({ data: { sources: [
 ] } });
 assert.equal(source1.length, 1);
 assert.equal(source1[0].claimedAudioLang, 'hi');
-
-const source2 = greyboxCandidates({ sources: [
-  { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
-  { url: '/api/media?fixture=unlabelled', type: 'hls', quality: '720p' },
-] });
-assert.equal(source2.candidates.length, 2, 'Source 2 keeps safe rows even when the provider omits a language label');
-assert.equal(source2.candidates[0].claimedAudioLang, 'hi');
-assert.equal(source2.candidates[1].claimedAudioLang, undefined, 'missing language stays unknown instead of being guessed');
-assert.equal(source2.candidates[1].quality, '720p');
-
-// A 429 ends that one lookup, but it must not suppress later Source 2 requests.
-const greyboxAdapter = createGreyboxAdapter({ origin: 'https://greybox.fixture' });
-assert.deepEqual(greyboxAdapter.traits, ['aggregator', 'hevcFirst'], 'Source 2 HLS manifests receive the MSE HEVC preflight');
-assert.equal(greyboxAdapter.discoveryTimeoutMs, 15_000, 'the measured 10.6s cold Source 2 response gets its own bounded headroom');
-const originalFetch = globalThis.fetch;
-let greyboxFetches = 0;
-globalThis.fetch = async () => {
-  greyboxFetches += 1;
-  if (greyboxFetches === 1) {
-    return new Response('throttled', { status: 429, headers: { 'retry-after': '900' } });
-  }
-  return new Response(JSON.stringify({ sources: [
-    { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
-  ] }), { headers: { 'content-type': 'application/json' } });
-};
-try {
-  const title = { type: 'movie', tmdbId: '550' };
-  const firstGreyboxResolve = await greyboxAdapter.resolve(title);
-  assert.equal(firstGreyboxResolve.candidates.length, 0, 'a 429 is not offered as an empty-title result');
-  assert.equal(greyboxFetches, 1, 'Source 2 does not retry a 429 inside the same call');
-
-  const repeatedTitleResolve = await greyboxAdapter.resolve(title);
-  assert.equal(repeatedTitleResolve.candidates.length, 1, 'the next lookup can recover the same title');
-  assert.equal(greyboxFetches, 2, 'a Retry-After header does not create a local request hold');
-
-  const otherTitleResolve = await greyboxAdapter.resolve({ type: 'movie', tmdbId: '551' });
-  assert.equal(otherTitleResolve.candidates.length, 1, 'other titles continue to use Source 2 after a 429');
-  assert.equal(greyboxFetches, 3);
-} finally {
-  globalThis.fetch = originalFetch;
-}
 
 const nxRow = {
   url: 'https://catflix.nxstreamhub.workers.dev/hls/fixture/master.m3u8',
@@ -195,7 +166,7 @@ const fetched = await vidly.resolve({ type: 'tv', tmdbId: '1399', season: 2, epi
 assert.equal(requestedPage, 'https://vidly.pro/watch/tv/1399/2/3');
 assert.equal(fetched.candidates.length, 2);
 
-const cfg = loadBackendConfig({ ELFURA_SECRET: 'five-source-contract-secret', OPENSUBTITLES_ENABLED: '0' });
+const cfg = loadBackendConfig({ ELFURA_SECRET: 'approved-source-contract-secret', OPENSUBTITLES_ENABLED: '0' });
 const registry = new SourceRegistry(cfg);
 const nxshaAdapter = { id: 'source-3', label: 'Source 3', traits: ['aggregator'] };
 const sealedNxsha = registry.sealCandidate(nxshaAdapter, customOriginSource3[0], 1, new Map(), '/api/v1/stream');
@@ -237,4 +208,4 @@ assert.equal(childTicket?.u, 'https://img.rousav.tech/hls/film/1080p/child.m3u8'
 assert.equal(childTicket?.ro, ticket.ro, 'restricted origin scope follows every child ticket');
 assert.equal(childTicket?.fp, 1, 'restricted media stays on the backend relay');
 
-console.log('✓ five-source manifest, adapter parsing, Vidly origin-scoped tickets, and playback relay policy');
+console.log('✓ approved-source manifest, remaining adapter parsing, Vidly origin-scoped tickets, and playback relay policy');

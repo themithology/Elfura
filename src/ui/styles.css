@@ -1027,7 +1027,7 @@
   pointer-events: none;
 }
 
-/* Upper Dock Row: [Title Logo / Cartoony Title + Movie·Genre·Year] ... [Source 1 | Source 2] */
+/* Upper Dock Row: [Title Logo / Cartoony Title + Movie·Genre·Year] ... [source labels] */
 .elf-dock-upper {
   display: flex;
   align-items: flex-end;

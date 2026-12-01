@@ -22,9 +22,9 @@ import {
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
 
-const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+const EXPECTED_SOURCE_IDS = ['source-1', 'source-3', 'source-4', 'source-5'];
 assert.deepEqual(approvedSourceIds(), EXPECTED_SOURCE_IDS);
-assert.equal(APPROVED_SOURCES.length, 5);
+assert.equal(APPROVED_SOURCES.length, 4);
 assert.equal(APPROVED_SOURCES.at(-1).id, ANIMESALT_SOURCE_ID);
 assert.equal(APPROVED_SOURCES.at(-1).envFlag, 'ELFURA_ANIMESALT_ENABLED');
 assert.equal(APPROVED_SOURCES.at(-1).website.name, 'AnimeSalt', 'the name is operator-only website metadata');
@@ -564,4 +564,4 @@ const unsafeManifest = await unsafeManifestAdapter.resolve({
 });
 assert.deepEqual(unsafeManifest.candidates, [], 'private-network manifest targets must be rejected');
 
-console.log('✓ Source 5 contract: five-source manifest, exact-title/mapped-route episode identity, strict player validation, SSRF rejection, and sealed generic playback output');
+console.log('✓ Source 5 contract: active-source manifest, exact-title/mapped-route episode identity, strict player validation, SSRF rejection, and sealed generic playback output');

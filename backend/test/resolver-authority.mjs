@@ -25,7 +25,6 @@ import assert from 'node:assert/strict';
 // contacted by its local playback request.
 for (const flag of [
   'ELFURA_CITADEL_ENABLED',
-  'ELFURA_GREYBOX_ENABLED',
   'ELFURA_NXSHA_ENABLED',
   'ELFURA_VIDLY_ENABLED',
   'ELFURA_ANIMESALT_ENABLED',

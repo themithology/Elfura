@@ -57,9 +57,9 @@ try {
   );
   assert.ok(ms < 9500, `recovery window took ${ms}ms`);
 
-  // Source 2 has a declared 12 s cold-discovery window and a measured cold
-  // response near 7.4 s. A focused request must not return an empty result at
-  // the generic 6.5 s recovery floor while that adapter is still working.
+  // A synthetic adapter declares a 12 s cold-discovery window and responds near
+  // 7.4 s. A focused request must not return an empty result at the generic
+  // 6.5 s recovery floor while that adapter is still working.
   const coldRegistry = new SourceRegistry(cfg);
   coldRegistry.adapters = [{
     ...fake('fixture-cold-aggregator', async () => {

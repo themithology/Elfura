@@ -68,7 +68,6 @@ for (const flag of [
 ]) delete env[flag];
 for (const flag of [
   'ELFURA_CITADEL_ENABLED',
-  'ELFURA_GREYBOX_ENABLED',
   'ELFURA_NXSHA_ENABLED',
   'ELFURA_VIDLY_ENABLED',
   'ELFURA_ANIMESALT_ENABLED',

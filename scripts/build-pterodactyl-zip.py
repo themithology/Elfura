@@ -363,7 +363,7 @@ def main() -> None:
         write_entry(zf, "README.md", (ROOT / "README.md").read_bytes())
         write_entry(zf, "RULES.md", (ROOT / "RULES.md").read_bytes())
 
-        # Small operator tools that use the five-source runtime.
+        # Small operator tools that use the active source runtime.
         for helper in ("env-audit.mjs", "source-selftest.mjs"):
             helper_path = ROOT / "scripts" / helper
             if helper_path.is_file():

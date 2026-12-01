@@ -110,17 +110,6 @@ streaming VPS's actual outbound IP where possible, keep the token strong, and
 rotate any credentials previously committed to the repository. Cloudflare
 Access requiring interactive login or a service-token header will block the
 current resolver client unless compatible authentication is configured.
-### Source-2 (Greybox) connectivity
-
-Greybox is enabled by default. If a resolver cannot connect to
-`greyboxtv.duckdns.org` (for example, it reports a TLS reset), verify from the
-resolver host or use the GitHub Actions live-source workflow. A reachable
-resolver endpoint alone does not test provider connectivity. Source discovery
-uses the resolver's native Node networking; no Worker egress relay, outbound
-proxy pool, or DNS-rescue setting is supported. A restricted agent sandbox may
-not have public egress, so its connection failures are not evidence that Greybox
-is down. The `/api/v1/stream` relay remains the separate playback path.
-
 Tokenless `ELFURA_RESOLVER_OPEN=1` is unsafe behind a local reverse proxy: the
 proxy connects from loopback, so the installer explicitly disables it.
 

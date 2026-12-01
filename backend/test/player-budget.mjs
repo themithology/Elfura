@@ -20,7 +20,6 @@ process.env.NODE_ENV = 'test';
 // local playback request deterministic and guarantee it cannot contact sources.
 for (const flag of [
   'ELFURA_CITADEL_ENABLED',
-  'ELFURA_GREYBOX_ENABLED',
   'ELFURA_NXSHA_ENABLED',
   'ELFURA_VIDLY_ENABLED',
   'ELFURA_ANIMESALT_ENABLED',

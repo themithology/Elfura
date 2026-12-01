@@ -12,7 +12,7 @@ on:
       - 'backend/src/relay.ts'
       - 'backend/src/restricted-fetch.ts'
       - 'backend/src/roxy-page.ts'
-      - 'backend/test/five-source-contract.mjs'
+      - 'backend/test/approved-source-contract.mjs'
       - 'backend/test/source3-language-recovery.mjs'
       - 'backend/test/resolver-balance*.mjs'
       - 'backend/test/resolver-late-waves.mjs'

@@ -1,5 +1,5 @@
 /**
- * Live five-source acceptance audit (GitHub Actions/manual only).
+ * Live active-source acceptance audit (GitHub Actions/manual only).
  *
  * Runs against real upstreams through the real uniform backend and relay.
  * Never prints upstream URLs, headers, signed tickets, or provider identifiers.
@@ -31,7 +31,7 @@ const AUDIT_SOURCES = (process.env.AUDIT_SOURCES || approvedSourceIds().join(','
 const allowedAuditIds = new Set([...approvedSourceIds(), 'combined']);
 const unapprovedAuditIds = AUDIT_SOURCES.filter((id) => !allowedAuditIds.has(id));
 if (unapprovedAuditIds.length) {
-  throw new Error(`AUDIT_SOURCES contains IDs outside the five-source manifest: ${unapprovedAuditIds.join(', ')}`);
+  throw new Error(`AUDIT_SOURCES contains IDs outside the active source manifest: ${unapprovedAuditIds.join(', ')}`);
 }
 /** Hard speed budget for one /api/v1/playback resolution (0 = disabled). */
 const MAX_RESOLVE_MS = Math.max(0, Number(process.env.AUDIT_MAX_RESOLVE_MS || 0));

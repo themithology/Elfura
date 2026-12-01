@@ -1,5 +1,5 @@
 // Synthetic adapter fixtures exercise first-response and late-wave budgets.
-// The real-registry case only includes the four currently approved source IDs.
+// The real-registry case includes the active non-anime adapters under a hung-fetch fixture.
 import assert from 'node:assert/strict';
 import { SourceRegistry } from '../../dist/backend/sources/registry.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
@@ -20,7 +20,7 @@ try {
  // Exercise real newly registered adapters with hung discovery, not just fake adapters.
  globalThis.fetch=async url=>String(url).startsWith('https://cdn.example.org/')?new Response(new Uint8Array(2048),{status:206,headers:{'content-type':'video/mp4'}}):never();
  const realCfg=loadBackendConfig({ELFURA_SECRET:'startup-test-secret',TMDB_API_BASE:'https://tmdb-timeout.example',TMDB_API_KEY:'x',OPENSUBTITLES_ENABLED:'0'});
- reg=new SourceRegistry(realCfg);reg.adapters=[fake('fixture-fast',async()=>({candidates:[good]}),never),...reg.adapters.filter(a=>['source-2','source-3','source-4'].includes(a.id))];
+ reg=new SourceRegistry(realCfg);reg.adapters=[fake('fixture-fast',async()=>({candidates:[good]}),never),...reg.adapters.filter(a=>['source-1','source-3','source-4'].includes(a.id))];
  start=Date.now();const mixed=await reg.resolvePlayback({type:'tv',tmdbId:'999004',season:1,episode:1});const newSourcesMs=Date.now()-start;
  assert(mixed?.sources.length,'Existing fast fixture must remain available');assert(newSourcesMs<4500,`Current approved adapters delayed startup to ${newSourcesMs}ms (join window may add ~1.3 s to collect a fuller source list)`);
  // A quick AnimeSalt-style trait lane gets a bounded first-wave chance when

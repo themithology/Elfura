@@ -1,5 +1,4 @@
 process.env.ELFURA_CITADEL_ENABLED = '1';
-process.env.ELFURA_GREYBOX_ENABLED = '1';
 process.env.ELFURA_NXSHA_ENABLED = '1';
 process.env.ELFURA_VIDLY_ENABLED = '1';
 process.env.ELFURA_ANIMESALT_ENABLED = '1';
@@ -13,9 +12,9 @@ import { roxySourceWebsites } from '../../dist/backend/roxy-source-requests.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 new Function(ROXY_PAGE.match(/<script>([\s\S]*)<\/script>/)[1]);
 const adminSourceList = roxySourceWebsites(loadBackendConfig({ ELFURA_SECRET: 'admin-source-test-secret' }));
-assert.deepEqual(adminSourceList.map(site => site.id), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5']);
-assert.deepEqual(adminSourceList.map(site => site.source), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5']);
-assert.deepEqual(adminSourceList.map(site => site.name), ['RiveStream', 'Greybox', 'Nxsha', 'Vidly', 'AnimeSalt']);
+assert.deepEqual(adminSourceList.map(site => site.id), ['source-1', 'source-3', 'source-4', 'source-5']);
+assert.deepEqual(adminSourceList.map(site => site.source), ['source-1', 'source-3', 'source-4', 'source-5']);
+assert.deepEqual(adminSourceList.map(site => site.name), ['RiveStream', 'Nxsha', 'Vidly', 'AnimeSalt']);
 assert(!ROXY_PAGE.includes('Outbound Proxy Pool'));
 assert(!ROXY_PAGE.includes('Egress relay'));
 assert(!ROXY_PAGE.includes('/roxy/api/proxies'));
@@ -30,7 +29,7 @@ try {
  app=await start();
  const call=(p,opts={})=>fetch(app.base+p,opts);
  const post=(p,data,cookie,org=app.base)=>call(p,{method:'POST',headers:{'Content-Type':'application/json',Origin:org,...cookie?{Cookie:cookie}:{}},body:JSON.stringify(data)});
- let health=await (await call('/api/v1/health')).json();assert.equal(health.features.roxy,true);assert.equal(health.sources,undefined,'public health must not list sources');assert.equal(health.sourceCount,5,'five generic source lanes are enabled by default');assert.doesNotMatch(JSON.stringify(health),/source-\d+|AnimeSalt|animesalt|ravok\.buzz/i,'public health must not expose source IDs, provider names, or upstream hosts');
+ let health=await (await call('/api/v1/health')).json();assert.equal(health.features.roxy,true);assert.equal(health.sources,undefined,'public health must not list sources');assert.equal(health.sourceCount,4,'four generic source lanes are enabled by default');assert.doesNotMatch(JSON.stringify(health),/source-\d+|AnimeSalt|animesalt|ravok\.buzz/i,'public health must not expose source IDs, provider names, or upstream hosts');
  assert.equal((await call('/dl/')).status,404);assert.equal((await call('/dl/api/resolve?type=movie&tmdb=550')).status,404);
  let res=await call('/roxy');assert.equal(res.status,200);assert.equal(res.headers.get('x-frame-options'),'DENY');assert.match(await res.text(),/Playback, at a glance/);
  assert.equal((await call('/api/v1/egress')).status,404);
@@ -51,7 +50,7 @@ try {
  assert.equal((await post('/roxy/api/ban',{site:'https://example.com',ban:true},cookie)).status,200);
  assert.equal((await call('/embed/movie/872585',{headers:{Referer:'https://example.com/another'}})).status,403);
  assert.equal((await post('/api/v1/analytics',{ticket:boot.analyticsTicket,event:'heartbeat'})).status,400);
- res=await call('/roxy/api/source-websites',{headers:{Cookie:cookie}});d=await res.json();assert.deepEqual(d.sites.map(s=>s.id),['source-1','source-2','source-3','source-4','source-5']);assert.deepEqual(d.sites.map(s=>s.source),['source-1','source-2','source-3','source-4','source-5']);assert.equal(d.sites.at(-1).name,'AnimeSalt','provider website metadata is available only in the authenticated operator panel');assert.equal(new Set(d.sites.map(s=>s.id)).size,d.sites.length);
+ res=await call('/roxy/api/source-websites',{headers:{Cookie:cookie}});d=await res.json();assert.deepEqual(d.sites.map(s=>s.id),['source-1','source-3','source-4','source-5']);assert.deepEqual(d.sites.map(s=>s.source),['source-1','source-3','source-4','source-5']);assert.equal(d.sites.at(-1).name,'AnimeSalt','provider website metadata is available only in the authenticated operator panel');assert.equal(new Set(d.sites.map(s=>s.id)).size,d.sites.length);
  assert.equal((await post('/roxy/api/source-websites/request',{id:'unknown'},cookie)).status,400);
  assert.equal((await post('/roxy/api/test',{type:'movie',tmdb:'872585'},cookie)).status,404);
  assert.equal((await post('/roxy/api/clear',{},cookie)).status,200);

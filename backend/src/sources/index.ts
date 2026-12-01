@@ -9,13 +9,14 @@
  *
  * Nothing else may import a source module. The registry builds its adapter list
  * from this array and from nothing else, so an entry that is not here cannot
- * serve traffic. `backend/test/five-source-contract.mjs` verifies the exact
+ * serve traffic. `backend/test/approved-source-contract.mjs` verifies the exact
  * manifest, each adapter's candidate parsing, and the Vidly media-origin ticket
  * boundary. Playback integration is exercised separately by resolver and relay
  * tests.
  *
- * The active board is deliberately five lanes: Citadel/RiveStream, Greybox,
- * Nxsha, Vidly, and the qualified anime-episode adapter. The registry contains
+ * The active board is deliberately four lanes: Citadel/RiveStream, Nxsha,
+ * Vidly, and the qualified anime-episode adapter. Source 2 is currently
+ * unassigned; existing Source 3–5 IDs remain unchanged. The registry contains
  * no numbered legacy-adapter imports; every source that can serve traffic is
  * declared below.
  *
@@ -36,7 +37,6 @@
  * back into the registry or config.
  */
 import { createCitadelAdapter } from './citadel.js';
-import { createGreyboxAdapter } from './greybox.js';
 import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
 import { createAnimesaltAdapter } from './animesalt.js';
@@ -52,7 +52,7 @@ export function sourceEnv() {
 }
 /**
  * The only adapters permitted to serve production traffic. Keep this array in
- * sync with the five-source contract test; do not register research modules.
+ * sync with the approved-source contract test; do not register research modules.
  */
 export const APPROVED_SOURCES = [
     {
@@ -63,20 +63,6 @@ export const APPROVED_SOURCES = [
         // Probed on GitHub runners on 2026-11-24: both titles resolved and both
         // returned real segment bytes, twice, with no browser involved. They are the
         // titles the contract test must keep reproducing.
-        probes: [
-            { type: 'movie', tmdbId: '550' },
-            { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
-        ],
-    },
-    {
-        id: 'source-2',
-        envFlag: 'ELFURA_GREYBOX_ENABLED',
-        create: (fetchImpl?: typeof fetch) => createGreyboxAdapter({ fetchImpl }),
-        website: { name: 'Greybox', url: 'https://greyboxtv.duckdns.org' },
-        // The research harness only ever fetched the payload's first (relay) URL;
-        // the provider's own /api/media rows were never tried. These titles are the
-        // ones its API answered 200 for, plus the TV title it throttled, so the
-        // contract proves the throttle path too.
         probes: [
             { type: 'movie', tmdbId: '550' },
             { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },

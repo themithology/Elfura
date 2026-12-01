@@ -1,4 +1,4 @@
-name: Five-source live playback and traffic audit
+name: Active-source live playback and traffic audit
 
 # This is deliberately a browser test against the deployed embed, not a source
 # contract test. The runner is the only place with real provider egress. The
@@ -7,14 +7,14 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'backend/test/five-source-live-playback-audit.mjs'
-      - '.github/workflows/five-source-live-playback-audit.yml'
+      - 'backend/test/active-source-live-playback-audit.mjs'
+      - '.github/workflows/active-source-live-playback-audit.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: five-source-live-playback-audit-${{ github.ref }}
+  group: active-source-live-playback-audit-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -29,8 +29,8 @@ jobs:
           node-version: 22
       - name: Install the headless browser
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
-      - name: Exercise all five sources through production resolution, relay, and player
-        run: node backend/test/five-source-live-playback-audit.mjs
+      - name: Exercise all active sources through production resolution, relay, and player
+        run: node backend/test/active-source-live-playback-audit.mjs
         env:
           AUDIT_BASE_URL: https://embed.theogpiratebot.online
           AUDIT_HIGH_CONCURRENCY: '10'

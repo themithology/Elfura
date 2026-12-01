@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 
 import { extractLanguageCodes, normalizeLang } from '../../dist/backend/sources/lang.js';
 import { rowLanguage as citadelRowLanguage, citadelCandidates, citadelCandidatesDetailed } from '../../dist/backend/sources/citadel.js';
-import { rowLanguage as greyboxRowLanguage, greyboxCandidates } from '../../dist/backend/sources/greybox.js';
 import { rowLanguages as nxshaRowLanguages } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates } from '../../dist/backend/sources/vidly.js';
 import { candidateEvidence, extractDashAudioLangs, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
@@ -48,16 +47,6 @@ assert.deepEqual(nxshaRowLanguages({
 assert.deepEqual(nxshaRowLanguages({ label: 'FHD 1080p' }), [], 'quality and lane labels remain unknown');
 assert.equal(citadelRowLanguage('1080p Hindi Audio')?.code, 'hi');
 assert.equal(citadelRowLanguage('Hindi / English'), null, 'an ambiguous mixed-language row is not claimed as either one');
-assert.equal(greyboxRowLanguage('English-2'), 'en');
-assert.equal(greyboxRowLanguage('Hindi / English'), null);
-
-const greybox = greyboxCandidates({ sources: [
-  { url: '/api/media?fixture=english', type: 'hls', language: 'English Audio' },
-  { url: '/api/media?fixture=unknown', type: 'hls', language: 'unrecognized lane 1080p' },
-] });
-assert.equal(greybox.candidates.length, 2, 'unknown-language labels do not hide safe provider rows');
-assert.equal(greybox.candidates[0].claimedAudioLang, 'en');
-assert.equal(greybox.candidates[1].claimedAudioLang, undefined);
 
 // More than the former 16-row output limit, plus unknown and conflicting rows.
 const now = Date.now();

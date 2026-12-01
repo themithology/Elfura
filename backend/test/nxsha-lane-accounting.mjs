@@ -16,7 +16,7 @@ const historical = [
 ];
 const advertisedNames = [
   ...historical,
-  'rive-citadel', 'rive-greybox', 'streamflix', 'k4khdhub-extra',
+  'rive-citadel', 'rive-fixture', 'streamflix', 'k4khdhub-extra',
   'throw-lane', 'http-403-lane', 'bad-envelope-lane', 'invalid-payload-lane',
   'raw-lane', 'same-url-lane', 'empty-lane',
   'unknown-dub-lane', 'unknown-sub-lane', 'unknown-dub-later-lane',

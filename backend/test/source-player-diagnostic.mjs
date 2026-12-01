@@ -7,7 +7,7 @@ import {chromium} from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 const id=process.env.AUDIT_SOURCE;
 const index=Number(process.env.AUDIT_INDEX??'0');
-if(!['source-1','source-2','source-3','source-4','source-5'].includes(id)||!Number.isInteger(index)||index<0||index>3)throw Error('unknown audit configuration');
+if(!['source-1','source-3','source-4','source-5'].includes(id)||!Number.isInteger(index)||index<0||index>3)throw Error('unknown audit configuration');
 const samples=[
  {label:'Fight Club',type:'movie',id:'550',title:'Fight Club',year:'1999',runtime:139},
  {label:'Dune Part Two',type:'movie',id:'693134',title:'Dune: Part Two',year:'2024',runtime:166},
@@ -54,7 +54,7 @@ try {
  const selectedSamples=id==='source-5'
   ?(process.env.AUDIT_SHORT==='1'?samples.filter(s=>s.label==='Naruto E1'):samples.filter(s=>s.label.startsWith('Naruto')))
   :(process.env.AUDIT_SHORT==='1'
-    ?samples.filter(s=>['Fight Club','Game of Thrones E1','Naruto E1',...(id==='source-2'?['Breaking Bad E1']:[])].includes(s.label))
+    ?samples.filter(s=>['Fight Club','Game of Thrones E1','Naruto E1'].includes(s.label))
     :samples);
  for(const s of selectedSamples){
   const row={source:id,sample:s.label,index};let step='resolve';counts={};playlists=[];
@@ -62,17 +62,13 @@ try {
    const result=await deadline(registry.resolvePlayback({type:s.type,tmdbId:s.id,season:s.season,episode:s.episode,sourceId:id}),25000);
    row.options=result?.sources?.length??0;if(row.options<=index)throw Error('no candidate');
    const opt=result.sources[index];row.type=opt.type;row.option={audioLang:opt.audioLang??null,multiAudio:!!opt.multiAudio,quality:opt.quality??null};
-   // Source 2 is an aggregator: exercise its normal same-source failover when
-   // the preferred HEVC option is not supported, rather than artificially
-   // stripping away all of its alternatives in this player diagnostic.
-   const playableRows=id==='source-2'?result.sources:[opt];
+   const playableRows=[opt];
    await page.route('**/api/v1/playback**',route=>route.fulfill({json:{...result,primary:opt,sources:playableRows,sourceGroups:[],pendingSources:[]}}));
    const path=s.type==='movie'?`movie/${s.id}`:`tv/${s.id}/${s.season}/${s.episode}`;
    await page.goto(`${base}/embed/${path}?autoplay=1`,{waitUntil:'domcontentloaded',timeout:15000});
    step='frames';
    await page.waitForFunction(()=>{const v=window.__elfura?.player?.video;return v?.videoWidth>0&&v.currentTime>1&&v.getVideoPlaybackQuality().totalVideoFrames>0},null,{timeout:25000});
    Object.assign(row,await page.evaluate(()=>{const v=window.__elfura.player.video;return {width:v.videoWidth,height:v.videoHeight,duration:Number.isFinite(v.duration)?v.duration:null,frames:v.getVideoPlaybackQuality().totalVideoFrames}}));
-   if(id==='source-2')row.playedCandidate=await page.evaluate(()=>{const c=window.__elfura?.player?.currentSource;return c?{sourceId:c.sourceId,type:c.type,quality:c.quality}:null});
    step='audio';
    row.audioRms=await deadline(page.evaluate(async()=>{
     const v=window.__elfura.player.video;const ctx=new AudioContext(),source=ctx.createMediaStreamSource(v.captureStream()),analyser=ctx.createAnalyser();source.connect(analyser);
@@ -97,10 +93,4 @@ try {
   console.log('::notice title=Episode frame comparison::'+JSON.stringify({source:id,name,distinct:!!e1?.frameHash&&!!e2?.frameHash&&e1.frameHash!==e2.frameHash}));
  }
  console.log('::notice title=Browser sample summary::'+JSON.stringify({source:id,total:rows.length,passed:rows.filter(r=>r.ok).length,nonSilent:rows.filter(r=>r.audioRms>0.0001).length,rows}));
- if(id==='source-2'&&process.env.AUDIT_SHORT==='1'){
-  const required=['Fight Club','Game of Thrones E1','Breaking Bad E1','Naruto E1'];
-  const failed=required.filter(label=>{const row=rows.find(r=>r.sample===label);return !row?.ok||!(row.audioRms>0.0001)});
-  if(failed.length)throw new Error(`Source 2 browser playback/seek/audio failed after trying its alternatives: ${failed.join(', ')}`);
- }
-
 }finally{await browser?.close();await new Promise(r=>server.close(r));globalThis.fetch=orig;}

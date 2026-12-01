@@ -46,7 +46,7 @@ const resolveBudgetMs = () => {
 };
 /**
  * Candidate target for the shared verification batch. Work is spread across
- * the five approved adapters so a prolific language/server lane cannot starve
+ * the four approved adapters so a prolific language/server lane cannot starve
  * another source; liveness budgets, rather than a provider-specific cap, bound
  * the total work.
  */
@@ -98,7 +98,7 @@ export class SourceRegistry {
         // nothing can explain itself in the console.
         installNetTap();
         // The manifest is the only adapter registry. An adapter that is not in
-        // APPROVED_SOURCES cannot serve traffic. The five-source contract verifies
+        // APPROVED_SOURCES cannot serve traffic. The approved-source contract verifies
         // this exact manifest, adapter parsing, and Vidly's origin-scoped tickets;
         // live media-byte verification runs separately in GitHub Actions.
         // The optional Dumb Broker is injected only into adapter catalogue requests.
@@ -488,8 +488,8 @@ export class SourceRegistry {
         const hasAniListRouteHint = Boolean(params.anilistId || params.anilistEpisode !== undefined);
         const singleSourceFloorMs = hasAniListRouteHint ? 7_000 : SINGLE_SOURCE_BUDGET_MS;
         // A focused recovery request must honor a provider's declared cold-discovery
-        // window. Source 2 measured 10.6s on a cold title, so its own discovery
-        // deadline must exceed that measurement; other adapters keep their own budgets.
+        // window; adapters that declare one get bounded headroom above the ordinary
+        // single-source floor.
         const singleSourceBudgetMs = Math.max(
             singleSourceFloorMs,
             Number.isFinite(requestedDiscoveryMs) ? Math.min(20_000, requestedDiscoveryMs) : 0,
@@ -583,7 +583,7 @@ export class SourceRegistry {
         let lagTimer = null;
         const cacheKeys = activeAdapters.map((adapter) => `${adapter.id}:${params.type}:${params.tmdbId}:${params.anilistId ?? ''}:${params.anilistEpisode ?? 0}:${params.season ?? 0}:${params.episode ?? 0}`);
         // Segment lookup is deliberately independent of the adapter race. A fast
-        // Source 2 response must not discard Source 1's slower intro/outro metadata.
+        // adapter response must not discard another adapter's slower intro/outro metadata.
         const segmentResults = activeAdapters.map(() => undefined);
         const segmentTasks = activeAdapters.map((adapter, idx) => this.resolveSegmentsWithCache(adapter, cacheKeys[idx], query)
             .then((value) => { segmentResults[idx] = value; }).catch(() => { }));

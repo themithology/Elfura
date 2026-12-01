@@ -28,13 +28,6 @@ const sources = [
     ],
   },
   {
-    id: 'source-2',
-    titles: [
-      { label: 'Fight Club', path: 'movie/550' },
-      { label: 'Game of Thrones S1E1', path: 'tv/1399/1/1' },
-    ],
-  },
-  {
     id: 'source-3',
     titles: [
       { label: 'Fight Club', path: 'movie/550' },
@@ -449,7 +442,7 @@ try {
 }
 
 const totals = {
-  audit: 'five-source-live-player',
+  audit: 'active-source-live-player',
   target: base.origin,
   loadLevels: { low: '1 concurrent viewer per title', high: `${highConcurrency} simultaneous viewers per source, spread across two titles` },
   sources: sources.length,
@@ -459,11 +452,11 @@ const totals = {
   passed: summaries.filter((summary) => summary.failed === 0).length,
   failed: summaries.filter((summary) => summary.failed > 0).length,
 };
-console.log(`::notice title=Five-source playback audit summary::${JSON.stringify(totals)}`);
+console.log(`::notice title=Active-source playback audit summary::${JSON.stringify(totals)}`);
 if (process.env.GITHUB_STEP_SUMMARY) {
   const rows = summaries.map((summary) => `| ${summary.source} | ${summary.title} | ${summary.profile} | ${summary.played}/${summary.viewers} | ${summary.medianPlayerStartMs ?? '—'} | ${summary.relayFailures} | ${summary.failureReasons.join(', ') || '—'} |`);
   const markdown = [
-    '## Five-source live playback audit',
+    '## Active-source live playback audit',
     '',
     `Target: ${base.origin}  ·  low: one viewer/title  ·  high: ${highConcurrency} simultaneous viewers/source (across both titles).`,
     '',

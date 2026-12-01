@@ -110,7 +110,9 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
             assert legacy not in names, f'obsolete runtime module remains: {legacy}'
         source_index = archive.read('dist/backend/sources/index.js').decode('utf-8')
         source_ids = re.findall(r"id: 'source-(\d+)'", source_index)
-        assert source_ids == ['1', '2', '3', '4', '5'], f'unexpected active source manifest: {source_ids}'
+        assert source_ids == ['1', '3', '4', '5'], f'unexpected active source manifest: {source_ids}'
+        assert 'dist/backend/sources/greybox.js' not in names, 'the retired Source 2 adapter must not ship in the archive'
+        assert 'ELFURA_GREYBOX' not in env_example, 'the retired Source 2 settings must not ship in the environment template'
         anime_salt_map = 'dist/backend/sources/animesalt-data/anilist-to-animesalt.json'
         anime_salt_license = 'dist/backend/sources/animesalt-data/LICENSE.txt'
         assert anime_salt_map in names, 'the compiled AniList-to-AnimeSalt identity map must ship in the runtime archive'
@@ -120,7 +122,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
         assert 'MIT License' in license_text and 'nyyrox2/Zenkai' in license_text, 'upstream identity-map attribution is missing'
 
     env = dict(os.environ, HOST='127.0.0.1', SERVER_PORT=str(port), ELFURA_CLUSTER_WORKERS='2')
-    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
+    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
         env[flag] = '1'
     for flag in ('ELFURA_SECRET', 'ROXY_DATA_DIR', 'ELFURA_RESOLVER_URL', 'ELFURA_RESOLVER_TOKEN', 'ELFURA_RESOLVER_AUTOSTART', 'ELFURA_RESOLVER_PORT', 'ELFURA_CLUSTER_SHARED_RESOLVER'):
         env.pop(flag, None)
@@ -136,7 +138,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
                 time.sleep(.1)
         else: raise RuntimeError('backend did not start')
         assert health['features']['roxy'] is True
-        assert health['sourceCount'] == 5, f'expected five configured sources, got {health.get("sourceCount")}'
+        assert health['sourceCount'] == 4, f'expected four configured sources, got {health.get("sourceCount")}'
         assert not re.search(r'source-\d+', json.dumps(health)), 'public health must not expose source IDs'
         assert not re.search(r'animesalt|ravok\.buzz', json.dumps(health), re.I), 'public health must not expose provider names or upstream hosts'
         resolver_probe = json.load(urllib.request.urlopen(base + '/api/v1/resolver-test'))
@@ -182,7 +184,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
     for flag in ('ELFURA_RESOLVER_URL', 'ELFURA_RESOLVER_BACKUP_URL', 'ELFURA_RESOLVER_THIRD_URL',
                  'ELFURA_RESOLVER_FOURTH_URL', 'ELFURA_CLUSTER_SHARED_RESOLVER', 'ELFURA_RESOLVER_AUTOSTART'):
         strict_env.pop(flag, None)
-    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED',
+    for flag in ('ELFURA_CITADEL_ENABLED', 'ELFURA_NXSHA_ENABLED',
                  'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED'):
         strict_env[flag] = '0'
     strict_process = subprocess.Popen(['node', 'cluster.js'], cwd=tmp, env=strict_env,

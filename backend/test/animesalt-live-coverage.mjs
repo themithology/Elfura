@@ -854,7 +854,7 @@ function titleAnnotationSummary(row) {
   };
 }
 async function main() {
-  for (const flag of ['ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED']) {
+  for (const flag of ['ELFURA_CITADEL_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED']) {
     process.env[flag] = '0';
   }
   process.env.ELFURA_ANIMESALT_ENABLED = '1';
