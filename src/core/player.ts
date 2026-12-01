@@ -47,6 +47,7 @@ import {
   matchScore,
   providerVariantLanguage,
   savePreferredAudio,
+  trackLanguage,
   type AudioTrack,
 } from './audio';
 import { EventBus, PostMessageBridge, type CommandName, type EventName } from './events';
@@ -547,8 +548,14 @@ export class ElfuraPlayer {
   private recordDiscoveredAudioLangs(opt: SourceOption, langs: string[]): void {
     if (!langs.length) return;
     const fp = opt.fingerprint;
-    for (const s of this.sources) {
-      if (s.id !== opt.id && (!fp || s.fingerprint !== fp)) continue;
+    // `primary` and `sources[]` are separately decoded JSON objects. Keep the
+    // active object and its list entry in sync or mergeNativeAudio can still
+    // treat a just-discovered multi-audio stream as a single-language source.
+    const targets = new Set<SourceOption>([opt]);
+    for (const source of this.sources) {
+      if (source.id === opt.id || (fp && source.fingerprint === fp)) targets.add(source);
+    }
+    for (const s of targets) {
       if (langs.length > 1 || s.multiAudio) {
         const merged = [...(s.availableAudioLangs ?? [])];
         for (const code of langs) {
@@ -1865,10 +1872,10 @@ export class ElfuraPlayer {
 
   private dashAudioLang(track: MediaInfo | null | undefined): string {
     if (!track) return 'und';
-    const declared = canonLang(track.lang);
+    const declared = trackLanguage(track.lang);
     if (declared !== 'und') return declared;
     for (const label of track.labels ?? []) {
-      const fromLabel = canonLang(String(label.text ?? ''));
+      const fromLabel = trackLanguage(undefined, String(label.text ?? ''));
       if (fromLabel !== 'und') return fromLabel;
     }
     return 'und';
@@ -3397,7 +3404,7 @@ export class ElfuraPlayer {
       }));
       if (this.currentSource && mapped.length > 0) {
         const discovered = mapped
-          .map((m) => (canonLang(m.lang) !== 'und' ? canonLang(m.lang) : canonLang(m.label)))
+          .map((m) => trackLanguage(m.lang, m.label))
           .filter((c) => c !== 'und');
         if (discovered.length > 0) {
           this.recordDiscoveredAudioLangs(this.currentSource, discovered);
@@ -3518,14 +3525,19 @@ export class ElfuraPlayer {
       if (!this.activeProbe && preferredDashAudio) {
         void this.switchDashAudioTrack(preferredDashAudio, this.audioRequestSeq);
       }
-      this.mergeNativeAudio(
-        dashAudio.map((track: MediaInfo, i: number) => ({
-          id: i,
-          lang: this.dashAudioLang(track),
-          label: track.labels?.length ? String(track.labels[0].text) : undefined,
-          default: i === 0,
-        })),
-      );
+      const mappedDashAudio = dashAudio.map((track: MediaInfo, i: number) => ({
+        id: i,
+        lang: this.dashAudioLang(track),
+        label: track.labels?.length ? String(track.labels[0].text) : undefined,
+        default: i === 0,
+      }));
+      const discoveredDashLangs = [...new Set(mappedDashAudio
+        .map((track) => trackLanguage(track.lang, track.label))
+        .filter((lang) => lang !== 'und'))];
+      if (this.currentSource && discoveredDashLangs.length > 0) {
+        this.recordDiscoveredAudioLangs(this.currentSource, discoveredDashLangs);
+      }
+      this.mergeNativeAudio(mappedDashAudio);
       this.updateDashQualityLevels(player);
       this.applyQualityCap();
 

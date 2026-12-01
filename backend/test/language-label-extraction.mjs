@@ -157,6 +157,13 @@ const hls = [
 ].join('\n');
 assert.deepEqual(extractManifestAudioLangs(hls), ['en', 'pt-br', 'hi'],
   'HLS labels and language attributes recover codes without treating one mixed label as two tracks');
+const numberedHls = [
+  '#EXTM3U',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="1. English Audio",URI="en.m3u8"',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="2. Japanese Audio",URI="ja.m3u8"',
+].join(String.fromCharCode(10));
+assert.deepEqual(extractManifestAudioLangs(numberedHls), ['en', 'ja'],
+  'numbered HLS rendition names are recoverable even when LANGUAGE is absent');
 
 const mpd = [
   '<MPD>',
