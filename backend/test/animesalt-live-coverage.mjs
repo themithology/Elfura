@@ -447,8 +447,7 @@ async function runLoadTest() {
       '',
     ].join('\n'), 'utf8');
   }
-  if (unexpected.length) annotation('warning', 'AnimeSaltLoad', `${unexpected.length}/${LOAD_CONCURRENCY} load requests returned an unexpected HTTP/network result.`);
-  else annotation('notice', 'AnimeSaltLoad', `${LOAD_CONCURRENCY} concurrent requests completed without 429/5xx/network errors; playable=${successful.length}.`);
+  annotation(unexpected.length ? 'warning' : 'notice', 'AnimeSaltLoad', JSON.stringify(summary));
   await stopBackend(app);
   return summary;
 }
@@ -613,6 +612,44 @@ function matrixCounts(rows) {
   for (const row of rows) counts[row.outcome] = (counts[row.outcome] || 0) + 1;
   return counts;
 }
+function titleAnnotationSummary(row) {
+  return {
+    title: row.title,
+    tmdbId: row.tmdbId,
+    tmdb: row.tmdb ? {
+      title: row.tmdb.title,
+      episode: row.tmdb.episode,
+      titleMatchesExpected: row.tmdb.titleMatchesExpected,
+      originalLanguage: row.tmdb.originalLanguage,
+      animationGenre: row.tmdb.animationGenre,
+    } : null,
+    bundledRoute: row.bundledRoute,
+    automatic: row.automatic ? {
+      httpStatus: row.automatic.httpStatus,
+      rawCandidates: row.automatic.rawCandidates,
+      stage: row.automatic.stage,
+    } : null,
+    explicitRoute: row.explicitRoute ? {
+      httpStatus: row.explicitRoute.httpStatus,
+      rawCandidates: row.explicitRoute.rawCandidates,
+      stage: row.explicitRoute.stage,
+    } : null,
+    identityMode: row.identityMode || null,
+    playback: row.playback ? { httpStatus: row.playback.httpStatus, options: row.playback.optionCount } : null,
+    relay: row.relay ? {
+      ok: row.relay.ok,
+      audioTracks: row.relay.audioTracks ?? 0,
+      trackLabels: row.relay.trackLabels ?? [],
+      hindiLabelled: row.relay.hindiLabelled ?? false,
+      englishLabelled: row.relay.englishLabelled ?? false,
+      hindiMediaBytes: row.relay.hindiMediaBytes ?? false,
+      hindiMediaCheck: row.relay.hindiMediaCheck ?? null,
+    } : null,
+    outcome: row.outcome,
+    finalStage: row.finalStage || null,
+    error: row.error || null,
+  };
+}
 async function main() {
   for (const flag of ['ELFURA_CITADEL_ENABLED', 'ELFURA_GREYBOX_ENABLED', 'ELFURA_NXSHA_ENABLED', 'ELFURA_VIDLY_ENABLED']) {
     process.env[flag] = '0';
@@ -641,7 +678,7 @@ async function main() {
         error: safeError(error),
       }));
       rows.push(row);
-      const note = `${sample.title}: ${row.outcome}${row.finalStage ? ` (${row.finalStage})` : ''}`;
+      const note = JSON.stringify(titleAnnotationSummary(row));
       annotation(row.outcome === 'hindi-labelled-audio-bytes-confirmed-through-relay' ? 'notice' : 'warning', 'AnimeSaltCoverage', note);
       console.log(`[animesalt-title] ${JSON.stringify(row)}`);
       // Keep the public catalogue's request rate low and let transient upstream
@@ -653,6 +690,7 @@ async function main() {
   }
 
   const fireflyWedding = await investigateFireflyWedding();
+  annotation(fireflyWedding.status === 'lookup-unavailable' ? 'warning' : 'notice', 'FireflyWeddingIdentity', JSON.stringify(fireflyWedding));
   const summary = {
     titlesAttempted: rows.length,
     hindiLabelledAudioBytesConfirmed: rows.filter((row) => row.outcome === 'hindi-labelled-audio-bytes-confirmed-through-relay').length,
