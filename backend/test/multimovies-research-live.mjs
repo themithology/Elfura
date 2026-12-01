@@ -61,6 +61,7 @@ const caseEvidence = new Map(CASES.map(testCase => [caseKey(testCase), {
   watchConfigPageCount: 0,
   watchConfigServerCount: 0,
   watchConfigHosts: new Set(),
+  networkHosts: new Map(),
   observedTitleLine: false,
   relayRequests: 0,
 }]));
@@ -108,9 +109,19 @@ function exactServerPath(url, testCase) {
   return false;
 }
 
+function exactServerIdentity(url, testCase) {
+  if (!isKnownExtractorHost(url.hostname)) return false;
+  if (exactServerPath(url, testCase)) return true;
+  if (url.hostname.toLowerCase() !== 'vidbolt.xyz' || url.pathname !== '/api/resolve') return false;
+  const query = url.searchParams;
+  if (query.get('type') !== testCase.type || query.get('id') !== testCase.tmdbId) return false;
+  return testCase.type !== 'tv' ||
+    (query.get('season') === String(testCase.season) && query.get('episode') === String(testCase.episode));
+}
+
 function isExactServerRequest(url) {
   const testCase = CASES.find(item => caseKey(item) === activeCaseKey);
-  return Boolean(testCase && isKnownExtractorHost(url.hostname) && exactServerPath(url, testCase));
+  return Boolean(testCase && exactServerIdentity(url, testCase));
 }
 
 function noteExactServerRequest(url) {
@@ -197,6 +208,13 @@ function recordRequest(host, method, status, elapsedMs, bytes = 0) {
   row.bytes += Math.max(0, Number(bytes) || 0);
   row.elapsedMs += Math.max(0, Number(elapsedMs) || 0);
   requestStats.set(key, row);
+  const evidence = currentCaseEvidence();
+  if (evidence) {
+    const caseRow = evidence.networkHosts.get(key) || { host: key, requests: 0, statuses: {} };
+    caseRow.requests += 1;
+    caseRow.statuses[String(status)] = (caseRow.statuses[String(status)] || 0) + 1;
+    evidence.networkHosts.set(key, caseRow);
+  }
 }
 
 async function acquireSlot() {
@@ -805,6 +823,7 @@ function summarizeCase(testCase, streams, streamResults, error) {
     watchConfigPageCount: evidence?.watchConfigPageCount || 0,
     watchConfigServerCount: evidence?.watchConfigServerCount || 0,
     watchConfigHosts: [...(evidence?.watchConfigHosts || [])].sort(),
+    networkHosts: [...(evidence?.networkHosts?.values() || [])].sort((a, b) => b.requests - a.requests || a.host.localeCompare(b.host)),
     serverResolutionMode: evidence?.watchConfigServerCount > 0 ? 'watch-config' : 'direct-fallback-or-unconfirmed',
     titleLabelMatches: streams.filter(stream => titleLabelMatches(stream, testCase)).length,
     candidates: streamResults,
@@ -1189,6 +1208,8 @@ async function runSelfTest() {
   assert.equal(requestHeaders.has('x-forwarded-for'), false);
   assert.equal(titleLabelMatches({ title: 'Dead-End Job | S01 E01' }, sample), true);
   assert.equal(exactServerPath(new URL('https://embed.vidrift.net/embed/tv/289517/1/1'), sample), true);
+  assert.equal(exactServerIdentity(new URL('https://vidbolt.xyz/api/resolve?type=tv&id=289517&season=1&episode=1'), sample), true);
+  assert.equal(exactServerIdentity(new URL('https://vidbolt.xyz/api/resolve?type=tv&id=289517&season=1&episode=2'), sample), false);
   assert.equal(hasVideoSegmentBytes({ type: 'hls', videoBytes: { valid: true, segmentBytes: 564 } }), true);
   assert.equal(hasVideoSegmentBytes({ type: 'hls', videoBytes: { valid: true, bytes: 564 } }), true);
   assert.equal(hasVideoSegmentBytes({ type: 'hls', videoBytes: { valid: false, segmentBytes: 564 } }), false);
@@ -1313,12 +1334,18 @@ function emitWorkflowAnnotation() {
       `${atom(track.language)}:${Boolean(track.valid)}:${Number(track.status || 0)}:${Number(track.bytes || 0)}`,
     ).join('+') || 'none';
     const rejected = row.rejectedCandidates || {};
+    const caseNetwork = (row.networkHosts || []).slice(0, 6).map(host => {
+      const statuses = Object.entries(host.statuses || {}).map(([status, count]) => `${Number(status)}x${Number(count)}`).join('+') || 'none';
+      return `${atom(host.host)}=${Number(host.requests || 0)}[${statuses}]`;
+    }).join(',') || 'none';
     return `${atom(row.type)}:${Number(row.tmdbId || 0)}${row.type === 'tv' ? `:${Number(row.season || 0)}x${Number(row.episode || 0)}` : ''}` +
       `/raw${Number(row.candidateCount || 0)}/safe${Number(row.adapterCandidateCount || 0)}` +
       `/title${Number(row.titleLabelMatches || 0)}/server${atom(row.serverResolutionMode)}` +
-      `/exact${Number(row.exactServerRequestCount || 0)}/watch${Number(row.watchConfigPageCount || 0)}:${Number(row.watchConfigServerCount || 0)}` +
+      `/exact${Number(row.exactServerRequestCount || 0)}[${(row.exactServerHosts || []).map(atom).join('+') || 'none'}]` +
+      `/watch${Number(row.watchConfigPageCount || 0)}:${Number(row.watchConfigServerCount || 0)}` +
+      `[${(row.watchConfigHosts || []).map(atom).join('+') || 'none'}]` +
       `/reject${Number(rejected.dataUri || 0)}:${Number(rejected.unsafeUrl || 0)}:${Number(rejected.unsupported || 0)}` +
-      `/streams[${candidateDetails}]` +
+      `/net[${caseNetwork}]/streams[${candidateDetails}]` +
       `/play${Number(playback.status || 0)}:${Boolean(playback.mediaIdentityMatches)}:${atom(playback.sourceId)}:${atom(playback.type)}` +
       `:${Boolean(playback.localRelayTicket)}:${(playback.availableAudioLangs || []).map(atom).join('+') || 'none'}:${atom(playback.error)}` +
       `/relay${Boolean(relay.masterValid)}:${Boolean(relay.mediaValid)}:${Number(relay.mediaBytes || 0)}` +
