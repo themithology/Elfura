@@ -887,9 +887,23 @@ async function main() {
       // throttles clear between distinct AnimeSalt episode pages.
       await sleep(350);
     }
-    // GitHub limits workflow-command annotations per step. Keep the entire
-    // matrix in one structured annotation so late titles are not silently lost.
-    annotation('notice', 'AnimeSaltCoverageMatrix', JSON.stringify(rows.map(titleAnnotationSummary)));
+    // GitHub limits workflow-command annotations per step and truncates long
+    // messages. Keep a compact full matrix in one annotation so late titles and
+    // the distinction between exact-title and mapped-route proof are preserved.
+    const compactMatrix = {
+      columns: ['title', 'tmdbId', 'outcome', 'automatic [HTTP, stage, proof]', 'explicitRoute [HTTP, stage, proof]', 'titleMismatch [actual, expected]', 'hindiLabelled', 'hindiMediaBytes'],
+      rows: rows.map((row) => [
+        row.title,
+        row.tmdbId,
+        row.outcome,
+        row.automatic ? [row.automatic.httpStatus, row.automatic.stage, row.automatic.episodeVerification || null] : null,
+        row.explicitRoute ? [row.explicitRoute.httpStatus, row.explicitRoute.stage, row.explicitRoute.episodeVerification || null] : null,
+        row.titleMismatch ? [row.titleMismatch.actual, row.titleMismatch.expected] : null,
+        row.relay?.hindiLabelled ?? false,
+        row.relay?.hindiMediaBytes ?? false,
+      ]),
+    };
+    annotation('notice', 'AnimeSaltCoverageMatrix', JSON.stringify(compactMatrix));
     fireflyWedding = await investigateFireflyWedding(app);
     if (fireflyWedding.probe) {
       annotation(
