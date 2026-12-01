@@ -125,11 +125,16 @@ function summarizePlayback(result) {
       ...(check.error ? { error: check.error } : {}),
     })),
     browserPlaybackChecked: false,
+    refererFallbackUsed: result.refererFallbackUsed ?? false,
     delivery: result.delivery ?? null,
   };
 }
 
+const COMPACT_MARKER_SCAN = /\[[^\]]*[+&][^\]]*\]/g;
+
 async function runCase(sample) {
+  const compactLanguageMarkerRows = [];
+  const seenCompactMarkerRows = new Set();
   const unknownMetadataSamples = [];
   const unknownRowFieldKeys = new Set();
   const unknownDubSamples = [];
@@ -139,7 +144,31 @@ async function runCase(sample) {
   const adapter = createNxshaAdapter({
     requestTimeoutMs: 8000,
     onAuditRow: (lane, row) => {
-      if (!row || typeof row !== 'object' || Array.isArray(row) || rowLanguages(row).length) return;
+      if (!row || typeof row !== 'object' || Array.isArray(row)) return;
+      const parsedRowLanguages = rowLanguages(row);
+      const rawUrl = typeof row.url === 'string' ? row.url : row.org_uri;
+      const candidateFingerprint = typeof rawUrl === 'string' ? fingerprintUrl(rawUrl) : undefined;
+      const providerFields = Object.fromEntries(['label', 'language', 'quality']
+        .filter(key => typeof row[key] === 'string')
+        .map(key => [key, safeMetadataText(row[key])]));
+      for (const value of Object.values(providerFields)) {
+        if (typeof value !== 'string') continue;
+        for (const marker of value.match(COMPACT_MARKER_SCAN) ?? []) {
+          const markerLanguages = rowLanguages({ label: marker });
+          if (markerLanguages.length < 2) continue;
+          const signature = `${candidateFingerprint ?? 'unmatched'}:${marker}`;
+          if (seenCompactMarkerRows.has(signature) || compactLanguageMarkerRows.length >= 6) continue;
+          seenCompactMarkerRows.add(signature);
+          compactLanguageMarkerRows.push({
+            ...(candidateFingerprint ? { fingerprint: candidateFingerprint } : {}),
+            lane: laneFingerprint(lane),
+            marker,
+            providerFields,
+            parsedMarkerLanguages: markerLanguages,
+          });
+        }
+      }
+      if (parsedRowLanguages.length) return;
       for (const key of Object.keys(row).slice(0, 32)) unknownRowFieldKeys.add(key.slice(0, 40));
       const { dub, sub } = unknownModeClaims(row);
       unknownModeCounts.rows++;
@@ -148,8 +177,6 @@ async function runCase(sample) {
       else if (sub) unknownModeCounts.sub++;
       else unknownModeCounts.neither++;
       const fields = unknownMetadata(row);
-      const rawUrl = typeof row.url === 'string' ? row.url : row.org_uri;
-      const candidateFingerprint = typeof rawUrl === 'string' ? fingerprintUrl(rawUrl) : undefined;
       if (dub && candidateFingerprint) unknownDubFingerprints.add(candidateFingerprint);
       if (Object.keys(fields).length) {
         const signature = JSON.stringify(fields);
@@ -307,6 +334,24 @@ async function runCase(sample) {
   const directManifestRecoveredUnknownCandidates = unknownClaimCandidates.filter(candidate =>
     (candidate.playback?.manifestLanguages ?? []).length > 0);
   const candidateReportsByFingerprint = new Map(candidateReports.map(candidate => [candidate.fingerprint, candidate]));
+  const compactLanguageMarkerSamples = compactLanguageMarkerRows.map(row => {
+    const candidate = row.fingerprint ? candidateReportsByFingerprint.get(row.fingerprint) : undefined;
+    return {
+      ...row,
+      candidateMatched: !!candidate,
+      candidateType: candidate?.type ?? null,
+      candidateQuality: candidate?.quality ?? null,
+      selectedForPlayback: candidate?.selectedForPlayback ?? false,
+      providerClaimedAudio: candidate?.claimedAudio ?? null,
+      providerClaimedLanguages: candidate?.claimedLanguages ?? [],
+      measuredAudioLanguages: candidate?.probe.languages ?? [],
+      measuredEvidenceKind: candidate?.type === 'mp4'
+        ? 'mp4-audio-track-metadata-probe'
+        : candidate?.probe.manifestKind ?? 'hls-or-dash-manifest-probe',
+      measuredProbeStatus: candidate?.probe.status ?? 'candidate-not-returned',
+      playback: candidate?.playback ?? null,
+    };
+  });
   const unknownDubCandidates = candidateReports.filter(candidate => unknownDubFingerprints.has(candidate.fingerprint));
   const unknownDubWithoutProviderLanguage = unknownDubCandidates.filter(candidate =>
     !candidate.claimedAudio && !(candidate.claimedLanguages ?? []).length);
@@ -366,6 +411,8 @@ async function runCase(sample) {
     unknownNeitherRows: unknownModeCounts.neither,
     unknownModeCounts,
     unknownRowFieldKeys: [...unknownRowFieldKeys].sort(),
+    compactLanguageMarkerCount: compactLanguageMarkerRows.length,
+    compactLanguageMarkerSamples,
     unknownCandidateAudioLabelCounts,
     unknownCandidateSamples,
     unknownDubCandidateFingerprints: unknownDubFingerprints.size,
@@ -391,7 +438,7 @@ async function runCase(sample) {
     lanes,
     complete: !!serverList && serverList.status !== 'server-list-failed' &&
       serverList.status !== 'server-list-invalid' && advertisedLaneEntries.length === distinctLaneCount,
-    note: 'Manifest and media-byte checks run directly against each candidate; this does not claim browser playback or a full /api/v1/stream relay check.',
+    note: 'Manifest and media-byte checks run directly against candidates; root-manifest 403 retries use Nxsha’s provider-site Referer and propagate it to children. MP4 audio labels come from measured container metadata. This does not claim browser playback.',
   };
   console.log(`::notice title=NxshaAudit::${JSON.stringify({ ...languageSummary, selected: selectedEntries.length })}`);
   return report;

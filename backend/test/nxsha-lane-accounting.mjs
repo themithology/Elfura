@@ -90,7 +90,7 @@ const verifiedNxshaFilename = selectPlaybackCandidates([{
   adapter: { id: 'source-3', label: 'Source 3' },
   candidate: {
     ...nxshaFilename,
-    measuredThisRequest: { alive: true, discoveredAudioLangs: ['en', 'ja'], manifestKind: 'hls-master' },
+    measuredThisRequest: { alive: true, discoveredAudioLangs: ['en', 'ja'] },
   },
 }], 'ja')[0].candidate;
 assert.equal(verifiedNxshaFilename.multiAudio, true);

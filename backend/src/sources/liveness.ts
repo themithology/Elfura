@@ -914,68 +914,127 @@ export async function verifyAndFilterCandidatesDetailed(
  * plus up to two audio segments. URLs and response bodies never leave the
  * server. This still cannot prove that a viewer's browser can play the stream.
  */
+function safeDiagnosticFallbackReferer(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 2048 || /[\r\n]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
+    return `${url.origin}/`;
+  } catch {
+    return null;
+  }
+}
+
+function diagnosticReferer(headers?: Record<string, string>): string | undefined {
+  const entry = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'referer');
+  return entry?.[1];
+}
+
+function diagnosticHeadersWithReferer(headers: Record<string, string>, referer: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== 'referer') result[name] = value;
+  }
+  result.Referer = referer;
+  return result;
+}
+
 export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, relayMode: 'hybrid' | 'full' = 'hybrid') {
   type Check = { stage: string; status: string; ms: number; httpStatus?: number; contentType?: string; bytes?: number; error?: string; mediaEncoding?: string };
   const started = Date.now();
   const checks: Check[] = [];
   const languages = new Set<string>();
-  const headers = { 'User-Agent': DEFAULT_PROBE_UA, Accept: '*/*', ...(candidate.headers ?? {}) };
+  let headers: Record<string, string> = { 'User-Agent': DEFAULT_PROBE_UA, Accept: '*/*', ...(candidate.headers ?? {}) };
   // Treat every source-supplied header as potentially credential-bearing; do
   // not forward it across an origin-changing redirect.
   const hasSensitiveHeader = Object.keys(candidate.headers ?? {}).length > 0;
+  // Mirror the relay's Source 3 behavior: only an HLS/DASH root manifest that
+  // returns 403 is retried with the provider's own site Referer. When that
+  // retry succeeds, children inherit the working header just as rewritten
+  // playlist tickets do. Restricted-origin probes intentionally never use it.
+  const fallbackReferer = candidate.restrictedOrigin ? null : safeDiagnosticFallbackReferer(candidate.fallbackReferer);
+  let refererFallbackUsed = false;
   const wholeRequest = AbortSignal.timeout(9000);
+
+  const fetchTextResponse = async (
+    stage: string,
+    startUrl: string,
+    requestHeaders: Record<string, string>,
+  ): Promise<{ response: Response; url: string } | null> => {
+    const requestStarted = Date.now();
+    let url = startUrl;
+    for (let redirect = 0; redirect <= 3; redirect++) {
+      if ((!isSafeUpstreamUrl(url) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(url, candidate.restrictedOrigin)))) {
+        checks.push({ stage, status: 'blocked-unsafe-url', ms: Date.now() - requestStarted });
+        return null;
+      }
+      const init: RequestInit = { headers: requestHeaders, redirect: 'manual', signal: wholeRequest };
+      const protectRedirectHeaders = hasSensitiveHeader ||
+        (!!fallbackReferer && diagnosticReferer(requestHeaders) === fallbackReferer);
+      const response = candidate.restrictedOrigin
+        ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin)
+        : await fetch(url, init);
+      if (response.status < 300 || response.status >= 400) return { response, url };
+      const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => {});
+      if (!location || redirect === 3) {
+        checks.push({ stage, status: 'redirect-error', httpStatus: response.status, ms: Date.now() - requestStarted });
+        return null;
+      }
+      const nextUrl = new URL(location, url).href;
+      if (protectRedirectHeaders && new URL(nextUrl).origin !== new URL(url).origin) {
+        checks.push({ stage, status: 'blocked-auth-redirect', httpStatus: response.status, ms: Date.now() - requestStarted });
+        return null;
+      }
+      url = nextUrl;
+    }
+    return null;
+  };
 
   const readText = async (stage: string, startUrl: string): Promise<{ text: string; url: string } | null> => {
     const t0 = Date.now();
+    let checkStage = stage;
     try {
-      let url = startUrl;
-      for (let redirect = 0; redirect <= 3; redirect++) {
-        if ((!isSafeUpstreamUrl(url) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(url, candidate.restrictedOrigin)))) {
-          checks.push({ stage, status: 'blocked-unsafe-url', ms: Date.now() - t0 });
-          return null;
+      let fetched = await fetchTextResponse(stage, startUrl, headers);
+      if (!fetched) return null;
+      if (stage === 'manifest' && fetched.response.status === 403 && fallbackReferer &&
+          diagnosticReferer(headers) !== fallbackReferer) {
+        await fetched.response.body?.cancel().catch(() => {});
+        const retryHeaders = diagnosticHeadersWithReferer(headers, fallbackReferer);
+        checkStage = 'manifest-fallback';
+        fetched = await fetchTextResponse(checkStage, startUrl, retryHeaders);
+        if (!fetched) return null;
+        if (fetched.response.ok) {
+          headers = retryHeaders;
+          refererFallbackUsed = true;
         }
-        const init: RequestInit = { headers, redirect: 'manual', signal: wholeRequest };
-        const res = candidate.restrictedOrigin ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin) : await fetch(url, init);
-        if (res.status >= 300 && res.status < 400) {
-          const location = res.headers.get('location');
-          await res.body?.cancel().catch(() => {});
-          if (!location || redirect === 3) {
-            checks.push({ stage, status: 'redirect-error', httpStatus: res.status, ms: Date.now() - t0 });
-            return null;
-          }
-          const nextUrl = new URL(location, url).href;
-          if (hasSensitiveHeader && new URL(nextUrl).origin !== new URL(url).origin) {
-            checks.push({ stage, status: 'blocked-auth-redirect', httpStatus: res.status, ms: Date.now() - t0 });
-            return null;
-          }
-          url = nextUrl;
-          continue;
-        }
-        const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-        if (!res.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
-          await res.body?.cancel().catch(() => {});
-          checks.push({ stage, status: 'http-error', httpStatus: res.status, ms: Date.now() - t0,
-            ...(contentType ? { contentType: contentType.slice(0, 80) } : {}) });
-          return null;
-        }
-        const text = await readBoundedManifest(res, MAX_PROBE_MANIFEST_BYTES);
-        const lead = text.trimStart();
-        const isDashManifest = stage === 'manifest' && /<MPD\b/i.test(lead);
-        const isManifest = isDashManifest || (lead.startsWith('#EXTM3U') &&
-          (stage === 'manifest' || /#EXTINF\b|#EXT-X-STREAM-INF\b|#EXT-X-MAP\b/i.test(text)));
-        if (!isManifest) {
-          checks.push({ stage, status: 'invalid-manifest', httpStatus: res.status, ms: Date.now() - t0 });
-          return null;
-        }
-        checks.push({ stage, status: 'ok', httpStatus: res.status, ms: Date.now() - t0 });
-        const finalUrl = res.url || url;
-        if ((!isSafeUpstreamUrl(finalUrl) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(finalUrl, candidate.restrictedOrigin)))) return null;
-        return { text, url: finalUrl };
       }
+
+      const { response: res, url } = fetched;
+      const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!res.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
+        await res.body?.cancel().catch(() => {});
+        checks.push({ stage: checkStage, status: 'http-error', httpStatus: res.status, ms: Date.now() - t0,
+          ...(contentType ? { contentType: contentType.slice(0, 80) } : {}) });
+        return null;
+      }
+      const text = await readBoundedManifest(res, MAX_PROBE_MANIFEST_BYTES);
+      const lead = text.trimStart();
+      const isDashManifest = stage === 'manifest' && /<MPD\b/i.test(lead);
+      const isManifest = isDashManifest || (lead.startsWith('#EXTM3U') &&
+        (stage === 'manifest' || /#EXTINF\b|#EXT-X-STREAM-INF\b|#EXT-X-MAP\b/i.test(text)));
+      if (!isManifest) {
+        checks.push({ stage: checkStage, status: 'invalid-manifest', httpStatus: res.status, ms: Date.now() - t0 });
+        return null;
+      }
+      checks.push({ stage: checkStage, status: 'ok', httpStatus: res.status, ms: Date.now() - t0 });
+      const finalUrl = res.url || url;
+      if ((!isSafeUpstreamUrl(finalUrl) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(finalUrl, candidate.restrictedOrigin)))) return null;
+      return { text, url: finalUrl };
     } catch (err) {
       const error = err instanceof Error ? err.name : 'Error';
       const cause = (err as { cause?: { code?: string } })?.cause?.code;
-      checks.push({ stage, status: error === 'TimeoutError' || error === 'AbortError' ? 'timeout' : 'network-error',
+      checks.push({ stage: checkStage, status: error === 'TimeoutError' || error === 'AbortError' ? 'timeout' : 'network-error',
         ms: Date.now() - t0, error: cause && /^[A-Z0-9_]{1,40}$/.test(cause) ? cause : error.replace(/[^a-zA-Z]/g, '').slice(0, 40) });
     }
     return null;
@@ -1155,8 +1214,13 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
   const firstSegmentUrl = mediaSegments[0]?.url;
   let delivery: Record<string, unknown> = { mode: 'unknown', segmentRelayChecked: false };
   if (firstSegmentUrl) {
-    if (relayMode === 'full' || candidate.restrictedOrigin) {
-      delivery = { mode: 'full', route: 'backend-relay', segmentRelayChecked: false };
+    if (relayMode === 'full' || candidate.restrictedOrigin || refererFallbackUsed) {
+      delivery = {
+        mode: relayMode === 'full' || candidate.restrictedOrigin ? 'full' : 'hybrid',
+        route: 'backend-relay',
+        segmentRelayChecked: false,
+        ...(refererFallbackUsed ? { reason: 'provider-referer-fallback-keeps-child-requests-relayed' } : {}),
+      };
     } else {
       const canDirect = await verifyDirectSegmentOffload(firstSegmentUrl);
       delivery = { mode: 'hybrid', route: canDirect ? 'browser-cdn-offload' : 'backend-relay',
@@ -1174,6 +1238,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
     manifestLanguages,
     delivery,
     failureStage,
+    refererFallbackUsed,
     elapsedMs: Date.now() - started,
     // Always explicit: this is a server-side origin probe, not playback in a browser.
     browserPlaybackChecked: false,
