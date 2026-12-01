@@ -70,7 +70,17 @@ const source2Trace = {
   providerStreamCount: null,
   normalizedCandidateCount: null,
   rejectedCandidates: {},
+  searchResponses: [],
+  vidboltResponses: [],
   providerError: null,
+};
+const source2LateHydration = {
+  initialSourceIds: [],
+  initialPendingSources: [],
+  polls: [],
+  foundOnPoll: null,
+  finalPendingSources: [],
+  waitMs: 0,
 };
 const source2IdentityCase = {
   type: TYPE,
@@ -106,6 +116,8 @@ function source2TraceSnapshot() {
     providerStreamCount: source2Trace.providerStreamCount,
     normalizedCandidateCount: source2Trace.normalizedCandidateCount,
     rejectedCandidates: { ...source2Trace.rejectedCandidates },
+    searchResponses: source2Trace.searchResponses.map((entry) => ({ ...entry })),
+    vidboltResponses: source2Trace.vidboltResponses.map((entry) => ({ ...entry })),
     providerError: source2Trace.providerError,
     exactIdResponses: source2ExactIdentityResponses,
   };
@@ -180,7 +192,55 @@ if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
         ...(meta.type === 'tv' ? { season: meta.season, episode: meta.episode, absEpisode: meta.absEpisode } : {}),
       };
       try {
-        const streams = await getProviderStreams(meta, options);
+        const observedFetch = async (input, init) => {
+          const rawUrl = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
+          const response = await options.fetchImpl(input, init);
+          if (response.status >= 200 && response.status < 300) {
+            try {
+              const url = new URL(rawUrl);
+              const endpoint = source2EndpointCategory(rawUrl);
+              if (endpoint === 'catalogue' && url.pathname.endsWith('/api/search') && source2Trace.searchResponses.length < 4) {
+                const data = await response.clone().json();
+                const movies = Array.isArray(data.movies) ? data.movies : [];
+                const tvShows = Array.isArray(data.tv_shows) ? data.tv_shows : [];
+                const results = Array.isArray(data.results) ? data.results : [];
+                const rows = [...movies, ...tvShows, ...results];
+                source2Trace.searchResponses.push({
+                  query: String(url.searchParams.get('q') || '').slice(0, 80),
+                  status: response.status,
+                  responseKeys: Object.keys(data).sort().slice(0, 12),
+                  counts: { movies: movies.length, tvShows: tvShows.length, results: results.length },
+                  samples: rows.slice(0, 5).map((row) => ({
+                    keys: Object.keys(row || {}).sort().slice(0, 12),
+                    title: String(row?.title || row?.name || '').slice(0, 80),
+                    type: String(row?.type || '').slice(0, 24),
+                    year: String(row?.year || '').slice(0, 8),
+                    hasUrl: typeof row?.url === 'string',
+                  })),
+                });
+              } else if (endpoint === 'vidbolt' && /\/api\/resolve\b/.test(url.pathname) && source2Trace.vidboltResponses.length < 3) {
+                const data = await response.clone().json();
+                const sources = Array.isArray(data?.stream?.sources) ? data.stream.sources : [];
+                source2Trace.vidboltResponses.push({
+                  responseKeys: Object.keys(data || {}).sort().slice(0, 12),
+                  streamKeys: Object.keys(data?.stream || {}).sort().slice(0, 12),
+                  sourceCount: sources.length,
+                  sources: sources.slice(0, 5).map((row) => ({
+                    keys: Object.keys(row || {}).sort().slice(0, 12),
+                    kind: String(row?.kind || '').slice(0, 24),
+                    type: String(row?.type || '').slice(0, 24),
+                    hasUrl: typeof row?.url === 'string',
+                    language: String(row?.language || '').slice(0, 32),
+                  })),
+                });
+              }
+            } catch {
+              // The live report stores only bounded schema/identity hints, never raw bodies.
+            }
+          }
+          return response;
+        };
+        const streams = await getProviderStreams(meta, { ...options, fetchImpl: observedFetch });
         source2Trace.providerStreamCount = Array.isArray(streams) ? streams.length : 0;
         const parsed = multimoviesCandidates(streams);
         source2Trace.normalizedCandidateCount = parsed.candidates.length;
@@ -541,25 +601,174 @@ annotate('notice', 'ElfuraAudit', `${TITLE_LABEL}: sources=${AUDIT_SOURCES.join(
 
 async function resolveSource(sourceId) {
   const seasonQuery = TYPE === 'tv' ? `&s=${SEASON}&e=${EPISODE}` : '';
-  // 'combined' = the real user path: no source filter, both adapters race.
+  // 'combined' = the real user path: no source filter, all enabled adapters race.
   const sourceQuery = sourceId === 'combined' ? '' : `&source=${sourceId}`;
   const anilistQuery = ANILIST_ID ? `&anilist=${encodeURIComponent(ANILIST_ID)}` : '';
   const playbackUrl = `${apiBase}/api/v1/playback?type=${TYPE}&tmdb=${TMDB_ID}${seasonQuery}${sourceQuery}${anilistQuery}${AUDIT_LANG ? `&lang=${encodeURIComponent(AUDIT_LANG)}` : ''}`;
   const t0 = performance.now();
   const res = await fetchWithTimeout(playbackUrl);
   const resolveMs = Math.round(performance.now() - t0);
-  const payload = await res.json().catch(() => ({}));
-  if (!res.ok || !payload.ok || !Array.isArray(payload.sources) || !payload.sources.length) {
-    if (REQUIRE_EXACT_SOURCE2_IDENTITY && (sourceId === 'source-2' || sourceId === 'combined')) {
+  let payload = await res.json().catch(() => ({}));
+  const payloadHasSources = (value) => Boolean(value?.ok && Array.isArray(value.sources));
+  let usablePayload = res.ok && payloadHasSources(payload);
+  let options = usablePayload ? [...payload.sources] : [];
+  const needsSource2Check = REQUIRE_EXACT_SOURCE2_IDENTITY && (sourceId === 'source-2' || sourceId === 'combined');
+  const emptyInitialWave = sourceId === 'combined' && needsSource2Check && res.status === 404 &&
+    payload?.error === 'no playable streams available for this title';
+  source2LateHydration.initialSourceIds = options.map((option) => option.sourceId).filter(Boolean);
+  source2LateHydration.initialPendingSources = Array.isArray(payload?.pendingSources) ? [...payload.pendingSources] : [];
+  source2LateHydration.finalPendingSources = [...source2LateHydration.initialPendingSources];
+
+  // Match the player: an empty first response checks the current wave at 700,
+  // 1600, and 2200 ms; a usable response polls partial waves at the same bounded
+  // intervals used by scheduleLateSourceHydration, including retryMissing.
+  if (sourceId === 'combined' && needsSource2Check && !options.some((option) => option.sourceId === 'source-2') &&
+      (emptyInitialWave || (usablePayload && (payload.waveUpdates || source2LateHydration.finalPendingSources.includes('source-2'))))) {
+    const delays = emptyInitialWave ? [700, 1_600, 2_200] : [1_200, 2_600, 5_000, 4_500, 5_000];
+    let lastLateStatus = 0;
+    let ranPartialPlayerPolling = !emptyInitialWave;
+    for (let attempt = 0; attempt < delays.length; attempt += 1) {
+      const delayMs = delays[attempt];
+      await delay(delayMs);
+      source2LateHydration.waitMs += delayMs;
+      const lateUrl = new URL(playbackUrl);
+      lateUrl.searchParams.set('late', '1');
+      if (!emptyInitialWave && attempt >= 2) lateUrl.searchParams.set('retryMissing', '1');
+      let lateStatus = 0;
+      let lateOptions = [];
+      let pending = [];
+      try {
+        const lateResponse = await fetchWithTimeout(lateUrl.toString());
+        lateStatus = lateResponse.status;
+        lastLateStatus = lateStatus;
+        const latePayload = await lateResponse.json().catch(() => ({}));
+        if (lateResponse.ok && payloadHasSources(latePayload)) {
+          usablePayload = true;
+          payload = latePayload;
+          lateOptions = latePayload.sources;
+          const seen = new Set(options.map((option) => `${option.sourceId || ''}:${option.fingerprint || option.id}`));
+          for (const option of lateOptions) {
+            const key = `${option.sourceId || ''}:${option.fingerprint || option.id}`;
+            if (!seen.has(key)) {
+              options.push(option);
+              seen.add(key);
+            }
+          }
+          pending = Array.isArray(latePayload.pendingSources) ? latePayload.pendingSources : [];
+          source2LateHydration.finalPendingSources = [...pending];
+        }
+      } catch {
+        lastLateStatus = lateStatus || 599;
+      }
+      source2LateHydration.polls.push({
+        attempt: attempt + 1,
+        waitMs: delayMs,
+        status: lateStatus || 599,
+        sourceOptionsReturned: lateOptions.length,
+        source2Present: options.some((option) => option.sourceId === 'source-2'),
+        pendingSources: pending,
+      });
+      if (options.some((option) => option.sourceId === 'source-2')) {
+        source2LateHydration.foundOnPoll = attempt + 1;
+        break;
+      }
+      if (emptyInitialWave && usablePayload && options.length) break;
+    }
+
+    // If the empty-wave retry produced some other source first, the player then
+    // switches to its regular partial-wave schedule. Reproduce those polls too.
+    if (emptyInitialWave && usablePayload && options.length && !options.some((option) => option.sourceId === 'source-2')) {
+      ranPartialPlayerPolling = true;
+      const partialDelays = [1_200, 2_600, 5_000, 4_500, 5_000];
+      for (let attempt = 0; attempt < partialDelays.length; attempt += 1) {
+        const delayMs = partialDelays[attempt];
+        await delay(delayMs);
+        source2LateHydration.waitMs += delayMs;
+        const lateUrl = new URL(playbackUrl);
+        lateUrl.searchParams.set('late', '1');
+        if (attempt >= 2) lateUrl.searchParams.set('retryMissing', '1');
+        let lateStatus = 0;
+        let lateOptions = [];
+        let pending = [];
+        try {
+          const lateResponse = await fetchWithTimeout(lateUrl.toString());
+          lateStatus = lateResponse.status;
+          lastLateStatus = lateStatus;
+          const latePayload = await lateResponse.json().catch(() => ({}));
+          if (lateResponse.ok && payloadHasSources(latePayload)) {
+            payload = latePayload;
+            lateOptions = latePayload.sources;
+            const seen = new Set(options.map((option) => `${option.sourceId || ''}:${option.fingerprint || option.id}`));
+            for (const option of lateOptions) {
+              const key = `${option.sourceId || ''}:${option.fingerprint || option.id}`;
+              if (!seen.has(key)) {
+                options.push(option);
+                seen.add(key);
+              }
+            }
+            pending = Array.isArray(latePayload.pendingSources) ? latePayload.pendingSources : [];
+            source2LateHydration.finalPendingSources = [...pending];
+          }
+        } catch {
+          lastLateStatus = lateStatus || 599;
+        }
+        source2LateHydration.polls.push({
+          attempt: `partial-${attempt + 1}`,
+          waitMs: delayMs,
+          status: lateStatus || 599,
+          sourceOptionsReturned: lateOptions.length,
+          source2Present: options.some((option) => option.sourceId === 'source-2'),
+          pendingSources: pending,
+        });
+        if (options.some((option) => option.sourceId === 'source-2')) {
+          source2LateHydration.foundOnPoll = `partial-${attempt + 1}`;
+          break;
+        }
+      }
+    }
+
+    // The browser performs one fresh full resolve only if its final late-wave
+    // request failed. Keep this bounded recovery in the live qualification too.
+    if (ranPartialPlayerPolling && !options.some((option) => option.sourceId === 'source-2') && lastLateStatus >= 400) {
+      try {
+        const fallbackResponse = await fetchWithTimeout(playbackUrl);
+        const fallbackPayload = await fallbackResponse.json().catch(() => ({}));
+        const fallbackOptions = fallbackResponse.ok && payloadHasSources(fallbackPayload) ? fallbackPayload.sources : [];
+        const seen = new Set(options.map((option) => `${option.sourceId || ''}:${option.fingerprint || option.id}`));
+        for (const option of fallbackOptions) {
+          const key = `${option.sourceId || ''}:${option.fingerprint || option.id}`;
+          if (!seen.has(key)) {
+            options.push(option);
+            seen.add(key);
+          }
+        }
+        if (fallbackOptions.length) {
+          usablePayload = true;
+          payload = fallbackPayload;
+        }
+        source2LateHydration.polls.push({
+          attempt: 'fresh-fallback',
+          status: fallbackResponse.status,
+          sourceOptionsReturned: fallbackOptions.length,
+          source2Present: options.some((option) => option.sourceId === 'source-2'),
+        });
+      } catch {
+        source2LateHydration.polls.push({ attempt: 'fresh-fallback', status: 599, sourceOptionsReturned: 0, source2Present: false });
+      }
+    }
+  }
+
+  if (!usablePayload || !options.length) {
+    if (needsSource2Check) {
       const firstAttempt = source2TraceSnapshot();
       const diagnosis = await collectSource2ResolverDiagnostic();
-      const details = JSON.stringify({ firstAttempt, diagnosis, afterDiagnosis: source2TraceSnapshot() });
+      const details = JSON.stringify({ initialStatus: res.status, lateHydration: source2LateHydration, firstAttempt, diagnosis, afterDiagnosis: source2TraceSnapshot() });
       annotate('error', 'Source2Trace', `${TITLE_LABEL}: ${details}`);
       throw new Error(`${sourceId} resolution failed (${res.status}); sanitized Source 2 trace attached`);
     }
     throw new Error(`${sourceId} resolution failed (${res.status})`);
   }
-  if ((sourceId === 'source-2' || sourceId === 'combined') && REQUIRE_EXACT_SOURCE2_IDENTITY) {
+  if (needsSource2Check) {
     const media = payload.media || {};
     if (media.type !== TYPE || String(media.tmdbId || '') !== TMDB_ID ||
         (TYPE === 'tv' && (Number(media.season) !== Number(SEASON) || Number(media.episode) !== Number(EPISODE)))) {
@@ -571,20 +780,26 @@ async function resolveSource(sourceId) {
     if (!expectedTitle || !returnedTitle.includes(expectedTitle)) {
       throw new Error('Source 2 metadata title did not match the expected title identity');
     }
-    if (source2ExactIdentityResponses < 1) {
-      throw new Error('no successful exact-ID extractor response was observed for Source 2');
-    }
-    if (!payload.sources.some((option) => option.sourceId === 'source-2')) {
-      throw new Error('the Source 2 request returned no Source 2 playback options');
+    const hasSource2 = options.some((option) => option.sourceId === 'source-2');
+    if (source2ExactIdentityResponses < 1 || !hasSource2) {
+      const firstAttempt = source2TraceSnapshot();
+      const diagnosis = await collectSource2ResolverDiagnostic();
+      const details = JSON.stringify({ exactIdResponses: source2ExactIdentityResponses, source2Present: hasSource2, lateHydration: source2LateHydration, firstAttempt, diagnosis, afterDiagnosis: source2TraceSnapshot() });
+      annotate('error', 'Source2Trace', `${TITLE_LABEL}: ${details}`);
+      throw new Error(source2ExactIdentityResponses < 1
+        ? 'no successful exact-ID extractor response was observed for Source 2 after player-equivalent late hydration'
+        : 'Source 2 returned no playback option after player-equivalent late hydration');
     }
     source2TitleIdentityVerified = true;
   }
-  console.log(`[resolve] ${sourceId}: ${payload.sources.length} option(s) in ${resolveMs}ms`);
-  annotate('notice', 'ElfuraResolve', `${TITLE_LABEL} ${sourceId}: ${resolveMs}ms, ${payload.sources.length} option(s), multiLang=${hasMultiLangEvidence(payload.sources)}`);
+  const lateWaitMs = source2LateHydration.waitMs;
+  console.log(`[resolve] ${sourceId}: ${options.length} option(s) in ${resolveMs}ms` +
+    `${source2LateHydration.polls.length ? ` + late-wave wait ${lateWaitMs}ms (${source2LateHydration.polls.length} poll(s))` : ''}`);
+  annotate('notice', 'ElfuraResolve', `${TITLE_LABEL} ${sourceId}: ${resolveMs}ms initial, ${options.length} option(s), latePolls=${source2LateHydration.polls.length}, lateWait=${lateWaitMs}ms, multiLang=${hasMultiLangEvidence(options)}`);
   if (MAX_RESOLVE_MS > 0 && resolveMs > MAX_RESOLVE_MS) {
-    throw new Error(`${sourceId} resolution too slow: ${resolveMs}ms > ${MAX_RESOLVE_MS}ms budget`);
+    throw new Error(`${sourceId} initial resolution too slow: ${resolveMs}ms > ${MAX_RESOLVE_MS}ms budget`);
   }
-  return payload.sources;
+  return options;
 }
 
 function hasMultiLangEvidence(options) {
@@ -697,7 +912,7 @@ const source2QualificationPassed = REQUIRE_EXACT_SOURCE2_IDENTITY &&
   source2TitleIdentityVerified && source2ExactIdentityResponses > 0 &&
   source2RelayMediaByteOptions > 0 && failed === 0;
 if (REQUIRE_EXACT_SOURCE2_IDENTITY) {
-  annotate('notice', 'Source2Trace', `${TITLE_LABEL}: ${JSON.stringify(source2TraceSnapshot())}`);
+  annotate('notice', 'Source2Trace', `${TITLE_LABEL}: ${JSON.stringify({ provider: source2TraceSnapshot(), lateHydration: source2LateHydration })}`);
 }
 const auditSummary = {
   title: TITLE_LABEL,
@@ -721,6 +936,7 @@ const auditSummary = {
       relayMediaBytes: source2RelayMediaBytes,
       relayHttpStatuses: source2RelayHttpStatuses,
       trace: source2TraceSnapshot(),
+      lateHydration: source2LateHydration,
     },
   } : {}),
   report,
