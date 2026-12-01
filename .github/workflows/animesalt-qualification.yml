@@ -9,6 +9,7 @@ on:
       - 'backend/src/**'
       - 'backend/test/animesalt-source-contract.mjs'
       - 'backend/test/animesalt-live-browser.mjs'
+      - 'backend/test/animesalt-live-coverage.mjs'
       - 'backend/test/ram-policy.mjs'
       - 'backend/test/fixture-anime-priority.mjs'
       - 'package.json'
@@ -42,9 +43,31 @@ jobs:
       - name: Verify the registered Source 5 adapter fails closed and seals output
         run: node backend/test/animesalt-source-contract.mjs
 
+  live-coverage:
+    name: live AnimeSalt title coverage and concurrency research
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Probe 14 anime identities, Hindi-labeled audio, full relay, and bounded load
+        run: node backend/test/animesalt-live-coverage.mjs
+        env:
+          ELFURA_RESOLVE_BUDGET_MS: '20000'
+          RELAY_MODE: full
+          RESOLVE_TIMEOUT_MS: '15000'
+          TMDB_TIMEOUT_MS: '8000'
+          OPENSUBTITLES_ENABLED: '0'
+
   live-browser:
     name: live Source 5, relay, multi-audio, and Chromium playback
-    needs: contract
+    needs: [contract, live-coverage]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
