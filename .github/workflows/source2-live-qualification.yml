@@ -36,11 +36,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: your-name-movie-tmdb-372058
+          - name: fight-club-movie-tmdb-550
             type: movie
-            tmdb: '372058'
-            title: 'Your Name movie — Source 2'
-            expectedTitle: 'Your Name'
+            tmdb: '550'
+            title: 'Fight Club movie — Source 2'
+            expectedTitle: 'Fight Club'
           - name: dead-end-job-s1e1-tmdb-289517
             type: tv
             tmdb: '289517'
