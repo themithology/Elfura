@@ -155,10 +155,21 @@ try {
       assert(meta.genres?.some((genre) => genre.toLowerCase() === 'animation'), 'TMDB did not identify animation');
 
       stage = 'registry-resolve-and-manifest-probe';
-      let result = await registry.resolvePlayback(query);
-      assert(result?.sources?.length, 'Source 5 returned no stream through the production registry');
-      let option = result.sources.find((item) => item.sourceId === sourceFive.id);
-      assert(option, 'Source 5 option did not survive registry verification and sealing');
+      let result;
+      let option;
+      let registryResolveAttempts = 0;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        registryResolveAttempts = attempt;
+        result = await registry.resolvePlayback(query);
+        option = result?.sources?.find((item) => item.sourceId === sourceFive.id);
+        if (option) break;
+        if (attempt === 1) {
+          console.log(`::warning title=AnimeSaltRegistryResolve::${sampleInfo} returned no Source 5 option on the first live probe; retrying once after a short pause.`);
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+      assert(result?.sources?.length, 'Source 5 returned no stream through the production registry after one bounded retry');
+      assert(option, 'Source 5 option did not survive registry verification and sealing after one bounded retry');
       assert.equal(option.sourceId, 'source-5');
       assert.match(option.label, /^Source 5(?:$| ·)/);
       assert.doesNotMatch(JSON.stringify(option), /AnimeSalt|animesalt|ravok\.buzz/i, 'provider identity and upstream URLs must stay server-side');
@@ -318,6 +329,7 @@ try {
         durationSec: Math.round(before.duration),
         registryAudioEvidence,
         registryUnverified: !!option.animeUnverified,
+        registryResolveAttempts,
         audio: measuredAudio,
         frameHash,
       });
