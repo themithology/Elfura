@@ -73,6 +73,10 @@ export const APPROVED_SOURCES = [
     {
         id: 'source-2',
         envFlag: 'ELFURA_MULTIMOVIES_ENABLED',
+        // Source 2 replaced legacy Greybox behind the same public ID. Bump this
+        // identity whenever the provider implementation changes so stale health
+        // switches/failures from Greybox cannot silently disable MultiMovies.
+        healthVersion: 'multimovies-nama-v1',
         // The provider is used with permission and credited in THIRD-PARTY-NOTICES.md.
         // Sampled live movie/TV identity and full-relay media-byte gates passed in
         // GitHub Actions run 46722059704; this does not promise every title is available.

@@ -248,6 +248,33 @@ await check('only an operator switch removes a source', () => {
   assert.equal(store.shouldAttempt('source-2'), true, 'switching back on restores it immediately');
 });
 
+await check('replacement Source 2 is re-enabled once without erasing future operator switches', async () => {
+  const legacyDir = path.join(tmp, 'legacy-source-2-health');
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'source-health.json'), JSON.stringify({
+    sources: { 'source-2': { disabled: true, consecutiveFailures: 9, successes: 3, lastError: 'old Greybox failures' } },
+  }));
+  const { SourceRegistry } = await import('../../dist/backend/sources/registry.js');
+  const originalDataDir = process.env.ROXY_DATA_DIR;
+  process.env.ROXY_DATA_DIR = legacyDir;
+  try {
+    const upgradedRegistry = new SourceRegistry({ secret });
+    assert.equal(upgradedRegistry.health.shouldAttempt('source-2'), true,
+      'the new MultiMovies adapter must not inherit Greybox’s persisted OFF switch');
+    assert.equal(upgradedRegistry.health.snapshot([{ id: 'source-2', label: 'Source 2' }])[0].consecutiveFailures, 0);
+    await wait(1100);
+
+    upgradedRegistry.health.setEnabled('source-2', false);
+    await wait(1100);
+    const afterOperatorSwitch = new SourceRegistry({ secret });
+    assert.equal(afterOperatorSwitch.health.shouldAttempt('source-2'), false,
+      'a new explicit operator switch still persists across restarts');
+  } finally {
+    if (originalDataDir === undefined) delete process.env.ROXY_DATA_DIR;
+    else process.env.ROXY_DATA_DIR = originalDataDir;
+  }
+});
+
 // ---- A public resolver URL must be refused ---------------------------------
 await check('a public resolver URL is refused, a private one accepted', async () => {
   const resolverModule = await import('../../dist/backend/playback-resolver.js');

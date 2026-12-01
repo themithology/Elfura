@@ -12,6 +12,8 @@ import { isAnonymousSegmentUrl, rewriteHlsManifest } from '../../dist/backend/re
 const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
 assert.deepEqual(approvedSourceIds(), ACTIVE_SOURCE_IDS);
 assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt']);
+assert.equal(APPROVED_SOURCES.find(source => source.id === 'source-2')?.healthVersion, 'multimovies-nama-v1',
+  'a provider replacement behind a stable source ID must have a health-state migration identity');
 assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 5);
 const playerSource = fs.readFileSync(new URL('../../src/core/player.ts', import.meta.url), 'utf8');
 assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);

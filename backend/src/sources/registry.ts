@@ -94,6 +94,10 @@ export class SourceRegistry {
     constructor(cfg) {
         this.cfg = cfg;
         this.health = new SourceHealthStore(process.env.ROXY_DATA_DIR || path.join(process.cwd(), 'data'));
+        for (const source of APPROVED_SOURCES) {
+            if (source.healthVersion)
+                this.health.migrateImplementation(source.id, source.healthVersion);
+        }
         // Record what each adapter actually talked to, so a resolve that yields
         // nothing can explain itself in the console.
         installNetTap();
@@ -486,8 +490,16 @@ export class SourceRegistry {
         const requestedAdapter = singleSource ? this.adapters.find(adapter => adapter.id === params.sourceId) : null;
         const requestedDiscoveryMs = Number(requestedAdapter?.discoveryTimeoutMs ?? 0);
         const hasAniListRouteHint = Boolean(params.anilistId || params.anilistEpisode !== undefined);
+        // Only an operator switch removes a source here. A source that has failed
+        // every time for a week is still asked, because nothing here may decide on
+        // its own that a provider is finished — that judgment belongs to the person
+        // reading the panel.
+        const activeAdapters = this.adapters.filter((a) => a.enabled() &&
+            this.health.shouldAttempt(a.id) &&
+            (!params.sourceId || a.id === params.sourceId));
+        const switchedOff = this.adapters.filter((a) => a.enabled() && !this.health.shouldAttempt(a.id) && (!params.sourceId || a.id === params.sourceId));
         const singleSourceFloorMs = hasAniListRouteHint ? 7_000 : SINGLE_SOURCE_BUDGET_MS;
-        // A focused recovery request must honor a provider's declared cold-discovery
+        // A focused recovery request must honor its provider's cold-discovery
         // window; adapters that declare one get bounded headroom above the ordinary
         // single-source floor.
         const singleSourceBudgetMs = Math.max(
@@ -499,14 +511,6 @@ export class SourceRegistry {
         // Fairness window for the adapter race (see EARLY_GRACE_MS / MIN_JOIN_MS).
         const remaining = () => Math.max(0, deadline - Date.now());
         const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
-        // Only an operator switch removes a source here. A source that has failed
-        // every time for a week is still asked, because nothing here may decide on
-        // its own that a provider is finished — that judgment belongs to the person
-        // reading the panel.
-        const activeAdapters = this.adapters.filter((a) => a.enabled() &&
-            this.health.shouldAttempt(a.id) &&
-            (!params.sourceId || a.id === params.sourceId));
-        const switchedOff = this.adapters.filter((a) => a.enabled() && !this.health.shouldAttempt(a.id) && (!params.sourceId || a.id === params.sourceId));
         this.lastEmptyReason = null;
         if (!activeAdapters.length) {
             // Nothing to try. Reported up so the resolver can say *why* the answer is
