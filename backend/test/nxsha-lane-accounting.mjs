@@ -96,7 +96,19 @@ const verifiedNxshaFilename = selectPlaybackCandidates([{
 assert.equal(verifiedNxshaFilename.multiAudio, true);
 assert.deepEqual(verifiedNxshaFilename.availableAudioLangs, ['en', 'ja']);
 assert.equal(verifiedNxshaFilename.claimedAudioLangs, undefined,
-  'measured manifest languages replace the provider claim in the player payload');
+  'measured audio-track metadata replaces the provider claim in the player payload');
+// A current GitHub Actions live row carried this exact filename label but
+// declared `type: mkv`. The parser can understand the provider claim without
+// making an unsupported Matroska download look like a playable/selectable lane.
+const observedLiveMkv = nxCandidatesDetailed({ sources: [{
+  url: 'https://cdn.nxsha-fixture.example/naruto-dvd.mkv',
+  type: 'mkv',
+  label: 'Naruto - S01E01 - Enter - Naruto Uzumaki! DVD [EN+JA].mkv',
+  quality: 'Naruto - S01E01 - Enter - Naruto Uzumaki! DVD [EN+JA].mkv',
+}] }, 'https://nxsha.fixture');
+assert.equal(observedLiveMkv.candidates.length, 0,
+  'the live MKV marker row is rejected rather than exposed as a selectable stream');
+assert.deepEqual(observedLiveMkv.rejected, { 'unknown-media-type': 1 });
 const unknownDub = parsed.candidates.find(candidate => candidate.url.endsWith('/unknown-dub/master.m3u8'));
 assert(unknownDub, 'an unknown-language dub remains available for manifest inspection');
 assert.equal(unknownDub.claimedAudioLang, undefined, 'a bare Dub label is not guessed to mean English');

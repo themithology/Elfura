@@ -409,9 +409,9 @@ async function runCase(sample) {
       providerClaimedAudio: candidate?.claimedAudio ?? null,
       providerClaimedLanguages: candidate?.claimedLanguages ?? row.parsedMarkerLanguages,
       measuredAudioLanguages: probe?.languages ?? [],
-      measuredEvidenceKind: type === 'mp4'
-        ? 'mp4-audio-track-metadata-probe'
-        : probe?.manifestKind ?? 'hls-or-dash-manifest-probe',
+      measuredEvidenceKind: !probe ? 'none'
+        : type === 'mp4' ? 'mp4-audio-track-metadata-probe'
+        : probe.manifestKind ?? 'hls-or-dash-manifest-probe',
       measuredProbeStatus: probe?.status ?? 'candidate-not-returned',
       playback: candidate?.playback ?? targeted?.playback ?? null,
     };
