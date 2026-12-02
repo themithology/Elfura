@@ -713,6 +713,21 @@ export class ElfuraPlayer {
       existing.claimedAudioLangs = undefined;
       existing.label = candidate.label;
       changed = true;
+    } else if (existing.multiAudio && candidate.multiAudio) {
+      // Already flagged multiAudio: the first wave often cannot measure the
+      // track list yet and the second wave carries it. Adopt the UNION of the
+      // measured lists — a same-length swap must not drop the new evidence
+      // either — because this is how the player learns the lane speaks Hindi.
+      const previous = existing.availableAudioLangs ?? [];
+      const union = [...new Set([...previous, ...(candidate.availableAudioLangs ?? [])])];
+      if (union.length !== previous.length) {
+        existing.availableAudioLangs = union;
+        changed = true;
+      }
+      if ((candidate.audioTracks?.length ?? 0) > (existing.audioTracks?.length ?? 0)) {
+        existing.audioTracks = candidate.audioTracks;
+        changed = true;
+      }
     } else if (!existing.multiAudio && canonLang(sourceSingleAudioLang(existing)) === 'und' && candidate.audioLang && candidate.audioLang !== 'und') {
       existing.audioLang = candidate.audioLang;
       existing.availableAudioLangs = candidate.availableAudioLangs;
@@ -783,12 +798,35 @@ export class ElfuraPlayer {
         const ids = new Set(this.sources.map((source) => source.id));
         const fingerprints = new Set(this.sources.map((source) => source.fingerprint).filter(Boolean));
         let added = 0;
+        // Evidence merges (same fingerprint, richer metadata) refresh UI lists,
+        // but they must never blindly re-fire the language auto-switch: every
+        // poll re-announces known fingerprints, so treating merges as "new" used
+        // to restart the Hindi probe cycle on every late poll — tearing down the
+        // playing engine and resurfacing the failure toast, forever. A merge may
+        // only re-fire the switch when it is what MADE the lane carry the
+        // requested language for the first time (e.g. the second wave measured
+        // availableAudioLangs on a lane that used to be an unverified multi).
+        let pushed = 0;
+        let languageEvidenceArrived = false;
+        const wantedLang = this.desiredAudioLang;
+        const carriesWanted = (s: SourceOption): boolean =>
+          (!!wantedLang && (
+            (s.audioLang && matchScore(wantedLang, s.audioLang) >= 0) ||
+            (s.claimedAudioLang && matchScore(wantedLang, s.claimedAudioLang) >= 0) ||
+            (s.availableAudioLangs ?? []).some(lang => matchScore(wantedLang, lang) >= 0) ||
+            (s.audioTracks ?? []).some(track => matchScore(wantedLang, track.lang) >= 0)));
         for (const candidate of payload.sources ?? []) {
           if (!candidate?.url) continue;
           if (candidate.fingerprint && this.failedFingerprints.has(candidate.fingerprint)) continue;
           if (candidate.fingerprint && fingerprints.has(candidate.fingerprint)) {
             const existing = this.sources.find(source => source.fingerprint === candidate.fingerprint);
-            if (existing && this.mergeSourceEvidence(existing, candidate)) added += 1;
+            if (existing) {
+              const before = carriesWanted(existing);
+              if (this.mergeSourceEvidence(existing, candidate)) {
+                added += 1;
+                if (!before && carriesWanted(existing)) languageEvidenceArrived = true;
+              }
+            }
             continue;
           }
           if (!candidate.fingerprint && this.failedSourceIds.has(candidate.id)) continue;
@@ -800,6 +838,7 @@ export class ElfuraPlayer {
           if (option.fingerprint) fingerprints.add(option.fingerprint);
           this.sources.push(option);
           added += 1;
+          pushed += 1;
         }
         this.pendingSourceGroups = (payload.pendingSources ?? []).filter((id) => typeof id === 'string');
         if (added) {
@@ -812,18 +851,28 @@ export class ElfuraPlayer {
           // surface, and playback must not be disturbed by a list refresh.
           this.sortSourcesForDisplay(this.desiredAudioLang ?? this.currentAudio?.lang ?? null);
           this.emit('sourcesUpdated', this.sources);
-          // Match the existing recovery behavior: only a confirmed language
-          // can satisfy an explicit preference, never a provider SUB/DUB hint.
-          const wanted = this.desiredAudioLang;
-          const currentMatches = !!wanted && (
-            (this.currentAudio?.kind === 'native' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
-            (!!this.currentSource && !this.currentSource.multiAudio &&
-              matchScore(wanted, sourceSingleAudioLang(this.currentSource)) >= 0));
-          if (wanted && wanted !== 'und' && !currentMatches && this.sources.some(s =>
-              (s.audioLang && matchScore(wanted, s.audioLang) >= 0) ||
-              (s.claimedAudioLang && matchScore(wanted, s.claimedAudioLang) >= 0) ||
-              (s.availableAudioLangs ?? []).some(lang => matchScore(wanted, lang) >= 0))) {
-            void this.setAudio(wanted);
+        }
+        // The desired language may only auto-switch when a new carrier candidate
+        // was pushed, or when merged evidence just made a lane carry the
+        // requested language for the first time. Bare re-announcements of known
+        // fingerprints must not re-fire the switch.
+        const wanted = this.desiredAudioLang;
+        if (pushed > 0 || languageEvidenceArrived) {
+          if (wanted && wanted !== 'und') {
+            // Match the existing recovery behavior: only a confirmed language
+            // can satisfy an explicit preference, never a provider SUB/DUB hint.
+            const currentMatches = (
+              (this.currentAudio?.kind === 'native' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
+              (this.currentAudio?.kind === 'external' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
+              (!!this.currentSource && !this.currentSource.multiAudio &&
+                matchScore(wanted, sourceSingleAudioLang(this.currentSource)) >= 0));
+            if (!currentMatches && this.sources.some(s =>
+                carriesWanted(s) ||
+                // A multi-audio lane is always a language carrier candidate; the
+                // engine probe verifies it before the switch is announced.
+                s.multiAudio)) {
+              void this.setAudio(wanted);
+            }
           }
         }
         if (fallback) {
@@ -2109,7 +2158,35 @@ export class ElfuraPlayer {
    * restoring playback and displaying:
    *   `Sorry, we searched all sources yet didn't find it in "<Language>"`
    */
-  private async searchRawSourcesForLanguage(
+  /** In-flight de-dup: at boot the explicit language probe can be triggered
+   * twice (once from applyInitialAudio inside load(), once from the boot
+   * flow) and late polls can overlap it too. Join the running search for the
+   * same language instead of stacking a second engine-teardown storm. */
+  private audioSearchInflight?: Map<string, Promise<boolean>>;
+
+  private searchRawSourcesForLanguage(
+    targetLang: string,
+    displayLabel: string,
+    excludeIds = new Set<string>(),
+  ): Promise<boolean> {
+    const inflight = this.audioSearchInflight ??= new Map();
+    const running = inflight.get(targetLang);
+    if (running) return running;
+    let tracked!: Promise<boolean>;
+    tracked = (async () => {
+      try {
+        return await this.searchRawSourcesForLanguageImpl(targetLang, displayLabel, excludeIds);
+      } finally {
+        if (inflight.get(targetLang) === tracked) {
+          inflight.delete(targetLang);
+        }
+      }
+    })();
+    inflight.set(targetLang, tracked);
+    return tracked;
+  }
+
+  private async searchRawSourcesForLanguageImpl(
     targetLang: string,
     displayLabel: string,
     excludeIds = new Set<string>(),
@@ -2221,6 +2298,10 @@ export class ElfuraPlayer {
 
     const rejectedFingerprints = new Set<string>();
     const triedEngineIds = new Set<string>();
+    // Every lane this search attached (i.e. whose engine was torn down to
+    // verify the language) must be reloaded if it ends up as the fallback —
+    // otherwise the <video> element is left on a dead engine with no src event.
+    const attachedViaProbe = new Set<string>();
 
     // Phase A: race each manually selected provider family first, then allow
     // cross-provider fallback. Within either tier the fastest candidates win.
@@ -2266,6 +2347,7 @@ export class ElfuraPlayer {
             if (fp && rejectedFingerprints.has(fp)) continue;
 
             triedEngineIds.add(winner.id);
+            attachedViaProbe.add(winner.id);
             const attachRes = await this.probeRawCandidateForLanguage(winner, targetLang, seq);
             if (this.destroyed || this.audioSearchSeq !== seq) return false;
             if (attachRes.ok) {
@@ -2291,6 +2373,7 @@ export class ElfuraPlayer {
           if (candidate.fingerprint && rejectedFingerprints.has(candidate.fingerprint)) continue;
 
           triedEngineIds.add(candidate.id);
+          attachedViaProbe.add(candidate.id);
           const result = await this.probeRawCandidateForLanguage(candidate, targetLang, seq);
           if (this.destroyed || this.audioSearchSeq !== seq) return false;
           if (result.ok) {
@@ -2311,6 +2394,7 @@ export class ElfuraPlayer {
       if (triedEngineIds.has(cand.id) || this.isCandidateFailed(cand)) continue;
       if (cand.fingerprint && rejectedFingerprints.has(cand.fingerprint)) continue;
 
+      attachedViaProbe.add(cand.id);
       const probeResult = await this.probeRawCandidateForLanguage(cand, targetLang, seq);
       if (this.destroyed || this.audioSearchSeq !== seq) return false;
 
@@ -2346,7 +2430,15 @@ export class ElfuraPlayer {
       this.recoverExhaustedSources();
     }
 
-    if (fallbackOpt && (this.currentSource?.id !== fallbackOpt.id || (this.currentSource && this.isCandidateFailed(this.currentSource)))) {
+    const fallbackNeedsReload =
+      fallbackOpt &&
+      (fallbackOpt.id !== this.currentSource?.id ||
+        this.isCandidateFailed(this.currentSource!) ||
+        // The probe tore this lane down; it cannot be resumed with a pause/play emit.
+        attachedViaProbe.has(fallbackOpt.id));
+    if (fallbackOpt && fallbackNeedsReload) {
+      // Do not clear the buffering flag here: the engine needs to re-attach,
+      // and the UI flips it off on the real 'playing' event.
       await this.activateSourceOption(fallbackOpt, savedTime > 0.5);
       if (savedTime > 0.5 && wasPlaying) {
         void this.play();
@@ -2371,14 +2463,20 @@ export class ElfuraPlayer {
     opt: SourceOption,
     targetLang: string,
     seq: number,
-  ): Promise<{ ok: boolean; loadFailed?: boolean }> {
+  ): Promise<{ ok: boolean; loadFailed?: boolean; timedOut?: boolean }> {
     return new Promise((resolve) => {
       let settled = false;
+      // Peak-hour lanes can take longer to parse than the original fixed 4.2s
+      // budget. Derive the budget from the lane's own manifest timeout instead
+      // of guessing: slow/hevc lanes get up to 12s, ordinary lanes 7s. A timeout
+      // is reported separately from a real load failure so the lane is not
+      // banished for the whole session over one slow attempt.
+      const probeBudget = Math.min(12_000, Math.max(4_200, playbackTimeouts(opt.traits).manifest + 1_500));
       const timer = window.setTimeout(() => {
-        finish({ ok: false, loadFailed: true });
-      }, 4200);
+        finish({ ok: false, loadFailed: false, timedOut: true });
+      }, probeBudget);
 
-      const finish = (res: { ok: boolean; loadFailed?: boolean }) => {
+      const finish = (res: { ok: boolean; loadFailed?: boolean; timedOut?: boolean }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -3611,7 +3709,18 @@ export class ElfuraPlayer {
       const onLoaded = () => {
         this.video.removeEventListener('loadedmetadata', onLoaded);
         if (this.destroyed || loadSeq !== this.engineLoadSeq || this.activeProbe?.seq !== probe.seq) return;
-        if (matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0 || probe.opt.multiAudio) {
+        // A bare multiAudio flag is not language evidence: a progressive MP4
+        // exposes no track-selection API, so approving it on the flag alone
+        // announces a language the engine cannot actually deliver. The flag is
+        // usable only when it is corroborated by a language claim list or a
+        // matching sidecar.
+        const singleMatch = matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0;
+        const sidecarMatch = (probe.opt.audioTracks ?? []).some(
+          (track) => matchScore(probe.targetLang, track.lang) >= 0);
+        const claimListMatch = (probe.opt.availableAudioLangs ?? []).some(
+          (lang) => matchScore(probe.targetLang, lang) >= 0);
+        const multiCarries = !!probe.opt.multiAudio && (sidecarMatch || claimListMatch);
+        if (singleMatch || sidecarMatch || multiCarries) {
           probe.settle({ ok: true });
         } else {
           probe.settle({ ok: false, loadFailed: false });
