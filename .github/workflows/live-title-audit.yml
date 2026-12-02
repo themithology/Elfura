@@ -205,3 +205,5 @@ jobs:
 # Retrigger: embed probe instrumentation (12480d2).
 
 # Retrigger: per-poll failure flush (errs@N lines).
+
+# Retrigger: MSE caps + engine-failure codes for the stuck-startup case.

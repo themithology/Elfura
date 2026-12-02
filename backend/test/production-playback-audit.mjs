@@ -61,7 +61,37 @@ try {
   notice('Probe', `phase=navigated path=${test.path}`);
   await page.waitForFunction(() => !!window.__elfura?.player, null, { timeout: 15000 });
   notice('Probe', 'phase=player-up');
-  await page.waitForTimeout(10000);
+  const caps = await page.evaluate(() => {
+    try {
+      if (typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported) return 'no-mse';
+      const t = (s) => MediaSource.isTypeSupported(s);
+      return {
+        avc640028: t('video/mp4; codecs="avc1.640028"'),
+        avc420028: t('video/mp4; codecs="avc1.420028"'),
+        hev1: t('video/mp4; codecs="hev1.1.6.L153.B0"'),
+        hvc1: t('video/mp4; codecs="hvc1.2.4.L153.B0"'),
+        av01: t('video/mp4; codecs="av01.0.08M.08"'),
+        aacLc: t('audio/mp4; codecs="mp4a.40.2"'),
+        aacLcAvc: t('video/mp4; codecs="avc1.640028,mp4a.40.2"'),
+        opus: t('audio/mp4; codecs="opus"'),
+      };
+    } catch (e) { return 'mse-error'; }
+  });
+  notice('Probe', `mse-caps ${JSON.stringify(caps)}`);
+  await page.evaluate(() => {
+    const p = window.__elfura.player;
+    window.__engineFailures = [];
+    try {
+      const orig = p.reportSourceFailure.bind(p);
+      p.reportSourceFailure = (engine, code) => {
+        window.__engineFailures.push({ engine, code: String(code).slice(0, 60) });
+        return orig(engine, code);
+      };
+      window.__engineHook = 'ok';
+    } catch (e) { window.__engineHook = 'wrap-failed'; }
+  });
+  notice('Probe', `engine-hook ${await page.evaluate(() => window.__engineHook)}`);
+  await page.waitForTimeout(8000);
 
   const before = await page.evaluate(() => { const p = window.__elfura.player, v = p.video; return { time: v.currentTime, ready: v.readyState, network: v.networkState, paused: v.paused, source: p.currentSource && { id: p.currentSource.sourceId, type: p.currentSource.type, multi: p.currentSource.multiAudio }, sources: p.getSources().map(s => ({ id: s.sourceId, type: s.type, multi: s.multiAudio, lang: s.audioLang })), error: v.error?.code, loading: document.querySelector('.elf-loading-status')?.textContent, body: document.body.innerText.slice(0, 350) }; });
   notice('Probe', `before sources=${JSON.stringify(before.sources).slice(0, 700)} source=${JSON.stringify(before.source)} err=${before.error ?? 'none'} loading=${JSON.stringify(before.loading ?? '')}`);
@@ -70,13 +100,13 @@ try {
   await page.evaluate(() => { const p = window.__elfura.player; p.video.muted = true; void p.play(); return 'requested'; });
   for (let i = 0; i < 8; i++) {
     await page.waitForTimeout(10000);
-    const snap = await page.evaluate(() => { const p = window.__elfura.player, v = p.video; return { time: v.currentTime, ready: v.readyState, source: p.currentSource?.id, sourceGroup: p.currentSource?.sourceId, failed: [...p.failedSourceIds], desired: p.desiredAudioLang, probe: !!p.activeProbe, searchSeq: p.audioSearchSeq, watchdog: !!p.startupWatchdogTimer, loading: document.querySelector('.elf-loading-screen')?.dataset.visible, unavailable: document.querySelector('.elf-unavailable-screen')?.dataset.visible }; });
-    notice('Probe', `poll=${i} ${JSON.stringify(snap).slice(0, 800)}`);
-    const failures = events.filter(e => (e.status >= 400 || e.kind === 'failed')).slice(-8);
-    notice('Probe', `errs@${i} ${JSON.stringify(failures).slice(0, 850)}`);
+    const snap = await page.evaluate(() => { const p = window.__elfura.player, v = p.video; return { time: v.currentTime, ready: v.readyState, network: v.networkState, vError: v.error?.code, source: p.currentSource?.id, sourceGroup: p.currentSource?.sourceId, failed: [...p.failedSourceIds], watchdog: !!p.startupWatchdogTimer, loading: document.querySelector('.elf-loading-screen')?.dataset.visible, unavailable: document.querySelector('.elf-unavailable-screen')?.dataset.visible, eng: (window.__engineFailures || []).length }; });
+    if (i % 2 === 0) notice('Probe', `poll=${i} ${JSON.stringify(snap).slice(0, 800)}`);
   }
   const after = await page.evaluate(() => { const p = window.__elfura.player, v = p.video; return { time: v.currentTime, ready: v.readyState, network: v.networkState, paused: v.paused, source: p.currentSource && { id: p.currentSource.sourceId, type: p.currentSource.type, multi: p.currentSource.multiAudio }, error: v.error?.code, loading: document.querySelector('.elf-loading-status')?.textContent, body: document.body.innerText.slice(0, 300) }; });
   notice('Probe', `after time=${after.time} ready=${after.ready} source=${JSON.stringify(after.source)} err=${after.error ?? 'none'} body=${JSON.stringify(String(after.body).slice(0, 200))}`);
+  const engineFailures = await page.evaluate(() => (window.__engineFailures || []).slice(0, 14));
+  notice('Probe', `engine-failures ${JSON.stringify(engineFailures)}`);
   await Promise.race([Promise.allSettled(pending), new Promise(r => setTimeout(r, 3000))]);
   const streamErrors = events.filter(e => e.path === '/api/v1/stream' && (e.status >= 400 || e.kind === 'failed')).slice(0, 12);
   notice('Probe', `stream-errors=${JSON.stringify(streamErrors).slice(0, 850)}`);
