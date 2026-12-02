@@ -207,3 +207,5 @@ jobs:
 # Retrigger: per-poll failure flush (errs@N lines).
 
 # Retrigger: MSE caps + engine-failure codes for the stuck-startup case.
+
+# Retrigger: audio-rendition 404 must not hide the Multi-Audio lane.

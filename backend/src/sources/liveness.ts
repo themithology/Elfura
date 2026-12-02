@@ -264,7 +264,13 @@ export function extractDashAudioLangs(mpdText: string): string[] {
   return out;
 }
 
-function pickHlsChildCheckTargets(masterText: string, baseUrl: string): string[] {
+/**
+ * Child playlists worth checking for an HLS master: the first video variant
+ * plus the default (or first) audio rendition. Each target carries its kind so
+ * a dead audio rendition can be told apart from a dead video variant — only
+ * the latter proves the lane itself is gone.
+ */
+function pickHlsChildCheckTargets(masterText: string, baseUrl: string): { kind: 'video' | 'audio'; url: string }[] {
   const lines = masterText.split(/\r?\n/);
   let variantUri = '';
   let defaultAudioUri = '';
@@ -293,13 +299,13 @@ function pickHlsChildCheckTargets(masterText: string, baseUrl: string): string[]
     }
   }
 
-  const targets: string[] = [];
-  for (const raw of [variantUri, defaultAudioUri || firstAudioUri]) {
+  const targets: { kind: 'video' | 'audio'; url: string }[] = [];
+  for (const [raw, kind] of [[variantUri, 'video'], [defaultAudioUri || firstAudioUri, 'audio']] as const) {
     if (!raw) continue;
     try {
       const abs = resolveHlsChildUrl(raw, baseUrl);
-      if (isSafeUpstreamUrl(abs) && !targets.includes(abs)) {
-        targets.push(abs);
+      if (isSafeUpstreamUrl(abs) && !targets.some((entry) => entry.url === abs)) {
+        targets.push({ kind, url: abs });
       }
     } catch {
       /* ignore malformed child ref */
@@ -588,13 +594,15 @@ async function runSingleProbe(
         }
         if (childTargets.length > 0) {
           const childChecks = await Promise.all(
-            childTargets.map((cu) =>
-              verifyChildHlsPlaylist(cu, manifestHeaders, sig, cand.restrictedOrigin).catch(
+            childTargets.map((target) =>
+              verifyChildHlsPlaylist(target.url, manifestHeaders, sig, cand.restrictedOrigin).catch(
                 () => ({ state: 'unknown' as const, bodyText: undefined }),
               ),
             ),
           );
           const childStates = childChecks.map((check) => check.state);
+          const videoDead = childTargets.some((target, index) => target.kind === 'video' && childStates[index] === 'dead');
+          const audioDead = childTargets.some((target, index) => target.kind === 'audio' && childStates[index] === 'dead');
           // The first target is the video variant: its segment list is the
           // stream's real runtime when the playlist is closed.
           const variantBody = childChecks.find((check) => check.state === 'alive' && check.bodyText)?.bodyText;
@@ -603,9 +611,26 @@ async function runSingleProbe(
             if (measured) masterDurationSec = measured;
           }
           if (childStates.includes('dead')) {
-            const dead = { alive: false, confirmedDead: true };
-            setCachedLiveness(key, dead);
-            return dead;
+            // Only a dead video variant proves the lane is gone. A dead audio
+            // rendition does not: the lane can still play, the browser can
+            // fall back to another track, and one bad rendition was making
+            // the source's only Multi-Audio lane disappear from the picker
+            // entirely. Keep it, ranked as unverified.
+            if (videoDead || !audioDead) {
+              const dead = { alive: false, confirmedDead: true };
+              setCachedLiveness(key, dead);
+              return dead;
+            }
+            return {
+              alive: false,
+              confirmedDead: false,
+              rttMs: elapsed(),
+              manifestKind: 'hls-master',
+              manifestAudioRenditions,
+              manifestVideoVariants,
+              ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+              ...(masterDurationSec !== undefined ? { durationSec: masterDurationSec } : {}),
+            };
           }
           if (childStates.includes('unknown')) {
             // A slow child is not a dead child; do not poison the cache. Keep
