@@ -53,6 +53,7 @@ jobs:
       - run: node backend/test/resolver-balance-integration.mjs
       - run: node backend/test/resolver-late-waves.mjs
       - run: node backend/test/late-wave-race.mjs
+      - run: node backend/test/late-response-memo.mjs
       - run: node backend/test/source-request-diagnostics.mjs
       - run: ELFURA_RAM_CACHE=off node backend/test/source-request-diagnostics.mjs
       - run: node backend/test/duration-guard.mjs

@@ -63,6 +63,11 @@ const VERIFY_BREADTH_TARGET = 84;
 const MAX_LANES_PER_SOURCE = 200;
 const MAX_WAVE_TITLES = 256;
 const MAX_WAVE_BYTES = 32 * 1024 * 1024;
+/** Late-poll responses are re-sealed HMAC tickets plus a full re-sort and re-serialize of
+ * up to a few hundred lanes, per viewer, every ~1.5-5 s. Memoize them per wave state so a
+ * thousand viewers polling an unchanged wave cost one rebuild, not a thousand. */
+const MAX_LATE_RESPONSE_ENTRIES = 256;
+const LATE_RESPONSE_TTL_MS = 10_000;
 function candidateSingleAudioLang(candidate) {
     const verified = candidate.audioLang;
     if (verified && normalizeLang(verified).code !== 'und')
@@ -85,6 +90,9 @@ export class SourceRegistry {
     /** Short-lived discovery-wave state, independent of optional payload caches. */
     finishedLate = new Map();
     finishedLateBytes = 0;
+    /** Memoized late-wave responses: fingerprint unchanged -> serve the same payload. */
+    lateResponseCache = new Map();
+    lateResponseStats = { hits: 0, misses: 0 };
     /**
      * Why the last resolve came back empty, when it was us and not the title.
      * The resolver reports this so "no streams" never silently means "every
@@ -601,11 +609,46 @@ export class SourceRegistry {
         this.pruneFinishedLate();
         let wave = this.finishedLate.get(lateKey);
         if (!lateOnly && !wave) {
-            wave = { expiresAt: Date.now() + 60_000, entries: new Map(), retried: new Set(), bytes: 0 };
+            wave = { expiresAt: Date.now() + 60_000, entries: new Map(), retried: new Set(), bytes: 0, revision: 0 };
             this.finishedLate.set(lateKey, wave);
             this.pruneFinishedLate();
         }
         const currentWave = wave;
+        // A late poll re-seals every ticket and re-sorts every lane. If the wave
+        // has not moved since it last answered, that work is identical for every
+        // viewer — reuse it instead of melting the CPU during peak traffic.
+        const lateCacheKey = lateOnly && !params.retryMissing
+            ? `${lateKey}|lang=${params.preferredLang ?? ''}|source=${params.sourceId ?? ''}|adapters=${activeAdapters.map((adapter) => adapter.id).join('+')}`
+            : null;
+        if (lateCacheKey) {
+            const revision = currentWave?.revision ?? 0;
+            const cached = this.lateResponseCache.get(lateCacheKey);
+            if (cached && cached.revision === revision && Date.now() < cached.expiresAt) {
+                this.lateResponseCache.delete(lateCacheKey);
+                this.lateResponseCache.set(lateCacheKey, cached);
+                this.lateResponseStats.hits += 1;
+                if (cached.value === null)
+                    this.lastEmptyReason = null;
+                return cached.value;
+            }
+            if (cached)
+                this.lateResponseCache.delete(lateCacheKey);
+        }
+        const rememberLateResponse = (value) => {
+            if (!lateCacheKey)
+                return;
+            if (this.lateResponseCache.size >= MAX_LATE_RESPONSE_ENTRIES) {
+                const oldest = this.lateResponseCache.keys().next().value;
+                if (oldest !== undefined)
+                    this.lateResponseCache.delete(oldest);
+            }
+            this.lateResponseCache.set(lateCacheKey, {
+                revision: currentWave?.revision ?? 0,
+                expiresAt: Date.now() + LATE_RESPONSE_TTL_MS,
+                value,
+            });
+            this.lateResponseStats.misses += 1;
+        };
         if (lateOnly && currentWave) {
             activeAdapters.forEach((adapter, idx) => {
                 const hit = currentWave.entries.get(adapter.id);
@@ -1025,6 +1068,7 @@ export class SourceRegistry {
             })
                 .join(' | ');
             console.warn(`[elfura-resolve] NO STREAMS type=${params.type} tmdb=${params.tmdbId} s=${params.season ?? '-'} e=${params.episode ?? '-'} meta=${media.title ? 'ok' : 'missing'} ms=${Date.now() - resolveStartedAt} :: ${detail}`);
+            rememberLateResponse(null);
             return null;
         }
         // OpenSubtitles is the only separate subtitle fallback in the active
@@ -1184,7 +1228,7 @@ export class SourceRegistry {
                 languageFallback = { requested, reason: 'nothing-played' };
             }
         }
-        return {
+        const response = {
             ok: true as const,
             media,
             primary: uniformOptions[0],
@@ -1200,6 +1244,8 @@ export class SourceRegistry {
                 .map((adapter) => adapter.id),
             ...(mergedSegments ? { segments: mergedSegments } : {}),
         };
+        rememberLateResponse(response);
+        return response;
     }
     /** Merge partial provider callbacks without losing already returned lanes. */
     recordWaveResult(key, wave, adapter, result) {
@@ -1229,6 +1275,7 @@ export class SourceRegistry {
         wave.bytes += delta;
         this.finishedLateBytes += delta;
         wave.entries.set(adapter.id, { adapter, result: merged, bytes });
+        wave.revision = (wave.revision ?? 0) + 1;
         this.pruneFinishedLate();
     }
     pruneFinishedLate() {
@@ -1248,6 +1295,10 @@ export class SourceRegistry {
                 break;
             remove(oldest[0], oldest[1]);
         }
+    }
+    /** Peak-load diagnostics: how often late-wave polls avoided rebuilding tickets. */
+    lateResponseCacheSnapshot() {
+        return { ...this.lateResponseStats, size: this.lateResponseCache.size };
     }
     sealCandidate(adapter, cand, seq, labelCounts, streamBase) {
         // Build strictly anonymized display label using ONLY adapter.label + audio/quality traits
