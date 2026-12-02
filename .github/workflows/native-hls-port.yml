@@ -72,10 +72,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools
       - name: Build musl binding
-        run: cargo build --release --target x86_64-unknown-linux-musl
+        working-directory: native/elfura-fast
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-        working-directory: native/elfura-fast
+        run: |
+          cargo build --release --target x86_64-unknown-linux-musl > /tmp/musl-build.log 2>&1 || {
+            echo "musl build failed; last 30 lines:";
+            tail -30 /tmp/musl-build.log;
+            grep -E "error(\[|:)" /tmp/musl-build.log | head -20 | while IFS= read -r line; do
+              echo "::error title=musl-build::${line//%/%25}";
+            done;
+            exit 1;
+          }
       - name: Stage bindings
         run: |
           cp native/elfura-fast/target/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-gnu.node
