@@ -67,8 +67,14 @@ jobs:
       - name: Build gnu binding
         run: cargo build --release
         working-directory: native/elfura-fast
+      - name: Install musl libc + gcc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
       - name: Build musl binding
         run: cargo build --release --target x86_64-unknown-linux-musl
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         working-directory: native/elfura-fast
       - name: Stage bindings
         run: |
