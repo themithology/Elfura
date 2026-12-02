@@ -185,6 +185,14 @@ jobs:
           path: ${{ runner.temp }}/live-audit-report.md
           if-no-files-found: ignore
 
+      - name: Production health probe (which build is actually deployed)
+        run: |
+          for host in theogpiratebot.online embed.theogpiratebot.online; do
+            out=$(curl -sS -m 12 "https://$host/api/v1/health" 2>&1 || true)
+            echo "[health] $host -> $out"
+            echo "::notice title=ProdHealth::$host -> $(printf '%s' "$out" | head -c 500)"
+          done
+
       - name: Install browser probe deps
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
 
