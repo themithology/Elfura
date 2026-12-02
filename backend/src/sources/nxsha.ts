@@ -102,6 +102,22 @@ function hostOfRow(row) {
 // per-request timeouts bound this; there is no lane or row count slice.
 const MAX_BODY_BYTES = 1_000_000;
 const PROVIDER_TIMEOUT_MS = 8000;
+/**
+ * Hard wall-clock bound for the encrypted server-list call. A list answer that
+ * needs longer than this is not a healthy upstream; waiting for it only
+ * delayed every other source's wave behind one stalled request.
+ */
+const SERVER_LIST_TIMEOUT_MS = 6000;
+/**
+ * Hard wall-clock bound for the whole per-lane fan-out, shared across lanes.
+ * Promise.all used to hold the response until the SLOWEST advertised lane
+ * settled, which on a bad day pinned Source 3 at 8s (list) + 8s (lanes) = 16s
+ * — and its unverified pile then surfaced as a failing second wave. Lanes
+ * that answer inside this window are kept; lanes that hang are abandoned
+ * instead of holding the wave hostage. Healthy lanes answer in a second or
+ * two, so their results are unaffected.
+ */
+const LANE_FANOUT_MS = 5000;
 const MAX_LANE_NAME_LENGTH = 128;
 const UNKNOWN_AUDIO_MODE_CONFLICTS = new WeakSet();
 
@@ -508,7 +524,7 @@ export function createNxshaAdapter(options = {}) {
 
             const body = { tmdbId: String(query.tmdbId), imdb_id: '', type, season, episode };
             const listStarted = Date.now();
-            const listed = await ask(origin, 'servers', body, query.signal, fetchImpl, requestTimeoutMs);
+            const listed = await ask(origin, 'servers', body, query.signal, fetchImpl, Math.min(SERVER_LIST_TIMEOUT_MS, requestTimeoutMs));
             const listMs = Date.now() - listStarted;
             if (!listed.payload) {
                 addDiagnostic(query, {
@@ -545,12 +561,32 @@ export function createNxshaAdapter(options = {}) {
             }
             if (serverList.lanes.length === 0) return { candidates: [] };
 
-            // There is intentionally no allowlist, lane-count cap, or title-history
-            // filter here. Promise.all asks every distinct advertised lane, while
-            // ask() bounds each request and the entire encrypted reply body.
+            // There is intentionally no allowlist or row-count slice here. Every
+            // distinct advertised lane is asked concurrently — but the whole
+            // fan-out shares one wall-clock budget. A lane whose turn starts with
+            // no meaningful time left is skipped and reported, and a lane whose
+            // request outlasts its remaining budget is aborted by its own ask(),
+            // so one hung upstream can never again hold the entire wave (and
+            // every source behind it) for the full per-request timeout.
+            const fanoutDeadline = Date.now() + Math.min(LANE_FANOUT_MS, Math.max(1000, requestTimeoutMs));
             const laneResults = await Promise.all(serverList.lanes.map(async (lane) => {
                 const started = Date.now();
-                const answer = await ask(origin, 'sources', { ...body, ex_lang: true, provider: lane }, query.signal, fetchImpl, requestTimeoutMs);
+                const remainingMs = fanoutDeadline - started;
+                if (remainingMs < 300) {
+                    return {
+                        lane,
+                        candidates: [],
+                        diagnostic: {
+                            adapter: 'source-3', lane, ok: false, ms: 0,
+                            detail: 'fanout-budget-spent', status: 'skipped-deadline', reason: 'fanout-deadline',
+                            advertised: true, duplicateAdvertisements: Math.max(0, (duplicateCounts.get(lane) ?? 1) - 1),
+                            rawRows: 0, candidateCount: 0, unlabelledRows: 0,
+                            multiAudioClaims: 0, duplicateRows: 0, crossLaneDuplicateRows: 0,
+                            languages: [], rejected: {}, rejectedRows: 0,
+                        },
+                    };
+                }
+                const answer = await ask(origin, 'sources', { ...body, ex_lang: true, provider: lane }, query.signal, fetchImpl, Math.min(requestTimeoutMs, remainingMs));
                 const ms = Date.now() - started;
                 const duplicateAdvertisements = Math.max(0, (duplicateCounts.get(lane) ?? 1) - 1);
                 if (!answer.payload) {

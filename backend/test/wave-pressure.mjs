@@ -135,7 +135,7 @@ try {
    globalThis.fetch=async input=>{const u=new URL(input);calls.push(u.searchParams.get('late'));return u.searchParams.has('late')?new Response('',{status:404}):Response.json({ok:true,sources:[{id:'fixture-fast-2:1',sourceId:'fixture-fast-2',fingerprint:'rescued',url:'/rescued',quality:'auto',audioTracks:[]}]});};
    q.scheduleLateSourceHydration(x=>x,true);
    await new Promise(r=>nativeSetTimeout(r,150));
-   assert.deepEqual(calls,['1','1','1','1','1',null],'lost wave gets one full fallback, not a per-source storm');
+   assert.deepEqual(calls,['1','1','1','1','1','1','1',null],'lost wave gets one full fallback, not a per-source storm');
    assert(q.sources.some(s=>s.fingerprint==='rescued'));
    q.lateHydrationToken++;
  } finally {globalThis.setTimeout=nativeSetTimeout;}

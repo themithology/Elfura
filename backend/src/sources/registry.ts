@@ -46,11 +46,24 @@ const resolveBudgetMs = () => {
 };
 /**
  * Candidate target for the shared verification batch. Work is spread across
- * the five approved adapters so a prolific language/server lane cannot starve
- * another source; liveness budgets, rather than a provider-specific cap, bound
- * the total work.
+ * the five approved adapters in proportion to how many lanes each one
+ * advertised, so a prolific language/server lane cannot starve another
+ * source — and, just as important, so a lane-heavy source cannot hide behind
+ * "not enough probes left" and flood the list with unexamined junk.
+ * Liveness budgets, rather than a provider-specific cap, bound the total work.
  */
-const VERIFY_BREADTH_TARGET = 84;
+const VERIFY_BREADTH_TARGET = 150;
+/** Never let a small-share source go entirely unprobed. */
+const MIN_ADAPTER_PROBES = 8;
+/** No single source may consume the whole probe batch. */
+const MAX_ADAPTER_PROBES = 48;
+/** Per-source cap on lanes that were never examined at all this request.
+ * Probed-but-unproven lanes (slow, throttled) are kept as before; this only
+ * bounds lanes nobody looked at, which is where dead junk used to enter. */
+const MAX_UNPROBED_LANES_PER_SOURCE = 6;
+/** Blackout rail: when a source proved nothing this request, keep a few
+ * unexamined lanes so the list never empties — but still bounded. */
+const MAX_BLACKOUT_LANES_PER_SOURCE = 16;
 /**
  * How many extra lanes one adapter may add in the coverage pass, beyond the
  * verified set. Verified lanes are not counted, so this only limits how much a
@@ -805,10 +818,21 @@ export class SourceRegistry {
                 }
                 return [...probeFirst, ...ordered];
             });
-            const breadth = Math.max(2, Math.floor(VERIFY_BREADTH_TARGET / Math.max(1, perAdapter.length)));
+            const totalLaneCount = perAdapter.reduce((sum, list) => sum + list.length, 0);
+            const breadths = perAdapter.map((list) => {
+                const lanes = list.length;
+                if (!lanes)
+                    return 0;
+                const share = totalLaneCount
+                    ? Math.round((VERIFY_BREADTH_TARGET * lanes) / totalLaneCount)
+                    : lanes;
+                const floor = Math.min(lanes, MIN_ADAPTER_PROBES);
+                const ceiling = Math.min(lanes, MAX_ADAPTER_PROBES);
+                return Math.min(ceiling, Math.max(floor, share));
+            });
             const tagged = [];
-            for (let i = 0; i < breadth; i += 1) {
-                for (let adapterIdx = 0; adapterIdx < perAdapter.length; adapterIdx += 1) {
+            for (let adapterIdx = 0; adapterIdx < perAdapter.length; adapterIdx += 1) {
+                for (let i = 0; i < breadths[adapterIdx]; i += 1) {
                     const cand = perAdapter[adapterIdx][i];
                     if (cand)
                         tagged.push({ ...cand, key: `${adapterIdx}::${cand.key}` });
@@ -838,6 +862,16 @@ export class SourceRegistry {
                 list.push({ ...vc, key: origKey });
                 byIdx.set(aIdx, list);
             }
+            const aliveByAdapter = new Map();
+            for (const vc of vFlat) {
+                if (!vc.measuredThisRequest?.alive)
+                    continue;
+                const sep = vc.key.indexOf('::');
+                const aIdx = Number(vc.key.slice(0, sep));
+                const adapter = ready[aIdx]?.adapter;
+                if (adapter)
+                    aliveByAdapter.set(adapter.id, (aliveByAdapter.get(adapter.id) ?? 0) + 1);
+            }
             return {
                 entries: ready.map((entry, idx) => ({
                     adapter: entry.adapter,
@@ -848,6 +882,8 @@ export class SourceRegistry {
                 verifiedLive: verifiedAliveCount,
                 vFlat,
                 probedDead,
+                probedUrls: new Set(tagged.map((taggedCandidate) => taggedCandidate.url)),
+                aliveByAdapter,
             };
         };
         // Verify what has arrived; unfinished providers stay in the late wave.
@@ -983,14 +1019,24 @@ export class SourceRegistry {
         // the last rail keeps a total verification blackout from emptying the list.
         {
             const seenUrls = new Set(candidateEntries.map((entry) => entry.candidate.url));
+            const probedUrls = verifiedBatch.probedUrls ?? new Set();
+            const aliveByAdapter = verifiedBatch.aliveByAdapter ?? new Map();
             let appended = 0;
             for (const slot of coverageSlots) {
                 if (!slot)
                     continue;
                 let added = 0;
-                const candidateLimit = slot.adapter.id === 'source-3' ? Number.POSITIVE_INFINITY : MAX_LANES_PER_SOURCE;
+                // Lanes nobody examined cost the viewer a dead click. A source
+                // that proved at least one lane this request earns only a small
+                // allowance of unexamined extras — the list must grow by WORKING
+                // lanes. A source that proved nothing earns the larger, still
+                // bounded blackout allowance below.
+                const unprobedLimit = (aliveByAdapter.get(slot.adapter.id) ?? 0) > 0
+                    ? MAX_UNPROBED_LANES_PER_SOURCE
+                    : MAX_BLACKOUT_LANES_PER_SOURCE;
+                let unprobedAdded = 0;
                 for (const cand of slot.result.candidates) {
-                    if (added >= candidateLimit)
+                    if (added >= MAX_LANES_PER_SOURCE)
                         break;
                     if (seenUrls.has(cand.url) || blockedByRuntime.has(cand.url))
                         continue;
@@ -1007,6 +1053,19 @@ export class SourceRegistry {
                     const aliveHere = measured?.alive || !!evidence?.alive;
                     if (runtimeGuardEnabled && aliveHere && !durationFits(durationHere, expectedRuntimeSec, runtimeToleranceSec))
                         continue;
+                    // A lane nobody examined is not proof of anything. Probed lanes
+                    // (verified, throttled, or merely slow) and remembered lanes are
+                    // kept; a bounded set of unexamined ones rides along so a fresh
+                    // catalogue still gets a chance to appear.
+                    const examined = aliveHere ||
+                        measured !== undefined ||
+                        probedUrls.has(cand.url) ||
+                        !!evidence;
+                    if (!examined) {
+                        if (unprobedAdded >= unprobedLimit)
+                            continue;
+                        unprobedAdded += 1;
+                    }
                     seenUrls.add(cand.url);
                     candidateEntries.push({ adapter: slot.adapter, candidate: cand });
                     added += 1;
@@ -1015,7 +1074,7 @@ export class SourceRegistry {
             }
             if (appended) {
                 console.info(`[elfura-resolve] ${params.type}/${params.tmdbId}: listed ${appended} extra lane(s) ` +
-                    `beyond the verified set (verified first; Source 3 uncapped, other sources capped at ${MAX_LANES_PER_SOURCE}).`);
+                    `behind the verified set (cap ${MAX_LANES_PER_SOURCE} per source; unexamined lanes bounded per source).`);
             }
         }
         // Close the list with wrong-length streams: they are real, they play, and

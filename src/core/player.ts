@@ -775,7 +775,7 @@ export class ElfuraPlayer {
   private scheduleLateSourceHydration(resolveOption: (opt: SourceOption) => SourceOption, partialUpdates = false, allowFallback = true): void {
     const token = ++this.lateHydrationToken;
     const cfg = this.input.config;
-    const delays = partialUpdates ? [1_200, 2_600, 5_000, 4_500, 5_000] : [1_200, 2_600, 5_000];
+    const delays = partialUpdates ? [1_200, 2_600, 5_000, 4_500, 5_000, 6_000, 9_000] : [1_200, 2_600, 5_000];
     let lastFailed = false;
     const run = async (attempt: number): Promise<void> => {
       if (token !== this.lateHydrationToken || this.destroyed) return;
