@@ -915,9 +915,22 @@ export class PlayerUI {
       this.unavailableScreen.dataset.visible = 'true';
     }, 20_000);
     // Bound genuine no-progress cases without calling a slow stream dead early.
-    this.loadingHardStopTimer = window.setTimeout(() => {
-      if (this.loadingActive || this.slowLoadingActive) this.player.cancelStartup();
-    }, 45000);
+    // A wall-clock cancel here used to murder attempts that were alive but
+    // slow — a failover chain cycles lanes every 10-25 s, so at 45 s it is
+    // routinely mid-switch and the viewer's next source never gets its turn.
+    // Only a wedged attempt (nothing moving for a long time) earns the kill;
+    // a live one keeps the "Taking longer than expected" notice up instead.
+    const armHardStop = (): void => {
+      this.loadingHardStopTimer = window.setTimeout(() => {
+        if (!this.loadingActive && !this.slowLoadingActive) return;
+        if (this.player.startupAttemptAlive()) {
+          armHardStop();
+          return;
+        }
+        this.player.cancelStartup();
+      }, 15_000);
+    };
+    this.loadingHardStopTimer = window.setTimeout(armHardStop, 45_000);
     this.loadingStatus.textContent = 'Finding the best available source…';
     this.syncStateArtwork(this.resolveDisplayMedia());
     this.startDvdBounce();

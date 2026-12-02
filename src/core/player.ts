@@ -300,6 +300,11 @@ export class ElfuraPlayer {
 
   private fatalCount = 0;
   private engineLoadSeq = 0;
+  /** Wall-clock of the last sign of life from the startup attempt: engine load,
+   * probe or language search. The startup deadline uses this to tell a wedged
+   * attempt (nothing has happened for a long time) from a healthy failover
+   * chain (lanes are loading one after another, 10-25 s each). */
+  private attemptPulseAt = 0;
   private initialAudioApplied = false;
   private desiredAudioLang: string | null = null;
   private audioSearchSeq = 0;
@@ -439,6 +444,18 @@ export class ElfuraPlayer {
     this.video.load();
     this.shell.dataset.buffering = 'false';
     if (!silent) this.emit('error', { code: 'all-sources-failed', message: 'Playback did not start in time' });
+  }
+
+  /** True while the current startup attempt still shows signs of life.
+   * A healthy attempt cycles through engine lanes every 10-25 s (startup
+   * watchdog, language probes), so a recent attempt pulse, an in-flight
+   * probe/search or a recovery sweep means the deadline must not cancel it —
+   * only a genuinely wedged attempt earns the hard stop. */
+  startupAttemptAlive(): boolean {
+    if (this.video.readyState >= 2) return true;
+    if (this.activeProbe) return true;
+    if (this.exhaustedRecoveryInFlight) return true;
+    return Date.now() - this.attemptPulseAt <= 25_000;
   }
 
   /**
@@ -1853,6 +1870,7 @@ export class ElfuraPlayer {
   }
 
   async load(url: string, typeHint?: string): Promise<void> {
+    this.attemptPulseAt = Date.now();
     const kind = (typeHint ?? this.input.config.type ?? 'auto') as string;
     const mappedKind = kind === 'mp4' ? 'native' : kind;
     const engine: EngineKind =
@@ -2192,6 +2210,7 @@ export class ElfuraPlayer {
     excludeIds = new Set<string>(),
   ): Promise<boolean> {
     const seq = ++this.audioSearchSeq;
+    this.attemptPulseAt = Date.now();
     const prevWorkingSource =
       this.currentSource && !this.isCandidateFailed(this.currentSource) && !excludeIds.has(this.currentSource.id)
         ? this.currentSource
@@ -2331,6 +2350,7 @@ export class ElfuraPlayer {
         if (!wave.length) continue;
 
         const { winners, failed, rejected } = await this.raceCandidatesBatch(wave, targetLang);
+        this.attemptPulseAt = Date.now();
         if (this.destroyed || this.audioSearchSeq !== seq) return false;
 
         for (const failedOption of failed) this.markCandidateFailed(failedOption);
@@ -3838,6 +3858,7 @@ export class ElfuraPlayer {
    */
   private recoverExhaustedSources(): void {
     if (this.exhaustedRecoveryInFlight) return;
+    this.attemptPulseAt = Date.now();
     const cfg = this.input.config;
     const terminal = () => {
       if (this.destroyed) return;
