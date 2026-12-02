@@ -59,8 +59,8 @@ jobs:
       - run: node backend/test/mp4-transient-coverage.mjs
       - run: ELFURA_RAM_CACHE=off node backend/test/mp4-transient-coverage.mjs
       - run: ELFURA_RAM_CACHE=off node backend/test/wave-pressure.mjs
-      - name: Stress the media-to-resolver HTTP path with 1000 synthetic viewers
-        run: ELFURA_RAM_CACHE=off ELFURA_PRESSURE_VIEWERS=1000 node backend/test/wave-http-pressure.mjs
+      - name: Stress the single-server deployment with 1000 synthetic viewers
+        run: ELFURA_PRESSURE_TOPOLOGY=single ELFURA_RAM_CACHE=off ELFURA_PRESSURE_VIEWERS=1000 node backend/test/wave-http-pressure.mjs
       - run: node backend/test/resolver-balance-package.mjs
       - run: node backend/test/timeout-ladder.mjs
       - run: node backend/test/standing-rules.mjs
