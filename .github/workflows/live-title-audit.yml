@@ -1,0 +1,141 @@
+name: live title audit
+
+# Real-network audit for any title. Three independent views of "why won't it play":
+#   1. source-selftest  - every adapter asked directly, candidates + timings
+#   2. live-sources     - real media bytes fetched through the real relay, per source
+#   3. production-playback-audit (browser) - what the live embed actually does today
+# Never prints tokens, raw media URLs, or provider headers.
+on:
+  workflow_dispatch:
+    inputs:
+      search:
+        description: 'TMDB search query'
+        default: 'Ramayana'
+        required: true
+      type:
+        description: 'movie or tv'
+        default: 'movie'
+        required: true
+      year:
+        description: 'release year filter'
+        default: '2026'
+      tmdb:
+        description: 'explicit TMDB id (skips search)'
+        default: ''
+  push:
+    paths:
+      - '.github/workflows/live-title-audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+
+      - name: Resolve TMDB id
+        id: tmdb
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SEARCH: ${{ github.event.inputs.search || 'Ramayana' }}
+          YEAR: ${{ github.event.inputs.year || '2026' }}
+          TYPE: ${{ github.event.inputs.type || 'movie' }}
+          EXPLICIT: ${{ github.event.inputs.tmdb || '' }}
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const explicit = String(process.env.EXPLICIT || '').trim();
+          if (explicit) {
+            if (!/^\d{1,12}$/.test(explicit)) throw new Error('tmdb input must be numeric');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${explicit}\n`);
+            console.log(`[tmdb] using explicit id ${explicit}`);
+            process.exit(0);
+          }
+          const key = process.env.TMDB_API_KEY;
+          if (!key) throw new Error('TMDB_API_KEY secret is empty; pass tmdb=<id> explicitly');
+          const kind = process.env.TYPE === 'tv' ? 'tv' : 'movie';
+          const year = String(process.env.YEAR || '').trim();
+          const url = new URL(`https://api.themoviedb.org/3/search/${kind}`);
+          url.searchParams.set('query', process.env.SEARCH);
+          url.searchParams.set('api_key', key);
+          url.searchParams.set('include_adult', 'true');
+          if (year) url.searchParams.set(kind === 'tv' ? 'first_air_date_year' : 'year', year);
+          const res = await fetch(url);
+          const data = await res.json();
+          const results = Array.isArray(data.results) ? data.results : [];
+          for (const r of results.slice(0, 10)) {
+            const name = r.title ?? r.name ?? '?';
+            const when = (r.release_date ?? r.first_air_date ?? '????').slice(0, 4);
+            console.log(`[tmdb] candidate ${r.id} | ${when} | ${name} | popularity=${r.popularity}`);
+          }
+          const wanted = String(process.env.SEARCH).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 3);
+          const scored = results.map(r => {
+            const name = String(r.title ?? r.name ?? '').toLowerCase();
+            const score = wanted.filter(w => name.includes(w)).length;
+            const date = r.release_date ?? r.first_air_date ?? '';
+            return { r, score, yearMatch: year ? date.startsWith(year) : true };
+          });
+          scored.sort((a, b) => Number(b.yearMatch) - Number(a.yearMatch) || b.score - a.score);
+          const pick = scored[0]?.r;
+          if (!pick) throw new Error('no TMDB match; pass tmdb=<id> explicitly');
+          console.log(`[tmdb] selected ${pick.id} (${pick.title ?? pick.name})`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${pick.id}\n`);
+          EOF
+
+      - name: Self-test every adapter (candidates + timings)
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          ELFURA_SECRET: ci-live-audit-secret
+          ELFURA_SELF_TEST: '0'
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          ELFURA_RESOLVE_BUDGET_MS: '20000'
+          RESOLVE_TIMEOUT_MS: '20000'
+          TMDB_TIMEOUT_MS: '8000'
+        run: node scripts/source-selftest.mjs "${{ github.event.inputs.type || 'movie' }}" "${{ steps.tmdb.outputs.id }}"
+
+      - name: Live relay-byte audit (all sources through the real relay)
+        continue-on-error: true
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: live-audit-only-not-a-production-secret
+          RELAY_MODE: hybrid
+          ELFURA_RESOLVE_BUDGET_MS: '25000'
+          RESOLVE_TIMEOUT_MS: '22000'
+          TMDB_TIMEOUT_MS: '8000'
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          AUDIT_TYPE: ${{ github.event.inputs.type || 'movie' }}
+          AUDIT_TMDB: ${{ steps.tmdb.outputs.id }}
+          AUDIT_TITLE: ${{ github.event.inputs.search || 'Ramayana' }}
+          AUDIT_SOURCES: source-1,source-2,source-3,source-4,combined
+          AUDIT_MAX_RESOLVE_MS: '30000'
+          AUDIT_REQUIRE_MULTI_LANG: '0'
+          AUDIT_REQUIRE_ALL_OPTIONS: '0'
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/live-audit-report.md
+        run: node backend/test/live-sources.mjs
+
+      - name: Upload live audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-title-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/live-audit-report.md
+          if-no-files-found: ignore
+
+      - name: Install browser probe deps
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+
+      - name: Production embed probe (what viewers see right now)
+        continue-on-error: true
+        env:
+          TEST_PATH: ${{ github.event.inputs.type || 'movie' }}/${{ steps.tmdb.outputs.id }}
+        run: node backend/test/production-playback-audit.mjs
