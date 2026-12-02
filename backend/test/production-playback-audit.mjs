@@ -72,6 +72,8 @@ try {
     await page.waitForTimeout(10000);
     const snap = await page.evaluate(() => { const p = window.__elfura.player, v = p.video; return { time: v.currentTime, ready: v.readyState, source: p.currentSource?.id, sourceGroup: p.currentSource?.sourceId, failed: [...p.failedSourceIds], desired: p.desiredAudioLang, probe: !!p.activeProbe, searchSeq: p.audioSearchSeq, watchdog: !!p.startupWatchdogTimer, loading: document.querySelector('.elf-loading-screen')?.dataset.visible, unavailable: document.querySelector('.elf-unavailable-screen')?.dataset.visible }; });
     notice('Probe', `poll=${i} ${JSON.stringify(snap).slice(0, 800)}`);
+    const failures = events.filter(e => (e.status >= 400 || e.kind === 'failed')).slice(-8);
+    notice('Probe', `errs@${i} ${JSON.stringify(failures).slice(0, 850)}`);
   }
   const after = await page.evaluate(() => { const p = window.__elfura.player, v = p.video; return { time: v.currentTime, ready: v.readyState, network: v.networkState, paused: v.paused, source: p.currentSource && { id: p.currentSource.sourceId, type: p.currentSource.type, multi: p.currentSource.multiAudio }, error: v.error?.code, loading: document.querySelector('.elf-loading-status')?.textContent, body: document.body.innerText.slice(0, 300) }; });
   notice('Probe', `after time=${after.time} ready=${after.ready} source=${JSON.stringify(after.source)} err=${after.error ?? 'none'} body=${JSON.stringify(String(after.body).slice(0, 200))}`);

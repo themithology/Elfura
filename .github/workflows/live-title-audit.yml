@@ -203,3 +203,5 @@ jobs:
         run: node backend/test/production-playback-audit.mjs
 
 # Retrigger: embed probe instrumentation (12480d2).
+
+# Retrigger: per-poll failure flush (errs@N lines).
