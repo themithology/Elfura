@@ -57,54 +57,58 @@ jobs:
         run: node scripts/verify-hls-replay.mjs .fast/ports/dist.backend.relay.rewriteHlsCore/recordings.jsonl $PWD/native/fast-relay/elfura-fast.linux-x64-gnu.node
 
   artifacts:
-    runs-on: ubuntu-22.04 # glibc 2.35 — the shipped binding must load on Debian 12 (glibc 2.36)
+    # glibc 2.35 — the shipped binding must load on Debian 12 (glibc 2.36)
+    runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
       - name: Build gnu binding
         run: cargo build --release
         working-directory: native/elfura-fast
-      - name: Install musl libc + gcc
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
+      - name: Stage gnu binding
+        run: cp native/elfura-fast/target/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-gnu.node
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elfura-fast-linux-x64-gnu
+          path: native/fast-relay/elfura-fast.linux-x64-gnu.node
+          retention-days: 90
+
+  artifacts-musl:
+    # musl targets reject cdylib with the default static CRT and ubuntu's
+    # musl-gcc lacks a discoverable dynamic libgcc_s — build natively on Alpine.
+    runs-on: ubuntu-22.04
+    container: alpine:3.22
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: apk add --no-cache rust cargo musl-dev gcc
       - name: Build musl binding
         working-directory: native/elfura-fast
         env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           # cdylib is only offered by x86_64-unknown-linux-musl with dynamic CRT
           RUSTFLAGS: -C target-feature=-crt-static
         run: |
-          cargo build --release --target x86_64-unknown-linux-musl > /tmp/musl-build.log 2>&1 || {
+          cargo build --release > /tmp/musl-build.log 2>&1 || {
             rc=$?
-            echo "::error title=musl-build::cargo exited with $rc — diagnostics follow";
-            sed 's/\x1b\[[0-9;]*m//g' /tmp/musl-build.log | grep -m10 -E 'undefined|cannot find|reference|crti|crt1|ld:|collect2|error' | while IFS= read -r line; do
+            sed 's/\x1b\[[0-9;]*m//g' /tmp/musl-build.log | grep -m10 -E 'undefined|cannot find|reference|ld:|collect2|error' | while IFS= read -r line; do
               esc=${line//%/%25}; esc=${esc//$'\n'/ }; esc=${esc//$'\r'/ }
               echo "::error title=musl-build::${esc:0:200}";
             done;
             exit $rc
           }
-      - name: Stage bindings
-        run: |
-          cp native/elfura-fast/target/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-gnu.node
-          cp native/elfura-fast/target/x86_64-unknown-linux-musl/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-musl.node
-          ls -la native/fast-relay/
+      - name: Stage musl binding
+        run: cp native/elfura-fast/target/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-musl.node
       - uses: actions/upload-artifact@v4
         with:
-          name: elfura-fast-native-bindings
-          path: |
-            native/fast-relay/index.js
-            native/fast-relay/package.json
-            native/fast-relay/elfura-fast.linux-x64-gnu.node
-            native/fast-relay/elfura-fast.linux-x64-musl.node
+          name: elfura-fast-linux-x64-musl
+          path: native/fast-relay/elfura-fast.linux-x64-musl.node
           retention-days: 90
 
   zip:
     if: github.event_name == 'workflow_dispatch'
-    needs: [verify, artifacts]
+    needs: [verify, artifacts, artifacts-musl]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -116,8 +120,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - uses: actions/download-artifact@v4
         with:
-          name: elfura-fast-native-bindings
+          pattern: elfura-fast-linux-x64-*
           path: native/fast-relay
+          merge-multiple: true
       - run: npm run build
       - run: python3 scripts/build-pterodactyl-zip.py
       - run: python3 scripts/test-pterodactyl-zip.py
