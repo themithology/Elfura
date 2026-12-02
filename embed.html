@@ -11,14 +11,29 @@
     <meta name="referrer" content="no-referrer-when-downgrade" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- Font styling is optional: a third-party font response must never block
+         the iframe's first paint or the player bootstrap. -->
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
     <title>Elfura Player</title>
     <style>
-      html, body { margin: 0; height: 100%; background: #000; }
+      html, body { margin: 0; height: 100%; background: #0a0c12; }
       #player { position: fixed; inset: 0; }
+      /* Visible before modules/CSS arrive; the mounted .elf-shell replaces it. */
+      #player:empty {
+        display: grid;
+        place-items: center;
+        color: rgba(255, 255, 255, 0.78);
+        background: radial-gradient(circle at 30% 25%, rgba(38, 44, 66, 0.95), rgba(8, 10, 16, 0.98) 70%), #0a0c12;
+        font: 600 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      #player:empty::after { content: "Loading player…"; }
     </style>
   </head>
   <body>

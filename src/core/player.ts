@@ -1828,11 +1828,11 @@ export class ElfuraPlayer {
 
     this.armStartupWatchdog(this.currentSource?.id);
     const onEngineError = () => {
-      if (!this.destroyed && loadSeq === this.engineLoadSeq) this.handleFatal('engine-load', url, true);
+      if (!this.destroyed && loadSeq === this.engineLoadSeq) this.handleFatal('engine-load', true);
     };
     if (engine === 'hls') void this.loadHls(url, loadSeq).catch(onEngineError);
     else if (engine === 'dash') void this.loadDash(url, loadSeq).catch(onEngineError);
-    else this.loadNative(url);
+    else this.loadNative(url, loadSeq);
 
     this.applyInitialPrefs();
   }
@@ -3141,6 +3141,9 @@ export class ElfuraPlayer {
 
   private teardownEngine(): void {
     this.clearStartupWatchdog();
+    // Native media uses a property handler (rather than an engine instance), so
+    // explicitly detach it before replacing that resource with another engine.
+    this.video.onerror = null;
     this.hls?.destroy();
     this.hls = null;
     if (this.dash) {
@@ -3241,10 +3244,11 @@ export class ElfuraPlayer {
     if (!Hls.isSupported()) {
       if (this.video.canPlayType('application/vnd.apple.mpegurl')) {
         this.engineKind = 'native';
-        this.loadNative(url);
+        this.loadNative(url, loadSeq);
       } else {
-        this.activeProbe?.settle({ ok: false, loadFailed: true });
-        this.emit('error', { code: 'hls-unsupported', message: 'No MSE and no native HLS' });
+        // This stream cannot play in this browser, but another source may use a
+        // supported format. Treat it like a failed lane and keep failover moving.
+        this.handleFatal('hls-unsupported', true);
       }
       return;
     }
@@ -3264,7 +3268,7 @@ export class ElfuraPlayer {
           const prefix = await this.readHlsManifestPrefix(response);
           if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
           if (hlsHevcDefinitelyUnsupported(prefix, mime => this.supportsMimeType(mime, 'mse'))) {
-            this.handleFatal('unsupported-video-codec', url, true);
+            this.handleFatal('unsupported-video-codec', true);
             return;
           }
         } else {
@@ -3308,7 +3312,7 @@ export class ElfuraPlayer {
           return !hlsCodecSetIsHevcOnly(codecSet) || this.supportsHevc(codecSet);
         });
       if (!hasPlayableCodec) {
-        this.handleFatal(Hls.ErrorTypes.MEDIA_ERROR, url, true);
+        this.handleFatal(Hls.ErrorTypes.MEDIA_ERROR, true);
         return;
       }
 
@@ -3441,7 +3445,7 @@ export class ElfuraPlayer {
       const unrecoverableCodec =
         details === 'bufferAddCodecError' || details === 'manifestIncompatibleCodecsError';
       if (unrecoverableCodec) {
-        this.handleFatal(data.type, url, true);
+        this.handleFatal(data.type, true);
         return;
       }
 
@@ -3452,12 +3456,12 @@ export class ElfuraPlayer {
       ) {
         startupFragErrors++;
         if (startupFragErrors >= 2) {
-          this.handleFatal(data.type, url, true);
+          this.handleFatal(data.type, true);
           return;
         }
       }
       if (!data.fatal) return;
-      this.handleFatal(data.type, url, false);
+      this.handleFatal(data.type, false);
     });
 
     hls.loadSource(this.decorate(url));
@@ -3490,7 +3494,7 @@ export class ElfuraPlayer {
         if (response.ok) {
           const text = await response.text();
           if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
-          if (this.dashHasDefinitelyUnsupportedHevc(text)) { this.handleFatal('unsupported-video-codec', url, true); return; }
+          if (this.dashHasDefinitelyUnsupportedHevc(text)) { this.handleFatal('unsupported-video-codec', true); return; }
         } else {
           await response.body?.cancel().catch(() => {});
         }
@@ -3571,23 +3575,42 @@ export class ElfuraPlayer {
     });
 
     player.on(Dash.events.ERROR, (e: { error?: unknown; message?: string }) => {
-      if (this.activeProbe) {
-        this.activeProbe.settle({ ok: false, loadFailed: true });
-        return;
-      }
-      this.emit('error', { code: 'dash-error', message: e.message ?? String(e.error ?? 'unknown') });
-      this.failover();
+      this.handleDashError(player, loadSeq, e);
     });
 
     player.initialize(this.video, this.decorate(url), false);
     void this.handleAutoplay();
   }
 
-  private loadNative(url: string): void {
+  private handleDashError(
+    player: MediaPlayerClass,
+    loadSeq: number,
+    event: { error?: unknown; message?: string },
+  ): void {
+    // Dash.js may finish reporting an old manifest/segment error after failover.
+    // Ignore it unless this exact player instance still owns the active load.
+    if (this.destroyed || this.dash !== player || loadSeq !== this.engineLoadSeq) return;
+    // Timed-text errors do not make the video stream unplayable.
+    if (event?.error === 'cc') return;
+    if (this.activeProbe) {
+      this.activeProbe.settle({ ok: false, loadFailed: true });
+      return;
+    }
+    const error = event?.error;
+    const code = error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? 'unknown')
+      : typeof error === 'string' ? error : 'unknown';
+    this.reportSourceFailure('dash', code);
+    this.failover();
+  }
+
+  private loadNative(url: string, loadSeq = this.engineLoadSeq): void {
+    if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
     const probe = this.activeProbe;
     if (probe && this.currentSource?.id === probe.opt.id) {
       const onLoaded = () => {
         this.video.removeEventListener('loadedmetadata', onLoaded);
+        if (this.destroyed || loadSeq !== this.engineLoadSeq || this.activeProbe?.seq !== probe.seq) return;
         if (matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0 || probe.opt.multiAudio) {
           probe.settle({ ok: true });
         } else {
@@ -3596,15 +3619,27 @@ export class ElfuraPlayer {
       };
       this.video.addEventListener('loadedmetadata', onLoaded, { once: true });
     }
-    this.video.src = this.decorate(url);
+    // Install the handler before assigning src. Replacing a native source can
+    // dispatch a delayed MEDIA_ERR_ABORTED for the old request.
     this.video.onerror = () => {
+      if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
+      const mediaError = this.video.error;
+      // Source replacement, teardown, and user cancellation are not evidence
+      // that the newly selected stream is broken.
+      if (mediaError?.code === 1) {
+        if (probe && this.activeProbe?.seq === probe.seq) {
+          probe.settle({ ok: false, loadFailed: false });
+        }
+        return;
+      }
       if (this.activeProbe) {
         this.activeProbe.settle({ ok: false, loadFailed: true });
         return;
       }
-      this.emit('error', { code: 'native-error', message: this.video.error?.message ?? 'media error' });
+      this.reportSourceFailure('native', String(mediaError?.code ?? 'unknown'));
       this.failover();
     };
+    this.video.src = this.decorate(url);
     void this.handleAutoplay();
   }
 
@@ -3657,7 +3692,7 @@ export class ElfuraPlayer {
     }
   }
 
-  private handleFatal(type: string, url: string, immediateFailover = false): void {
+  private handleFatal(type: string, immediateFailover = false): void {
     if (this.activeProbe) {
       this.activeProbe.settle({ ok: false, loadFailed: true });
       return;
@@ -3674,8 +3709,18 @@ export class ElfuraPlayer {
         return;
       }
     }
-    this.emit('error', { code: 'fatal', type, fatalCount: this.fatalCount, url });
+    // This is fatal to one engine/source, not necessarily to the playback. Keep
+    // per-lane diagnostics in debug mode; terminal failure is reported only after
+    // normal source failover and recovery are exhausted.
+    const engine = this.engineKind === 'dash' || this.engineKind === 'native' ? this.engineKind : 'hls';
+    this.reportSourceFailure(engine, String(type));
     this.failover();
+  }
+
+  private reportSourceFailure(engine: 'hls' | 'dash' | 'native', code: string): void {
+    if (!this.input.config.debug) return;
+    const sourceId = this.currentSource?.sourceId ?? 'direct';
+    console.warn(`[elfura-player] ${engine} lane ${sourceId} failed (code=${code.slice(0, 48)}); trying fallback`);
   }
 
   /** Re-resolve groups once when startup exhausts the early bounded result.

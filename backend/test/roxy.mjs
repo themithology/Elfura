@@ -42,7 +42,7 @@ try {
  assert.equal((await call('/roxy/api/proxies',{headers:{Cookie:cookie}})).status,404);
  assert.equal((await call('/roxy/api/relay',{headers:{Cookie:cookie}})).status,404);
  res=await call('/roxy/api/overview',{headers:{Cookie:cookie}});let d=await res.json();assert.equal(d.playsToday,0);assert.equal(d.hours.length,72);
- res=await call('/embed/movie/872585',{headers:{Referer:'https://example.com/article?private=yes'}});const html=await res.text();const boot=JSON.parse(html.match(/window\.__ELFURA_BOOT__=(.*?);<\/script>/)[1]);assert.ok(boot.analyticsTicket);
+ res=await call('/embed/movie/872585',{headers:{Referer:'https://example.com/article?private=yes'}});const html=await res.text();const boot=JSON.parse(html.match(/window\.__ELFURA_BOOT__=(.*?);<\/script>/)[1]);assert.match(html,/media="print"/,'optional remote fonts must not block iframe rendering');assert.match(html,/#player:empty::after/,'the embed paints a local loading placeholder before JS mounts');assert.ok(boot.pltoken,'SSR embeds receive a playback token before the player mounts');assert.ok(boot.nonce,'SSR embeds receive the envelope nonce before the player mounts');assert.ok(boot.analyticsTicket);
  assert.equal((await post('/api/v1/analytics',{ticket:boot.analyticsTicket,event:'play',title:'Jawan'})).status,200);
  await post('/api/v1/analytics',{ticket:boot.analyticsTicket,event:'heartbeat',title:'Jawan'});await post('/api/v1/analytics',{ticket:boot.analyticsTicket,event:'failure'});await post('/api/v1/analytics',{ticket:boot.analyticsTicket,event:'failure'});
  assert.equal((await post('/api/v1/analytics',{ticket:boot.analyticsTicket+'x',event:'play'})).status,400);

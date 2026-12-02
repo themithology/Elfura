@@ -267,4 +267,141 @@ function makeVideo() {
   failing.destroy();
 }
 
-console.log('HLS, DASH, and sidecar audio selection wait for engine/media confirmation.');
+function makeEngineErrorPlayer(loadSeq = 1) {
+  const video = Object.assign(makeVideo(), { src: '', error: null, onerror: null });
+  const player = Object.create(ElfuraPlayer.prototype);
+  Object.assign(player, {
+    video,
+    engineLoadSeq: loadSeq,
+    destroyed: false,
+    activeProbe: null,
+    currentSource: { id: 'fixture-native', sourceId: 'source-1' },
+    input: { config: { debug: false, autoplay: false } },
+    emittedEvents: [],
+    failoverCount: 0,
+    decorate(url) { return url; },
+    handleAutoplay() {},
+    failover() { this.failoverCount += 1; },
+    emit(event, payload) { this.emittedEvents.push({ event, payload }); },
+  });
+  return player;
+}
+
+// A native error can arrive after the source has been replaced. It must not
+// poison the new source; MEDIA_ERR_ABORTED is an expected cancellation, not a
+// failed stream. A real current error still enters normal failover silently.
+{
+  const player = makeEngineErrorPlayer();
+  player.loadNative('https://media.example/first.mp4', 1);
+  const firstErrorHandler = player.video.onerror;
+  player.engineLoadSeq = 2;
+  player.currentSource = { id: 'fixture-next', sourceId: 'source-2' };
+  player.video.error = { code: 3, message: 'stale decode error' };
+  firstErrorHandler();
+  assert.equal(player.failoverCount, 0, 'stale native error must not fail the current source');
+  assert.equal(player.emittedEvents.length, 0);
+
+  const teardown = makeEngineErrorPlayer();
+  teardown.loadNative('https://media.example/teardown.mp4', 1);
+  teardown.engineLoadSeq = 2;
+  teardown.clearStartupWatchdog = () => {};
+  teardown.hls = null;
+  teardown.dash = null;
+  teardown.externalAudio = { deactivate() {} };
+  teardown.audioTracks = [];
+  teardown.subtitleTracks = [];
+  teardown.qualityLevels = [];
+  teardown.currentAudio = null;
+  teardown.currentSubtitle = null;
+  teardown.cues = [];
+  teardown.renderer = { setCues() {} };
+  teardown.teardownEngine();
+  assert.equal(teardown.video.onerror, null, 'engine teardown must remove native handlers');
+
+  const aborted = makeEngineErrorPlayer();
+  aborted.loadNative('https://media.example/aborted.mp4', 1);
+  aborted.video.error = { code: 1, message: 'aborted by source replacement' };
+  aborted.video.onerror();
+  assert.equal(aborted.failoverCount, 0, 'MEDIA_ERR_ABORTED must not start another failover');
+  assert.equal(aborted.emittedEvents.length, 0);
+
+  const current = makeEngineErrorPlayer();
+  current.loadNative('https://media.example/current.mp4', 1);
+  current.video.error = { code: 3, message: 'decode error' };
+  current.video.onerror();
+  assert.equal(current.failoverCount, 1, 'a genuine current native failure must still fail over');
+  assert.equal(current.emittedEvents.length, 0, 'recoverable lane errors are not terminal player errors');
+}
+
+// Dash.js can report errors asynchronously after reset; only the owning engine
+// may fail over, and timed-text failures must never take down video playback.
+{
+  const player = makeEngineErrorPlayer(4);
+  const activeDash = {};
+  player.dash = activeDash;
+  player.handleDashError(activeDash, 3, { error: { code: 500 } });
+  assert.equal(player.failoverCount, 0, 'stale DASH engine errors are ignored');
+  player.handleDashError(activeDash, 4, { error: 'cc', message: 'caption parse error' });
+  assert.equal(player.failoverCount, 0, 'timed-text errors do not fail over video');
+  player.handleDashError(activeDash, 4, { error: { code: 500 }, message: 'manifest request failed' });
+  assert.equal(player.failoverCount, 1, 'a current DASH playback error still fails over');
+  assert.equal(player.emittedEvents.length, 0, 'recoverable DASH errors are not terminal player errors');
+}
+
+// Artwork is decorative and must not gate playback resolution. Keep the art
+// response pending while the playback endpoint completes; normal SSR iframe
+// boot data already has a token, so this also proves that path skips /session.
+{
+  const previousFetch = globalThis.fetch;
+  const windowRef = globalThis.window;
+  windowRef.location = { href: 'https://embed.example/embed/movie/550' };
+  const calls = [];
+  let finishArtwork;
+  try {
+    globalThis.fetch = (url) => {
+      const path = new URL(String(url)).pathname;
+      calls.push(path);
+      if (path === '/api/v1/art') {
+        return new Promise((resolve) => { finishArtwork = resolve; });
+      }
+      assert.equal(path, '/api/v1/playback');
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, sources: [] }),
+      });
+    };
+
+    const player = Object.create(ElfuraPlayer.prototype);
+    Object.assign(player, {
+      input: { config: { tmdb: '550', mediaType: 'movie', pltoken: 'ssr-token', nonce: 'ssr-nonce' } },
+      shell: { dataset: {} },
+      destroyed: false,
+      resolveGeneration: 0,
+      episodeGeneration: 0,
+      desiredAudioLang: null,
+      emittedEvents: [],
+      emit(event, payload) { this.emittedEvents.push({ event, payload }); },
+    });
+
+    await player.resolveFromBackend();
+    assert.deepEqual(calls, ['/api/v1/art', '/api/v1/playback']);
+    assert.equal(player.shell.dataset.buffering, 'false');
+    assert.ok(player.emittedEvents.some(({ event, payload }) => event === 'error' && payload.code === 'no-sources'));
+    finishArtwork({ ok: false });
+  } finally {
+    globalThis.fetch = previousFetch;
+    delete windowRef.location;
+  }
+}
+
+// Fatal engine errors are source-local until failover and recovery are exhausted.
+{
+  const player = makeEngineErrorPlayer();
+  player.HlsClass = { ErrorTypes: { MEDIA_ERROR: 'mediaError', NETWORK_ERROR: 'networkError' } };
+  player.handleFatal('codecError', true);
+  assert.equal(player.failoverCount, 1);
+  assert.equal(player.emittedEvents.length, 0, 'HLS fatal event is not advertised as a terminal player error');
+}
+
+console.log('Artwork remains non-blocking; HLS/DASH/native failures are source-scoped and stale/cancelled errors cannot trigger extra failover.');
