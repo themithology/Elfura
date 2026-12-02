@@ -82,8 +82,11 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust toolchain
-        run: apk add --no-cache rust cargo musl-dev gcc
+      - name: Install Rust toolchain (rustup, current stable)
+        run: |
+          apk add --no-cache curl gcc musl-dev build-base
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Build musl binding
         working-directory: native/elfura-fast
         env:
