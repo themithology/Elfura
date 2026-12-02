@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Elfura \u2014 a small, fast, embeddable HLS/DASH player with multi-audio, customisable subtitles, and a zero-disk uniform TMDB streaming backend.",
+  "description": "Elfura — a small, fast, embeddable HLS/DASH player with multi-audio, customisable subtitles, and a zero-disk uniform TMDB streaming backend.",
   "scripts": {
     "dev": "vite",
     "dev:backend": "tsc -p backend/tsconfig.json --watch",
@@ -22,10 +22,13 @@
     "test:active-sources": "npm run build:backend && node --experimental-strip-types backend/test/playback-analytics.mjs && node backend/test/approved-source-contract.mjs && node backend/test/multimovies-source-contract.mjs && node backend/test/multimovies-research-utils.mjs && node backend/test/public-upstream-fetch.mjs && node backend/test/language-label-extraction.mjs && node backend/test/nxsha-lane-accounting.mjs && node backend/test/source3-language-recovery.mjs && node backend/test/nxsha-referer-fallback.mjs && node backend/test/animesalt-source-contract.mjs && node backend/test/roxy.mjs"
   },
   "devDependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@sparticuz/chromium": "^158.0.0",
     "@types/node": "^22.20.5",
     "dashjs": "^5.1.1",
     "esbuild": "^0.28.2",
     "hls.js": "^1.6.15",
+    "playwright-core": "^1.65.2",
     "typescript": "^5.9.3",
     "vite": "^7.1.9"
   },
