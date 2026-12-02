@@ -614,6 +614,10 @@ export class SourceRegistry {
             this.pruneFinishedLate();
         }
         const currentWave = wave;
+        // Revision as of the moment wave entries were read into `slots`. A response
+        // assembled from this state is only valid for that exact revision; if the
+        // wave moves while we are verifying/sealing, do not cache the result.
+        const waveRevisionAtRead = currentWave?.revision ?? 0;
         // A late poll re-seals every ticket and re-sorts every lane. If the wave
         // has not moved since it last answered, that work is identical for every
         // viewer — reuse it instead of melting the CPU during peak traffic.
@@ -621,7 +625,7 @@ export class SourceRegistry {
             ? `${lateKey}|lang=${params.preferredLang ?? ''}|source=${params.sourceId ?? ''}|adapters=${activeAdapters.map((adapter) => adapter.id).join('+')}`
             : null;
         if (lateCacheKey) {
-            const revision = currentWave?.revision ?? 0;
+            const revision = waveRevisionAtRead;
             const cached = this.lateResponseCache.get(lateCacheKey);
             if (cached && cached.revision === revision && Date.now() < cached.expiresAt) {
                 this.lateResponseCache.delete(lateCacheKey);
@@ -637,13 +641,17 @@ export class SourceRegistry {
         const rememberLateResponse = (value) => {
             if (!lateCacheKey)
                 return;
+            // The wave moved while this response was being assembled; caching it
+            // tagged with the new revision would serve stale entries forever.
+            if ((currentWave?.revision ?? 0) !== waveRevisionAtRead)
+                return;
             if (this.lateResponseCache.size >= MAX_LATE_RESPONSE_ENTRIES) {
                 const oldest = this.lateResponseCache.keys().next().value;
                 if (oldest !== undefined)
                     this.lateResponseCache.delete(oldest);
             }
             this.lateResponseCache.set(lateCacheKey, {
-                revision: currentWave?.revision ?? 0,
+                revision: waveRevisionAtRead,
                 expiresAt: Date.now() + LATE_RESPONSE_TTL_MS,
                 value,
             });
