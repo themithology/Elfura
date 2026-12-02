@@ -62,40 +62,64 @@ jobs:
             process.exit(0);
           }
           const key = process.env.TMDB_API_KEY;
-          if (!key) fail('TMDB_API_KEY secret is empty; pass tmdb=<id> explicitly');
           const kind = process.env.TYPE === 'tv' ? 'tv' : 'movie';
           const year = String(process.env.YEAR || '').trim();
-          const url = new URL(`https://api.themoviedb.org/3/search/${kind}`);
-          url.searchParams.set('query', process.env.SEARCH);
-          url.searchParams.set('api_key', key);
-          url.searchParams.set('include_adult', 'true');
-          if (year) url.searchParams.set(kind === 'tv' ? 'first_air_date_year' : 'year', year);
-          let data;
-          try {
-            const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-            const text = await res.text();
-            console.log(`[tmdb] HTTP ${res.status}, ${text.length} bytes`);
-            data = JSON.parse(text);
-          } catch (err) {
-            fail(`TMDB search failed: ${err?.name ?? 'error'}`);
+          const pickFromResults = (results) => {
+            const wanted = String(process.env.SEARCH).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 3);
+            const scored = results.map(r => {
+              const name = String(r.title ?? r.name ?? r.label ?? '').toLowerCase();
+              const score = wanted.filter(w => name.includes(w)).length;
+              const date = r.release_date ?? r.first_air_date ?? r.when ?? '';
+              return { r, score, yearMatch: year ? String(date).startsWith(year) : true };
+            });
+            scored.sort((a, b) => Number(b.yearMatch) - Number(a.yearMatch) || b.score - a.score);
+            return scored[0]?.r;
+          };
+          let pick;
+          if (key) {
+            const url = new URL(`https://api.themoviedb.org/3/search/${kind}`);
+            url.searchParams.set('query', process.env.SEARCH);
+            url.searchParams.set('api_key', key);
+            url.searchParams.set('include_adult', 'true');
+            if (year) url.searchParams.set(kind === 'tv' ? 'first_air_date_year' : 'year', year);
+            try {
+              const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+              const text = await res.text();
+              console.log(`[tmdb] HTTP ${res.status}, ${text.length} bytes`);
+              const data = JSON.parse(text);
+              if (data?.status_message) console.log(`[tmdb] api message: ${data.status_message}`);
+              const results = Array.isArray(data?.results) ? data.results : [];
+              for (const r of results.slice(0, 10)) {
+                const name = r.title ?? r.name ?? '?';
+                const when = (r.release_date ?? r.first_air_date ?? '????').slice(0, 4);
+                console.log(`[tmdb] candidate ${r.id} | ${when} | ${name} | popularity=${r.popularity}`);
+              }
+              pick = pickFromResults(results);
+            } catch (err) {
+              console.log(`::warning::TMDB search failed: ${err?.name ?? 'error'}; trying Wikidata`);
+            }
+          } else {
+            console.log('[tmdb] TMDB_API_KEY is empty; falling back to Wikidata (no key needed)');
           }
-          const results = Array.isArray(data?.results) ? data.results : [];
-          if (data?.status_message) console.log(`[tmdb] api message: ${data.status_message}`);
-          for (const r of results.slice(0, 10)) {
-            const name = r.title ?? r.name ?? '?';
-            const when = (r.release_date ?? r.first_air_date ?? '????').slice(0, 4);
-            console.log(`[tmdb] candidate ${r.id} | ${when} | ${name} | popularity=${r.popularity}`);
+          if (!pick) {
+            // Keyless fallback: Wikidata holds TMDb ids (P4947 movies / P4983 tv).
+            const property = kind === 'tv' ? 'P4983' : 'P4947';
+            const q = String(process.env.SEARCH).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 3)[0] ?? 'ramayana';
+            const sparql = `SELECT ?item ?itemLabel ?tmdbId WHERE { ?item wdt:${property} ?tmdbId; rdfs:label ?itemLabel. FILTER(LANG(?itemLabel) = 'en'). FILTER(CONTAINS(LCASE(?itemLabel), '${q}')). } LIMIT 10`;
+            const url = `https://query.wikidata.org/sparql?query=${encodeURIComponent(sparql)}&format=json`;
+            try {
+              const res = await fetch(url, { headers: { 'User-Agent': 'elfura-live-audit/1.0' }, signal: AbortSignal.timeout(20000) });
+              const text = await res.text();
+              console.log(`[wikidata] HTTP ${res.status}, ${text.length} bytes`);
+              const data = JSON.parse(text);
+              const rows = (data?.results?.bindings ?? []).map(b => ({ id: Number(b.tmdbId.value), title: b.itemLabel.value })).filter(r => Number.isFinite(r.id));
+              for (const r of rows) console.log(`[wikidata] candidate ${r.id} | ${r.title}`);
+              pick = pickFromResults(rows.map(r => ({ id: r.id, title: r.title, release_date: year })));
+            } catch (err) {
+              fail(`both discovery routes failed (${err?.name ?? 'error'}); pass tmdb=<id> explicitly`);
+            }
           }
-          const wanted = String(process.env.SEARCH).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 3);
-          const scored = results.map(r => {
-            const name = String(r.title ?? r.name ?? '').toLowerCase();
-            const score = wanted.filter(w => name.includes(w)).length;
-            const date = r.release_date ?? r.first_air_date ?? '';
-            return { r, score, yearMatch: year ? date.startsWith(year) : true };
-          });
-          scored.sort((a, b) => Number(b.yearMatch) - Number(a.yearMatch) || b.score - a.score);
-          const pick = scored[0]?.r;
-          if (!pick) fail('no TMDB match; pass tmdb=<id> explicitly');
+          if (!pick) fail('no match; pass tmdb=<id> explicitly');
           console.log(`[tmdb] selected ${pick.id} (${pick.title ?? pick.name})`);
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${pick.id}\n`);
           EOF
