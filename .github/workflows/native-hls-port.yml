@@ -109,8 +109,10 @@ jobs:
           path: native/fast-relay/elfura-fast.linux-x64-musl.node
           retention-days: 90
 
+  # Runs on push so the committed deployment archive always carries fresh bindings.
+  # The zip-only commit does not retrigger this workflow (paths exclude the zip).
   zip:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [verify, artifacts, artifacts-musl]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
