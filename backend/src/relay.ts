@@ -15,6 +15,7 @@
  */
 
 import { Readable } from 'node:stream';
+import { createRequire } from 'node:module';
 import { pipeline } from 'node:stream/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
@@ -488,19 +489,60 @@ export interface RewriteManifestOptions {
   /** Do not extend the lifetime of restricted child tickets. */
   restrictedExpiry?: number;
   /** Private signed-ticket context for refreshing this provider's HLS paths. */
-  /** Optional predicate returning true when a binary segment (`kind === 'a'`) may be served direct. */
-  canOffloadSegment?: (absUrl: string) => boolean;
+  /** Plain-data allowlist of CDN origin buckets whose anonymous binary segments may be served direct. */
+  allowedOffloadBuckets?: string[];
+  /** Whether offloaded segment URLs must be https (defaults to true; mirrors relayOpts.requireHttpsOffload). */
+  offloadRequireHttps?: boolean;
 }
 
-export function rewriteHlsManifest(
-  manifestText: string,
+/**
+ * HLS manifest rewrite, hot path.
+ *
+ * `rewriteHlsManifest` below is the public entry. It performs the cheap,
+ * line-oriented, Intl/ICU-dependent preparation in TypeScript (EXTM3U de-dup,
+ * provider-subtitle stripping and the EXT-X-MEDIA sanitizer, which needs the
+ * full ICU tables) and then hands the sanitized lines to `rewriteHlsCore`.
+ *
+ * `rewriteHlsCore` is the part with real CPU: per child URL it resolves and
+ * validates the URL, computes bucket-scoped offload verdicts, strips
+ * cross-origin credentials, seals an AES-256-GCM ticket and encodes it. This
+ * is also the boundary of the optional native (Rust) accelerator,
+ * `@elfura/fast-relay`, which the Pterodactyl ZIP bundles as a prebuilt
+ * .node file. When the binary is absent or fails to load (musl, arm64, odd
+ * libc), the TypeScript core below runs instead — behaviour is identical by
+ * construction and by CI parity check (backend/test/native-hls-parity.mjs).
+ */
+
+/** Plain-data view of {@link RewriteManifestOptions} for the FFI boundary. */
+export interface RewriteHlsCoreOptions {
+  forceProxy?: boolean;
+  restrictedOrigin?: string;
+  restrictedExpiry?: number;
+  allowedOffloadBuckets?: string[];
+  offloadRequireHttps?: boolean;
+  /** Test-only escape hatch mirrored from NODE_ENV/ELFURA_ALLOW_HTTP_OFFLOAD_TEST at call time. */
+  allowTestHttp?: boolean;
+  /** Test-only escape hatch mirrored from NODE_ENV/ELFURA_ALLOW_LOOPBACK_TEST at call time. */
+  allowTestLoopback?: boolean;
+}
+
+/** Viewer may fetch this anonymous binary segment directly from the CDN bucket. */
+function offloadSegmentAllowed(absUrl: string, options: RewriteManifestOptions | undefined): boolean {
+  if (!options || options.forceProxy) return false;
+  const buckets = options.allowedOffloadBuckets;
+  if (!buckets || buckets.length === 0) return false;
+  if (!isAnonymousSegmentUrl(absUrl, options.offloadRequireHttps)) return false;
+  return buckets.includes(segmentOriginBucketKey(absUrl));
+}
+
+export function rewriteHlsCore(
+  lines: string[],
   baseUrl: string,
   headers: Record<string, string> | undefined,
   secret: Buffer,
   streamPath = '/api/v1/stream',
-  hintAudioLang?: string,
   options?: RewriteManifestOptions,
-): string {
+): string[] {
   const isBaseHevc = (() => {
     if (HEVC_HINT_RE.test(baseUrl)) return true;
     try {
@@ -521,7 +563,7 @@ export function rewriteHlsManifest(
       return options?.restrictedOrigin ? '' : rawRef;
     }
     if (!isSafeUpstreamUrl(abs) || (options?.restrictedOrigin && !matchesRestrictedOrigin(abs, options.restrictedOrigin))) return '';
-    if (kind === 'a' && !options?.forceProxy && options?.canOffloadSegment?.(abs)) {
+    if (kind === 'a' && offloadSegmentAllowed(abs, options)) {
       return abs;
     }
     const childHeaders = headersForManifestChild(headers, baseUrl, abs);
@@ -535,29 +577,9 @@ export function rewriteHlsManifest(
     return `${streamPath}?t=${encodeURIComponent(ticket)}`;
   };
 
-  // Be tolerant of manifests with repeated leading #EXTM3U headers.
-  const rawLines = manifestText.split(/\r?\n/);
-  const dedupedHeaderLines: string[] = [];
-  let seenExtM3u = false;
-  for (const l of rawLines) {
-    if (l.trim().toUpperCase() === '#EXTM3U') {
-      if (seenExtM3u) continue;
-      seenExtM3u = true;
-    }
-    dedupedHeaderLines.push(l);
-  }
-
-  // Provider subtitle renditions must never be offered or fetched. Subtitle
-  // tracks are supplied exclusively by OpenSubtitles at the registry layer.
-  const noProviderSubs = dedupedHeaderLines
-    .filter(line => !/^\s*#EXT-X-MEDIA:.*\bTYPE=SUBTITLES\b/i.test(line))
-    .map(line => /^\s*#EXT-X-(?:I-FRAME-)?STREAM-INF:/i.test(line)
-      ? line.replace(/,SUBTITLES=(?:"[^"]*"|[^,]*)/gi, '').replace(/(:)SUBTITLES=(?:"[^"]*"|[^,]*),?/i, '$1')
-      : line);
-  const lines = sanitizeExtXMediaLines(noProviderSubs, hintAudioLang);
   let expectVariantUri = false;
 
-  const rewritten = lines.map((line, lineIdx) => {
+  return lines.map((line, lineIdx) => {
     const trimmed = line.trim();
     if (!trimmed) return line;
 
@@ -607,8 +629,101 @@ export function rewriteHlsManifest(
     expectVariantUri = false;
     return wrapUrl(trimmed, kind);
   });
+}
 
-  return rewritten.join('\n');
+interface NativeFastRelay {
+  rewriteHlsCore(
+    lines: string[],
+    baseUrl: string,
+    headers: Record<string, string> | null,
+    secret: Uint8Array,
+    streamPath: string,
+    options: RewriteHlsCoreOptions | null,
+  ): string;
+}
+
+let nativeFastRelay: NativeFastRelay | null = null;
+try {
+  const nativeRequire = createRequire(import.meta.url);
+  const mod = nativeRequire('@elfura/fast-relay') as NativeFastRelay | null | undefined;
+  if (mod && typeof mod.rewriteHlsCore === 'function') nativeFastRelay = mod;
+} catch {
+  nativeFastRelay = null;
+}
+
+export const coreOptionsFrom = (options?: RewriteManifestOptions): RewriteHlsCoreOptions | null => {
+  if (!options) return null;
+  const { forceProxy, restrictedOrigin, restrictedExpiry, allowedOffloadBuckets, offloadRequireHttps } = options;
+  return {
+    forceProxy,
+    restrictedOrigin,
+    restrictedExpiry,
+    allowedOffloadBuckets,
+    offloadRequireHttps,
+    allowTestHttp:
+      process.env.NODE_ENV === 'test' && process.env.ELFURA_ALLOW_HTTP_OFFLOAD_TEST === '1',
+    allowTestLoopback:
+      process.env.NODE_ENV === 'test' && process.env.ELFURA_ALLOW_LOOPBACK_TEST === '1',
+  };
+};
+
+/**
+ * Line preparation shared by {@link rewriteHlsManifest} and the parity harness.
+ * Everything here depends on ICU/Intl and stays in TypeScript; the CPU-heavy
+ * core that follows does not.
+ */
+export function prepareHlsManifestLines(manifestText: string, hintAudioLang?: string): string[] {
+  // Be tolerant of manifests with repeated leading #EXTM3U headers.
+  const rawLines = manifestText.split(/\r?\n/);
+  const dedupedHeaderLines: string[] = [];
+  let seenExtM3u = false;
+  for (const l of rawLines) {
+    if (l.trim().toUpperCase() === '#EXTM3U') {
+      if (seenExtM3u) continue;
+      seenExtM3u = true;
+    }
+    dedupedHeaderLines.push(l);
+  }
+
+  // Provider subtitle renditions must never be offered or fetched. Subtitle
+  // tracks are supplied exclusively by OpenSubtitles at the registry layer.
+  const noProviderSubs = dedupedHeaderLines
+    .filter(line => !/^\s*#EXT-X-MEDIA:.*\bTYPE=SUBTITLES\b/i.test(line))
+    .map(line => /^\s*#EXT-X-(?:I-FRAME-)?STREAM-INF:/i.test(line)
+      ? line.replace(/,SUBTITLES=(?:"[^"]*"|[^,]*)/gi, '').replace(/(:)SUBTITLES=(?:"[^"]*"|[^,]*),?/i, '$1')
+      : line);
+  return sanitizeExtXMediaLines(noProviderSubs, hintAudioLang);
+}
+
+export function rewriteHlsManifest(
+  manifestText: string,
+  baseUrl: string,
+  headers: Record<string, string> | undefined,
+  secret: Buffer,
+  streamPath = '/api/v1/stream',
+  hintAudioLang?: string,
+  options?: RewriteManifestOptions,
+): string {
+  const lines = prepareHlsManifestLines(manifestText, hintAudioLang);
+
+  if (nativeFastRelay) {
+    try {
+      return nativeFastRelay.rewriteHlsCore(
+        lines,
+        baseUrl,
+        headers ?? null,
+        secret,
+        streamPath,
+        coreOptionsFrom(options),
+      );
+    } catch (err) {
+      // Never 500 a viewer over the accelerator: drop it for this process and
+      // serve the TypeScript core from here on.
+      console.warn('[elfura-relay] native HLS core failed, falling back to TypeScript:', (err as Error)?.message ?? err);
+      nativeFastRelay = null;
+    }
+  }
+  return rewriteHlsCore(lines, baseUrl, headers, secret, streamPath, options).join('\n');
 }
 
 function xmlUnescape(value: string): string {
@@ -698,7 +813,7 @@ export function rewriteDashManifest(
   const staticUrl = (raw: string, base: string): string => {
     const abs = new URL(xmlUnescape(raw), base).toString();
     if (!isSafeUpstreamUrl(abs)) throw new Error('unsafe DASH URL');
-    if (!options?.forceProxy && options?.canOffloadSegment?.(abs)) return abs;
+    if (offloadSegmentAllowed(abs, options)) return abs;
     const childHeaders = headersForManifestChild(headers, baseUrl, abs);
     const ticket = sealStreamTicket(secret, {
       u: abs,
@@ -963,9 +1078,8 @@ async function sendRewrittenManifest(
     restrictedExpiry: relayOpts.restrictedExpiry,
     ...(allowedBuckets.size > 0
       ? {
-          canOffloadSegment: (absUrl: string) =>
-            allowedBuckets.has(segmentOriginBucketKey(absUrl)) &&
-            isAnonymousSegmentUrl(absUrl, relayOpts.requireHttpsOffload),
+          allowedOffloadBuckets: [...allowedBuckets],
+          offloadRequireHttps: relayOpts.requireHttpsOffload,
         }
       : {}),
   };
