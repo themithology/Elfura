@@ -81,7 +81,7 @@ jobs:
           cargo build --release --target x86_64-unknown-linux-musl > /tmp/musl-build.log 2>&1 || {
             rc=$?
             echo "::error title=musl-build::cargo exited with $rc — diagnostics follow";
-            sed 's/\x1b\[[0-9;]*m//g' /tmp/musl-build.log | grep -m10 -E 'error' | while IFS= read -r line; do
+            sed 's/\x1b\[[0-9;]*m//g' /tmp/musl-build.log | grep -m10 -E 'undefined|cannot find|reference|crti|crt1|ld:|collect2|error' | while IFS= read -r line; do
               esc=${line//%/%25}; esc=${esc//$'\n'/ }; esc=${esc//$'\r'/ }
               echo "::error title=musl-build::${esc:0:200}";
             done;
