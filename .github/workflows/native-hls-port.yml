@@ -77,12 +77,14 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: |
           cargo build --release --target x86_64-unknown-linux-musl > /tmp/musl-build.log 2>&1 || {
-            echo "musl build failed; last 30 lines:";
-            tail -30 /tmp/musl-build.log;
-            grep -E "error(\[|:)" /tmp/musl-build.log | head -20 | while IFS= read -r line; do
-              echo "::error title=musl-build::${line//%/%25}";
+            rc=$?
+            echo "::error title=musl-build::cargo exited with $rc — log tail follows";
+            tail -40 /tmp/musl-build.log | while IFS= read -r line; do
+              esc=${line//%/%25}; esc=${esc//$'\n'/ }; esc=${esc//$'\r'/ }
+              echo "::error title=musl-build::${esc:0:200}";
             done;
-            exit 1;
+            printf '%s\n' "$(tail -c 600 /tmp/musl-build.log)" > /tmp/musl-build-last600.txt
+            exit $rc
           }
       - name: Stage bindings
         run: |
