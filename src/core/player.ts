@@ -300,6 +300,14 @@ export class ElfuraPlayer {
 
   private fatalCount = 0;
   private engineLoadSeq = 0;
+  /** Set when a language search dead-ends (nothing verified, and restoring a
+   * fallback does not prove the requested language either). Without this,
+   * every lane death re-ran the full language gauntlet — sequential engine
+   * probes, 4-12 s each — which is the "keeps switching like all of them are
+   * failing" churn when lanes merely answer slowly. Plain (language-ranked)
+   * failover takes over for the rest of the episode. Cleared by a user
+   * gesture (setSource) or a verified language selection. */
+  private languageSearchDeadended = false;
   /** Wall-clock of the last sign of life from the startup attempt: engine load,
    * probe or language search. The startup deadline uses this to tell a wedged
    * attempt (nothing has happened for a long time) from a healthy failover
@@ -532,6 +540,7 @@ export class ElfuraPlayer {
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
     this.manualSourceGroup = opt.sourceId;
+    this.languageSearchDeadended = false;
     const optionAudioLang = sourceSingleAudioLang(opt);
     if (canonLang(optionAudioLang) !== 'und') {
       this.desiredAudioLang = canonLang(optionAudioLang);
@@ -1452,6 +1461,7 @@ export class ElfuraPlayer {
     this.resolveAbort?.abort();
     const controller = new AbortController();
     this.resolveAbort = controller;
+    this.languageSearchDeadended = false;
     const generation = ++this.resolveGeneration;
     const fetchForRecovery = globalThis.fetch.bind(globalThis);
     const isCurrent = () => !this.destroyed && this.resolveGeneration === generation && !controller.signal.aborted;
@@ -2211,6 +2221,7 @@ export class ElfuraPlayer {
   ): Promise<boolean> {
     const seq = ++this.audioSearchSeq;
     this.attemptPulseAt = Date.now();
+    this.languageSearchDeadended = false;
     const prevWorkingSource =
       this.currentSource && !this.isCandidateFailed(this.currentSource) && !excludeIds.has(this.currentSource.id)
         ? this.currentSource
@@ -2258,6 +2269,7 @@ export class ElfuraPlayer {
 
     const finalizeChosenCandidate = (cand: SourceOption): boolean => {
       this.shell.dataset.buffering = 'false';
+      this.languageSearchDeadended = false;
       if (this.manualSourceGroup && cand.sourceId !== this.manualSourceGroup) this.manualSourceGroup = null;
       if (targetLang && targetLang !== 'und' && !providerVariantLanguage(cand)) {
         this.recordDiscoveredAudioLangs(cand, [targetLang]);
@@ -2436,6 +2448,10 @@ export class ElfuraPlayer {
     // still reflects the fallback stream, while a later manual server pick or
     // late source discovery can retry this language instead of forgetting it.
     this.activeProbe = null;
+    // This episode of searching found nothing for the requested language.
+    // Re-running the full gauntlet on every subsequent lane failure is the
+    // "switching forever" churn; failover takes the plain language-ranked path.
+    this.languageSearchDeadended = true;
 
     const cleanName = displayLabel || languageLabel(targetLang);
     const unavailableMessage = `Sorry, we searched all sources yet didn't find it in "${cleanName}"`;
@@ -3936,7 +3952,10 @@ export class ElfuraPlayer {
     if (this.sources.length > 1) {
       if (this.currentSource) this.markCandidateFailed(this.currentSource);
 
-      if (this.desiredAudioLang) {
+      // A stored language preference must not hijack an explicit server choice:
+      // while the viewer's manual lane (or its provider family) is in play,
+      // die honestly and let the plain chain take the next lane.
+      if (this.desiredAudioLang && !this.languageSearchDeadended && !this.manualSourceGroup) {
         const lang = this.desiredAudioLang;
         void this.searchRawSourcesForLanguage(lang, languageLabel(lang), new Set(this.failedSourceIds));
         return;
@@ -3950,10 +3969,29 @@ export class ElfuraPlayer {
       // just one row. Try its remaining options before crossing to another one.
       const selectedManualGroup = this.currentSource?.sourceId === this.manualSourceGroup
         ? this.manualSourceGroup : null;
+      // Once the language gauntlet dead-ends, plain failover takes over — but
+      // the requested language still leads: lanes most likely to carry it rank
+      // first (multi-audio, then labelled/claimed carriers), so the viewer gets
+      // Hindi where it exists instead of an arbitrary fast lane.
+      const lang = this.desiredAudioLang;
+      const langRank = lang
+        ? (s: SourceOption): number => {
+            if (s.multiAudio) return 0;
+            const single = sourceSingleAudioLang(s);
+            if (single && matchScore(lang, single) >= 0) return 1;
+            if (s.claimedAudioLang && matchScore(lang, s.claimedAudioLang) >= 0) return 2;
+            if ((s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0)) return 3;
+            if ((s.claimedAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0)) return 4;
+            return 5;
+          }
+        : null;
+      const manualRank = (s: SourceOption): number =>
+        selectedManualGroup
+          ? Number(s.sourceId === selectedManualGroup)
+          : Number(s.sourceId === this.currentSource?.sourceId);
       ordered.sort((a, b) =>
-        (selectedManualGroup
-          ? Number(b.sourceId === selectedManualGroup) - Number(a.sourceId === selectedManualGroup)
-          : Number(a.sourceId === this.currentSource?.sourceId) - Number(b.sourceId === this.currentSource?.sourceId)) ||
+        manualRank(b) - manualRank(a) ||
+        (langRank ? langRank(a) - langRank(b) : 0) ||
         (a.latencyHintMs ?? 600) - (b.latencyHintMs ?? 600));
       const next = ordered[0];
       if (selectedManualGroup && next?.sourceId !== selectedManualGroup) this.manualSourceGroup = null;
