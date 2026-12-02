@@ -250,6 +250,7 @@ export class PlayerUI {
   private loadingQuote!: HTMLElement;
   private loadingQuoteAuthor!: HTMLElement;
   private loadingQuoteTimer = 0;
+  private loadingProgressTimer = 0;
   private loadingDeadlineTimer = 0;
   private loadingHardStopTimer = 0;
   private slowLoadingActive = false;
@@ -684,11 +685,11 @@ export class PlayerUI {
     this.panel.append(panelHead, this.panelBody);
     shell.append(this.panelBackdrop, this.panel);
 
-    /* 11. Startup artwork + useful progress and a real terminal unavailable state. */
+    /* 11. Startup artwork, delayed progress feedback, and a terminal unavailable state. */
     this.loadingScreen = el('div', 'elf-loading-screen');
     this.loadingScreen.dataset.visible = 'false';
+    this.loadingScreen.dataset.progress = 'false';
     this.loadingScreen.setAttribute('role', 'status');
-    // Nothing is written on this screen, so the accessible name carries it.
     this.loadingScreen.setAttribute('aria-label', 'Loading');
     this.loadingScreen.setAttribute('aria-live', 'polite');
     this.loadingBackdrop = document.createElement('img');
@@ -701,16 +702,13 @@ export class PlayerUI {
       this.loadingBackdrop.dataset.ready = 'true';
     });
     const loadingShade = el('div', 'elf-state-shade');
-    // The startup screen is artwork only: the title's backdrop with its logo
-    // bouncing across it like a DVD screensaver. No status line, no quotes, no
-    // progress rule — nothing to read while you wait.
+    // Keep the first moments calm, then reveal status if source discovery is
+    // taking long enough to look stuck in a third-party embed.
     const loadingDvdLayer = el('div', 'elf-loading-dvd');
     loadingDvdLayer.setAttribute('aria-hidden', 'true');
     this.loadingDvdLayer = loadingDvdLayer;
-    this.loadingScreen.append(this.loadingBackdrop, loadingShade, loadingDvdLayer);
-    // Kept for state logic, never attached: nothing on the loading screen is
-    // text any more.
-    this.loadingStatus = el('div', 'elf-loading-status', 'Finding the best available source…');
+    this.loadingStatus = el('div', 'elf-loading-status', 'Finding available sources…');
+    this.loadingScreen.append(this.loadingBackdrop, loadingShade, loadingDvdLayer, this.loadingStatus);
     this.loadingQuote = el('blockquote', 'elf-loading-quote');
     this.loadingQuoteAuthor = el('figcaption', 'elf-loading-quote-author');
 
@@ -890,8 +888,14 @@ export class PlayerUI {
     this.player.shell.dataset.unavailable = 'false';
     this.loadingScreen.dataset.visible = 'true';
     this.unavailableScreen.dataset.visible = 'false';
+    clearTimeout(this.loadingProgressTimer);
     clearTimeout(this.loadingDeadlineTimer);
     clearTimeout(this.loadingHardStopTimer);
+    this.loadingScreen.dataset.progress = 'false';
+    this.loadingStatus.textContent = 'Finding available sources…';
+    this.loadingProgressTimer = window.setTimeout(() => {
+      if (this.loadingActive) this.loadingScreen.dataset.progress = 'true';
+    }, 5000);
     // Give mobile startup and the first media segment time to arrive before
     // warning. The slow-connect notice is intentionally later than a brief
     // source/manifest delay; playback continues if it eventually succeeds.
@@ -986,6 +990,7 @@ export class PlayerUI {
     this.stopDvdBounce();
     this.loadingQuoteSession++;
     clearInterval(this.loadingQuoteTimer);
+    clearTimeout(this.loadingProgressTimer);
     clearTimeout(this.loadingDeadlineTimer);
     if (!keepHardStop) { clearTimeout(this.loadingHardStopTimer); this.loadingHardStopTimer = 0; this.slowLoadingActive = false; }
     this.loadingDeadlineTimer = 0;
@@ -993,6 +998,7 @@ export class PlayerUI {
     this.loadingQuoteAbort?.abort();
     this.loadingQuoteAbort = null;
     this.player.shell.dataset.initialLoading = 'false';
+    this.loadingScreen.dataset.progress = 'false';
     this.loadingScreen.dataset.visible = 'false';
   }
 
@@ -1419,6 +1425,7 @@ export class PlayerUI {
       this.renderSegments();
     });
     bus.on('sources', () => {
+      if (this.loadingActive) this.loadingStatus.textContent = 'Source found. Preparing playback…';
       this.hasStartedPlayback = false;
       this.hideRatingIntro();
       shell.dataset.pauseScreen = 'false';

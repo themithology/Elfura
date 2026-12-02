@@ -2651,11 +2651,26 @@
   100% { transform: translateX(350%); }
 }
 .elf-loading-status {
-  margin-top: 13px;
+  position: absolute;
+  z-index: 2;
+  right: 16px;
+  bottom: max(18px, env(safe-area-inset-bottom, 0px));
+  left: 16px;
+  margin: 0;
   color: rgba(255, 255, 255, 0.86);
   font-size: 13px;
   font-weight: 650;
   letter-spacing: 0.015em;
+  text-align: center;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  transition: opacity 220ms ease, transform 220ms ease, visibility 220ms ease;
+}
+.elf-loading-screen[data-progress='true'] .elf-loading-status {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 .elf-loading-quote-card {
   margin: clamp(38px, 8vh, 74px) 0 0;
@@ -2934,8 +2949,7 @@
 }
 .elf-loading-screen[data-visible='true'] .elf-loading-dvd { opacity: 0.92; }
 
-/* ── Startup screen: artwork only ─────────────────────────────────────────── */
-/* No status text, no quotes, no progress bar. A backdrop and a bouncing logo. */
+/* ── Startup screen: branded artwork with delayed progress feedback ────────── */
 .elf-loading-screen .elf-state-shade {
   background:
     radial-gradient(circle at 50% 42%, rgba(6, 8, 13, 0.18), rgba(6, 8, 13, 0.82) 74%),
