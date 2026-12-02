@@ -75,6 +75,8 @@ jobs:
         working-directory: native/elfura-fast
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          # cdylib is only offered by x86_64-unknown-linux-musl with dynamic CRT
+          RUSTFLAGS: -C target-feature=-crt-static
         run: |
           cargo build --release --target x86_64-unknown-linux-musl > /tmp/musl-build.log 2>&1 || {
             rc=$?
