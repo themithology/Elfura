@@ -1,0 +1,111 @@
+name: Native HLS port (Rust) — build, replay and parity
+
+# Builds the optional @elfura/fast-relay addon from native/elfura-fast and proves
+# it against (a) the 25-case ticket-normalizing fixture and (b) every real call
+# `fast-anything port` records from the synthetic-but-realistic rewrite workload.
+# `fast-anything verify` cannot pass for this function (tickets are AES-256-GCM
+# with random IVs; re-running the original JS differs from its own recording),
+# so scripts/verify-hls-replay.mjs is the replay gate.
+on:
+  push:
+    paths:
+      - 'native/**'
+      - 'backend/src/relay.ts'
+      - 'backend/test/native-hls-parity.mjs'
+      - 'scripts/scan-hls-workload.mjs'
+      - 'scripts/verify-hls-replay.mjs'
+      - 'scripts/build-pterodactyl-zip.py'
+      - 'scripts/test-pterodactyl-zip.py'
+      - '.github/workflows/native-hls-port.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-hls-port-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04 # glibc 2.39 — required by the prebuilt fast-anything CLI
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the native HLS core
+        run: cargo build --release
+        working-directory: native/elfura-fast
+      - name: Stage the linux-x64-gnu binding
+        run: |
+          cp native/elfura-fast/target/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-gnu.node
+          ls -la native/fast-relay/
+      - name: Parity fixture against the native addon (must stay 25/25)
+        run: ELFURA_FAST_REQUIRE=1 ELFURA_FAST_NATIVE=$PWD/native/fast-relay/elfura-fast.linux-x64-gnu.node node backend/test/native-hls-parity.mjs
+      - name: Re-record real calls with fast-anything
+        run: |
+          npm install -g @el4cteo/fast-anything@1.5.0
+          fast-anything scan -- node scripts/scan-hls-workload.mjs
+          fast-anything port dist.backend.relay.rewriteHlsCore
+      - name: Ticket-aware replay of every recorded call
+        run: node scripts/verify-hls-replay.mjs .fast/ports/dist.backend.relay.rewriteHlsCore/recordings.jsonl $PWD/native/fast-relay/elfura-fast.linux-x64-gnu.node
+
+  artifacts:
+    runs-on: ubuntu-22.04 # glibc 2.35 — the shipped binding must load on Debian 12 (glibc 2.36)
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Build gnu binding
+        run: cargo build --release
+        working-directory: native/elfura-fast
+      - name: Build musl binding
+        run: cargo build --release --target x86_64-unknown-linux-musl
+        working-directory: native/elfura-fast
+      - name: Stage bindings
+        run: |
+          cp native/elfura-fast/target/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-gnu.node
+          cp native/elfura-fast/target/x86_64-unknown-linux-musl/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-musl.node
+          ls -la native/fast-relay/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elfura-fast-native-bindings
+          path: |
+            native/fast-relay/index.js
+            native/fast-relay/package.json
+            native/fast-relay/elfura-fast.linux-x64-gnu.node
+            native/fast-relay/elfura-fast.linux-x64-musl.node
+          retention-days: 90
+
+  zip:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [verify, artifacts]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with:
+          name: elfura-fast-native-bindings
+          path: native/fast-relay
+      - run: npm run build
+      - run: python3 scripts/build-pterodactyl-zip.py
+      - run: python3 scripts/test-pterodactyl-zip.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elfura-pterodactyl
+          path: elfura-pterodactyl.zip
+          retention-days: 30

@@ -21,6 +21,10 @@ THIRD_PARTY_NOTICES = ROOT / "THIRD-PARTY-NOTICES.md"
 WREQ_JS_ROOT = ROOT / "node_modules" / "wreq-js"
 WREQ_BINDING_ROOT = ROOT / "node_modules" / "@wreq-js"
 WREQ_LINUX_BINDINGS = ("binding-linux-x64-gnu", "binding-linux-x64-musl")
+# Prebuilt @elfura/fast-relay addons live here when present (CI "artifacts" job
+# downloads them; they are never committed). Absent -> TS-fallback loader only.
+NATIVE_RELAY_SRC = ROOT / "native" / "fast-relay"
+NATIVE_RELAY_BINDINGS = ("elfura-fast.linux-x64-gnu.node", "elfura-fast.linux-x64-musl.node")
 
 if not (DIST_DIR / "embed.html").is_file() or not (DIST_DIR / "backend" / "index.js").is_file():
     raise SystemExit("dist/ is incomplete — run `npm run build` first.")
@@ -268,6 +272,28 @@ def write_entry(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
     zf.writestr(info, data)
 
 
+def write_fast_relay(zf: zipfile.ZipFile) -> None:
+    """Bundle the optional @elfura/fast-relay accelerator (loader + any prebuilt binaries)."""
+    index_js = NATIVE_RELAY_SRC / "index.js"
+    package_json = NATIVE_RELAY_SRC / "package.json"
+    if not index_js.is_file() or not package_json.is_file():
+        raise SystemExit("native/fast-relay is incomplete; the @elfura/fast-relay loader must ship in the ZIP.")
+    write_entry(zf, "node_modules/@elfura/fast-relay/index.js", index_js.read_bytes())
+    write_entry(zf, "node_modules/@elfura/fast-relay/package.json", package_json.read_bytes())
+    bundled = 0
+    for name in NATIVE_RELAY_BINDINGS:
+        binary = NATIVE_RELAY_SRC / name
+        if binary.is_file():
+            write_entry(zf, f"node_modules/@elfura/fast-relay/{name}", binary.read_bytes())
+            print(f"[build-pterodactyl-zip] bundled {name} ({binary.stat().st_size:,} bytes)")
+            bundled += 1
+    if bundled == 0:
+        print("[build-pterodactyl-zip] NOTICE: no prebuilt @elfura/fast-relay bindings found in native/fast-relay/;")
+        print("  the ZIP ships the loader only and will run the TypeScript HLS rewrite core (fallback, identical semantics).")
+    else:
+        print(f"[build-pterodactyl-zip] @elfura/fast-relay: {bundled} prebuilt binding(s) bundled")
+
+
 def write_wreq_runtime(zf: zipfile.ZipFile) -> None:
     """Bundle the pinned Source 5 TLS client and available Linux x64 bindings."""
     source_manifest = json.loads((WREQ_JS_ROOT / "package.json").read_text(encoding="utf-8"))
@@ -392,6 +418,10 @@ def main() -> None:
         # Source 5 needs AnimeSalt's TLS fingerprint support on a stock Pterodactyl
         # install. Bundle the pinned JS client and Linux x64 bindings; no npm step.
         write_wreq_runtime(zf)
+
+        # Optional Rust HLS-rewrite accelerator; absent bindings simply mean the
+        # TypeScript core runs (native/fast-relay/index.js handles both cases).
+        write_fast_relay(zf)
 
         for file_path in sorted(DIST_DIR.rglob("*")):
             if file_path.is_file():
