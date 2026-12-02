@@ -768,7 +768,7 @@ export class ElfuraPlayer {
         if (cfg.pltoken && cfg.nonce && typeof globalThis.crypto?.subtle?.decrypt === 'function') {
           headers['X-Elfura-Envelope'] = '1';
         }
-        const res = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(fallback ? 15_000 : 10_000) });
+        const res = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(fallback ? 20_000 : 10_000) });
         // An early late-join can legitimately be empty (404), or a resolver can
         // be temporarily unavailable. Keep the bounded retries instead of
         // permanently dropping slower sources after the first miss.
@@ -1454,7 +1454,7 @@ export class ElfuraPlayer {
         headers['X-Elfura-Envelope'] = '1';
       }
 
-      let res = await fetch(apiUrl.toString(), { headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });
+      let res = await fetch(apiUrl.toString(), { headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]) });
       if (!isCurrent()) return;
 
       // An embedded player carries a token minted when the DOCUMENT was served.
@@ -1473,7 +1473,7 @@ export class ElfuraPlayer {
           if (canOpenEnvelope) retryHeaders['X-Elfura-Envelope'] = '1';
           res = await fetch(apiUrl.toString(), {
             headers: retryHeaders,
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
           });
           if (!isCurrent()) return;
         }

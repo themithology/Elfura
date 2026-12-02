@@ -130,14 +130,19 @@ rule('one resolver call, no retry, no health check', () => {
   assert.doesNotMatch(resolveBody, /options\.remote\.probe\(/, 'no health check inside resolve');
 });
 
-rule('the player aborts before the media node does', () => {
+rule('playback resolution allows 20 seconds while remote resolver calls stay within that limit', () => {
   const player = read('src/core/player.ts');
-  assert.match(player, /AbortSignal\.timeout\(15000\)/, 'the player limit these numbers are tuned against');
+  assert.equal(
+    (player.match(/AbortSignal\.timeout\(20_000\)/g) ?? []).length,
+    2,
+    'initial playback and its token-refresh retry both allow 20 seconds',
+  );
+  assert.match(player, /AbortSignal\.timeout\(fallback \? 20_000 : 10_000\)/, 'full recovery may wait 20 seconds; partial late-wave polls remain bounded');
   const remote = read('backend/src/playback-resolver-remote.ts');
   const m = remote.match(/ELFURA_RESOLVER_TIMEOUT_MS \|\| ([\d_]+)/);
   assert.ok(m, 'the client timeout must be readable');
   const client = Number(m[1].replace(/_/g, ''));
-  assert.ok(client < 15_000, `client patience ${client}ms must be under the player's 15000ms`);
+  assert.ok(client < 20_000, `resolver client patience ${client}ms must stay under the player's 20000ms`);
 });
 
 /* ── other standing decisions ─────────────────────────────────────────────── */

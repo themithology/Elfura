@@ -25,10 +25,10 @@ import {
 /**
  * How long one resolver call may take.
  *
- * This was 30 s, which was worse than useless: the player aborts its own
+ * This was 30 s, which was worse than useless: the player used to abort its own
  * /playback request at 15 s, so the media node kept waiting for an answer
- * nobody would read. The client must be strictly faster than the viewer's
- * patience. 10 s leaves room for a 5-9 s scan plus the rescue extension.
+ * nobody would read. The player now allows 20 s; the 14 s default leaves room
+ * for a 5-9 s scan plus the rescue extension, with time for the response to return.
  */
 const RESOLVE_TIMEOUT_MS = Number(process.env.ELFURA_RESOLVER_TIMEOUT_MS || 14_000);
 /** Control-plane calls (status, toggles) should be instant. */

@@ -12,6 +12,16 @@ const tmp=mkdtempSync(path.join(os.tmpdir(),'elfura-wave-load-'));
 const original=globalThis.fetch;
 const servers=[];
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const viewerCount=Number(process.env.ELFURA_PRESSURE_VIEWERS||150);
+const uniqueTitleCount=48;
+assert(Number.isSafeInteger(viewerCount)&&viewerCount>=150&&viewerCount<=5000,
+ 'ELFURA_PRESSURE_VIEWERS must be an integer from 150 to 5000');
+const timings={initial:[],late:[],retry:[]};
+const percentile=(values,p)=>{
+ const sorted=[...values].sort((a,b)=>a-b);
+ return Math.round(sorted[Math.min(sorted.length-1,Math.ceil(p*sorted.length)-1)]||0);
+};
+const summarize=values=>({count:values.length,p50Ms:percentile(values,.5),p95Ms:percentile(values,.95),p99Ms:percentile(values,.99)});
 const keep=setInterval(()=>{},1000);
 async function listen(server){servers.push(server);await new Promise(r=>server.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${server.address().port}`;}
 process.env.ROXY_DATA_DIR=tmp;process.env.ELFURA_SECRET=secret;process.env.ELFURA_RESOLVER_TOKEN=secret;
@@ -25,9 +35,9 @@ try {
   const reg=new SourceRegistry(cfg);
   const make=(id,ms)=>({id,label:id,enabled:()=>true,async resolve(q){
    const k=`${id}:${q.tmdbId}`;discoveries[n].set(k,(discoveries[n].get(k)??0)+1);
-   // Keep each active HTTP wave open long enough for the 150 simultaneous
-   // viewers to reach all four nodes; otherwise a fast fixture can finish
-   // before later socket accepts and test cache behavior instead of coalescing.
+   // Keep each active HTTP wave open long enough for the full viewer burst to
+   // reach all four nodes; otherwise a fast fixture can finish before later
+   // socket accepts and test cache behavior instead of coalescing.
    if(['fixture-fast-1','fixture-fast-2','fixture-fast-3'].includes(id))await wait(700);
    if(ms)await wait(q.tmdbId==='88888'?4500:ms);if(q.tmdbId==='88888' && id!=='fixture-slow-late')return {candidates:[]};if(id==='fixture-retry')await wait(400);if(id==='fixture-retry' && discoveries[n].get(k)===1)return {candidates:[]};return {candidates:[{key:k,url:`https://load-cdn.example/${k}.mp4`,type:'mp4',quality:'auto',rank:0}]};
   }});
@@ -38,23 +48,28 @@ try {
  }
  [process.env.ELFURA_RESOLVER_URL,process.env.ELFURA_RESOLVER_BACKUP_URL,process.env.ELFURA_RESOLVER_THIRD_URL,process.env.ELFURA_RESOLVER_FOURTH_URL]=nodes;
  const base=await listen(createBackendServer({...cfg,requireToken:false}).server);
- const titles=Array.from({length:48},(_,i)=>String(70000+i)).concat(Array(102).fill('90000'));
+ const titles=Array.from({length:uniqueTitleCount},(_,i)=>String(70000+i))
+  .concat(Array(viewerCount-uniqueTitleCount).fill('90000'));
  async function get(i,late=false,retry=false){
   const url=`${base}/api/v1/playback?type=movie&tmdb=${titles[i]}&nonce=load-${i}${late?'&late=1':''}${retry?'&retryMissing=1':''}`;
-  const res=await original(url,{headers:{origin:base,'user-agent':'Mozilla/5.0'}});
-  assert.equal(res.status,200,`viewer ${i} ${late?'late':'initial'} status ${res.status}`);return res.json();
+  const startedAt=performance.now();
+  const res=await original(url,{headers:{origin:base,'user-agent':'Mozilla/5.0'},signal:AbortSignal.timeout(20_000)});
+  assert.equal(res.status,200,`viewer ${i} ${late?'late':'initial'} status ${res.status}`);
+  const body=await res.json();
+  timings[retry?'retry':late?'late':'initial'].push(performance.now()-startedAt);
+  return body;
  }
- const started=Date.now();const first=await Promise.all(titles.map((_,i)=>get(i)));
+ const started=Date.now();const cpuStarted=process.cpuUsage();const first=await Promise.all(titles.map((_,i)=>get(i)));
  assert(first.every(x=>x.sources.some(s=>s.sourceId==='fixture-fast-1')&&x.pendingSources.includes('fixture-slow-late')));
- assert.deepEqual(scans.map(s=>s.filter(r=>!r.late).length),[13,13,13,13],'102 shared-title requests coalesce into one computation per node');
+ assert.deepEqual(scans.map(s=>s.filter(r=>!r.late).length),[13,13,13,13],'the shared title coalesces to one computation per node');
  const workload=await Promise.all(nodes.map(async url=>(await original(url+'/resolver/api/workload',{headers:{'x-elfura-resolver-token':secret}})).json()));
- assert.equal(workload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),150,'all 150 viewer requests reach the resolver pool');
- assert(workload.every(x=>x.playback.started+x.playback.shared>=30),'all 4 nodes share the load');
+ assert.equal(workload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),viewerCount,'every viewer request reaches the resolver pool');
+ assert(workload.every(x=>x.playback.started+x.playback.shared>=Math.floor(viewerCount/5)),'all 4 nodes share the load');
  await wait(3800);
  const late=await Promise.all(titles.map((_,i)=>get(i,true)));
  assert(late.every(x=>x.sources.some(s=>s.sourceId==='fixture-slow-late')),'every viewer receives its second wave');
  const lateWorkload=await Promise.all(nodes.map(async url=>(await original(url+'/resolver/api/workload',{headers:{'x-elfura-resolver-token':secret}})).json()));
- assert.equal(lateWorkload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),300,'late requests still reach the discovery owner');
+ assert.equal(lateWorkload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),2*viewerCount,'late requests still reach the discovery owner');
  for(let n=0;n<4;n++)assert.equal(discoveries[n].get('fixture-slow-late:90000'),1,'same-title concurrent discoveries coalesce per node');
  await Promise.all(titles.map((t,i)=>t==='90000'?get(i,true,true):null));
  await wait(500);
@@ -73,7 +88,10 @@ try {
  assert((await emptyLate.json()).sources.some(s=>s.sourceId==='fixture-slow-late'));
  assert(scans[owner].some(row=>row.title==='88888'&&row.late),'empty first wave retains affinity');
 
- console.log(`wave HTTP pressure: ${titles.length} concurrent viewers, 48 unique titles + 102 shared-title requests, 4 nodes, all second waves; ${(Date.now()-started)}ms`);
+ const elapsedMs=Date.now()-started;const cpu=process.cpuUsage(cpuStarted);
+ const cpuCores=Math.round(((cpu.user+cpu.system)/(elapsedMs*1000))*100)/100;
+ const rssMiB=Math.round(process.memoryUsage().rss/(1024*1024));
+ console.log(`wave HTTP pressure: viewers=${viewerCount}, unique=${uniqueTitleCount}, shared=${viewerCount-uniqueTitleCount}, nodes=4, elapsedMs=${elapsedMs}, cpuCores=${cpuCores}, rssMiB=${rssMiB}, initial=${JSON.stringify(summarize(timings.initial))}, late=${JSON.stringify(summarize(timings.late))}, retry=${JSON.stringify(summarize(timings.retry))}`);
 } finally {
  for(const server of servers.reverse()){server.closeAllConnections();await new Promise(r=>server.close(r));}
  globalThis.fetch=original;clearInterval(keep);rmSync(tmp,{recursive:true,force:true});
