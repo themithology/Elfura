@@ -51,17 +51,18 @@ jobs:
           TYPE: ${{ github.event.inputs.type || 'movie' }}
           EXPLICIT: ${{ github.event.inputs.tmdb || '' }}
         run: |
-          node - <<'EOF'
-          const fs = require('fs');
+          node --input-type=module - <<'EOF'
+          import fs from 'node:fs';
           const explicit = String(process.env.EXPLICIT || '').trim();
+          const fail = (msg) => { console.log(`::error::${msg}`); process.exit(1); };
           if (explicit) {
-            if (!/^\d{1,12}$/.test(explicit)) throw new Error('tmdb input must be numeric');
+            if (!/^\d{1,12}$/.test(explicit)) fail('tmdb input must be numeric');
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${explicit}\n`);
             console.log(`[tmdb] using explicit id ${explicit}`);
             process.exit(0);
           }
           const key = process.env.TMDB_API_KEY;
-          if (!key) throw new Error('TMDB_API_KEY secret is empty; pass tmdb=<id> explicitly');
+          if (!key) fail('TMDB_API_KEY secret is empty; pass tmdb=<id> explicitly');
           const kind = process.env.TYPE === 'tv' ? 'tv' : 'movie';
           const year = String(process.env.YEAR || '').trim();
           const url = new URL(`https://api.themoviedb.org/3/search/${kind}`);
@@ -69,9 +70,17 @@ jobs:
           url.searchParams.set('api_key', key);
           url.searchParams.set('include_adult', 'true');
           if (year) url.searchParams.set(kind === 'tv' ? 'first_air_date_year' : 'year', year);
-          const res = await fetch(url);
-          const data = await res.json();
-          const results = Array.isArray(data.results) ? data.results : [];
+          let data;
+          try {
+            const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+            const text = await res.text();
+            console.log(`[tmdb] HTTP ${res.status}, ${text.length} bytes`);
+            data = JSON.parse(text);
+          } catch (err) {
+            fail(`TMDB search failed: ${err?.name ?? 'error'}`);
+          }
+          const results = Array.isArray(data?.results) ? data.results : [];
+          if (data?.status_message) console.log(`[tmdb] api message: ${data.status_message}`);
           for (const r of results.slice(0, 10)) {
             const name = r.title ?? r.name ?? '?';
             const when = (r.release_date ?? r.first_air_date ?? '????').slice(0, 4);
@@ -86,7 +95,7 @@ jobs:
           });
           scored.sort((a, b) => Number(b.yearMatch) - Number(a.yearMatch) || b.score - a.score);
           const pick = scored[0]?.r;
-          if (!pick) throw new Error('no TMDB match; pass tmdb=<id> explicitly');
+          if (!pick) fail('no TMDB match; pass tmdb=<id> explicitly');
           console.log(`[tmdb] selected ${pick.id} (${pick.title ?? pick.name})`);
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${pick.id}\n`);
           EOF
