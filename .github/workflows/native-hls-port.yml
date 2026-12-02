@@ -114,6 +114,8 @@ jobs:
     needs: [verify, artifacts, artifacts-musl]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -129,8 +131,11 @@ jobs:
       - run: npm run build
       - run: python3 scripts/build-pterodactyl-zip.py
       - run: python3 scripts/test-pterodactyl-zip.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: elfura-pterodactyl
-          path: elfura-pterodactyl.zip
-          retention-days: 30
+      - name: Commit the native-enabled zip back to the branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add elfura-pterodactyl.zip
+          if git diff --cached --quiet; then echo "zip unchanged"; exit 0; fi
+          git commit -m "Rebuild deployment zip with native HLS bindings (@elfura/fast-relay)"
+          git push origin HEAD:${{ github.ref_name }}
