@@ -775,7 +775,11 @@ export class ElfuraPlayer {
   private scheduleLateSourceHydration(resolveOption: (opt: SourceOption) => SourceOption, partialUpdates = false, allowFallback = true): void {
     const token = ++this.lateHydrationToken;
     const cfg = this.input.config;
-    const delays = partialUpdates ? [1_200, 2_600, 5_000, 4_500, 5_000, 6_000, 9_000] : [1_200, 2_600, 5_000];
+    // Poll soon and often: providers are fast, so a source that finished discovery
+    // a moment after the first response must reach the picker within a second —
+    // not at +1.2 s and then not again until +2.6 s. The server memoizes unchanged
+    // waves (10 s TTL, revision-tagged), so denser polls are mostly cache hits.
+    const delays = partialUpdates ? [700, 1_200, 1_600, 2_200, 3_200, 5_000, 7_000, 9_000] : [800, 1_600, 3_000];
     let lastFailed = false;
     const run = async (attempt: number): Promise<void> => {
       if (token !== this.lateHydrationToken || this.destroyed) return;
@@ -833,6 +837,7 @@ export class ElfuraPlayer {
         // requested language for the first time (e.g. the second wave measured
         // availableAudioLangs on a lane that used to be an unverified multi).
         let pushed = 0;
+        const pushedOptions: SourceOption[] = [];
         let languageEvidenceArrived = false;
         const wantedLang = this.desiredAudioLang;
         const carriesWanted = (s: SourceOption): boolean =>
@@ -865,6 +870,7 @@ export class ElfuraPlayer {
           this.sources.push(option);
           added += 1;
           pushed += 1;
+          pushedOptions.push(option);
         }
         this.pendingSourceGroups = (payload.pendingSources ?? []).filter((id) => typeof id === 'string');
         if (added) {
@@ -898,6 +904,30 @@ export class ElfuraPlayer {
                 // engine probe verifies it before the switch is announced.
                 s.multiAudio)) {
               void this.setAudio(wanted);
+            }
+          }
+        }
+        // A lane that arrives late can be exactly what an exhausted startup was
+        // waiting for. When nothing is currently playable — playback never began,
+        // or every lane failed and recovery found nothing — an arrival must be
+        // played, not merely appended to the picker. A live attempt or a manual
+        // pick is never displaced by a background poll.
+        if (pushedOptions.length && !this.destroyed) {
+          const active = this.currentSource;
+          const nothingPlaying = !!this.video && this.video.readyState < 2 &&
+            (!active || this.isCandidateFailed(active)) &&
+            !this.manualSourceGroup &&
+            !this.activeProbe &&
+            !this.exhaustedRecoveryInFlight;
+          if (nothingPlaying) {
+            const next = [...pushedOptions]
+              .filter(option => !this.isCandidateFailed(option))
+              .sort((a, b) =>
+                Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
+                Number(!!b.multiAudio) - Number(!!a.multiAudio))[0];
+            if (next) {
+              this.attemptPulseAt = Date.now();
+              void this.activateSourceOption(next, false);
             }
           }
         }
