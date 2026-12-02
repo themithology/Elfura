@@ -201,3 +201,5 @@ jobs:
         env:
           TEST_PATH: ${{ github.event.inputs.type || 'movie' }}/${{ steps.tmdb.outputs.id }}
         run: node backend/test/production-playback-audit.mjs
+
+# Retrigger: embed probe instrumentation (12480d2).
