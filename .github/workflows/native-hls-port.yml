@@ -81,7 +81,7 @@ jobs:
           cargo build --release --target x86_64-unknown-linux-musl > /tmp/musl-build.log 2>&1 || {
             rc=$?
             echo "::error title=musl-build::cargo exited with $rc — log tail follows";
-            tail -40 /tmp/musl-build.log | while IFS= read -r line; do
+            tail -10 /tmp/musl-build.log | while IFS= read -r line; do
               esc=${line//%/%25}; esc=${esc//$'\n'/ }; esc=${esc//$'\r'/ }
               echo "::error title=musl-build::${esc:0:200}";
             done;
