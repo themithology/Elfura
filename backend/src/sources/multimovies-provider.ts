@@ -1431,49 +1431,79 @@ function mmFindServers(base, meta) {
   });
 }
 
+// The site path (mirror resolution + catalogue search + watch page) stalls
+// hard when the mirror rotator is parked or challenged. The direct TMDB-id
+// embeds need no site at all, so they are dispatched the moment the site
+// path has not produced servers within a bounded head start — previously they
+// ran only after the whole site path had finished or died, which is why
+// Source 2 missed the 20 s adapter window most of the time.
+var MM_SITE_HEADSTART_MS = 4500;
+
+function mmExtractServers(site, servers, meta) {
+  var requestContext = Object.assign({}, NAMA_REQUEST_CONTEXT.getStore() || {}, { site: site });
+  return NAMA_REQUEST_CONTEXT.run(requestContext, function () {
+    return Promise.all(
+      (servers || []).map(function (srv) {
+        var ex = MM_EXTRACTORS.filter(function (x) {
+          return x.test.test(srv.url || "");
+        })[0];
+        if (!ex) return [];
+        var ctx = { site: site, server: srv.name, meta: meta, host: namaHost(srv.url), audios: [] };
+        return mmTimeout(ex.run(srv, ctx), MM_SERVER_TIMEOUT)
+          .then(function (streams) {
+            streams = mmBestPerHeight([streams]);
+            if (!streams.length) return streams;
+            return mmDisguised(streams[0]).then(function (bad) {
+              if (bad) namaLog("disguised segment rejected");
+              return bad ? [] : streams;
+            });
+          })
+          .catch(function () {
+            namaLog("extractor failed");
+            return [];
+          });
+      })
+    ).then(function (lists) {
+      return namaSortStreams([].concat.apply([], lists));
+    });
+  });
+}
+
 function getStreamsForMeta(meta) {
-  return mmBase()
-    .then(function (base) {
+  var directSite = { name: SITE.name, base: SITE.base };
+  return new Promise(function (resolveAll) {
+    var settled = false;
+    var basePromise = mmBase(); // never rejects: falls back to SITE.base
+    var timer = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      // The site path stalled: go straight to the direct TMDB-id servers.
+      resolveAll(mmExtractServers(directSite, mmDirectServers(meta), meta));
+    }, MM_SITE_HEADSTART_MS);
+    basePromise.then(function (base) {
       var site = { name: SITE.name, base: base };
       var requestContext = Object.assign({}, NAMA_REQUEST_CONTEXT.getStore() || {}, { site: site });
       return NAMA_REQUEST_CONTEXT.run(requestContext, function () {
-        return mmFindServers(base, meta)
-          .then(function (servers) {
-            return servers.length ? servers : mmDirectServers(meta);
-          })
-          .then(function (servers) {
-            return Promise.all(
-              servers.map(function (srv) {
-                var ex = MM_EXTRACTORS.filter(function (x) {
-                  return x.test.test(srv.url || "");
-                })[0];
-                if (!ex) return [];
-                var ctx = { site: site, server: srv.name, meta: meta, host: namaHost(srv.url), audios: [] };
-                return mmTimeout(ex.run(srv, ctx), MM_SERVER_TIMEOUT)
-                  .then(function (streams) {
-                    streams = mmBestPerHeight([streams]);
-                    if (!streams.length) return streams;
-                    return mmDisguised(streams[0]).then(function (bad) {
-                      if (bad) namaLog("disguised segment rejected");
-                      return bad ? [] : streams;
-                    });
-                  })
-                  .catch(function () {
-                    namaLog("extractor failed");
-                    return [];
-                  });
-              })
-            );
-          })
-          .then(function (lists) {
-            return namaSortStreams([].concat.apply([], lists));
-          });
+        return mmFindServers(base, meta);
+      }).then(function (servers) {
+        return { site: site, servers: servers };
       });
-    })
-    .catch(function () {
-      namaLog("provider request failed");
-      return [];
+    }).then(function (out) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      var servers = out.servers && out.servers.length ? out.servers : mmDirectServers(meta);
+      resolveAll(mmExtractServers(out.site, servers, meta));
+    }, function () {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveAll(mmExtractServers(directSite, mmDirectServers(meta), meta));
     });
+  }).catch(function () {
+    namaLog("provider request failed");
+    return [];
+  });
 }
 
 export function getStreams(meta, options) {
