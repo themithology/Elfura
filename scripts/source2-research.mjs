@@ -25,12 +25,12 @@ const CASES = argv.length >= 4
 
 const clean = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, 900);
 
+const reports = [];
 for (const c of CASES) {
   const tag = `${c.type}/${c.tmdbId}${c.season ? `/${c.season}/${c.episode}` : ''}`;
   const notices = [];
-  const lines = [];
   const diag = (obj) => {
-    try { notices.push(`[Source2Stage] ${tag} ${clean(JSON.stringify(obj))}`); } catch { /* ignore */ }
+    try { notices.push(JSON.stringify(obj)); } catch { /* ignore */ }
   };
   const started = Date.now();
   let streams = [];
@@ -55,10 +55,28 @@ for (const c of CASES) {
     error = String(err?.message ?? err);
   }
   const ms = Date.now() - started;
-  console.log(`::notice title=Source2Research::case=${clean(tag)} label=${clean(c.label)} ms=${ms} streams=${streams.length}${error ? ` error=${clean(error)}` : ''}`);
-  for (const n of notices) console.log(`::notice title=Source2Diag::${clean(n)}`);
-  const perStream = streams.slice(0, 40).map((s) =>
-    `type=${clean(s.type)} quality=${clean(s.quality)} name=${clean(String(s.name || '').slice(0, 60))}`);
-  for (const line of perStream) console.log(`::notice title=Source2Stream::${line}`);
-  console.log(`::notice title=Source2Summary::case=${clean(tag)} streams=${streams.length} hls=${streams.filter(s => s.type === 'hls').length} mp4=${streams.filter(s => s.type === 'mp4').length}`);
+  const detail = {
+    case: tag,
+    label: c.label,
+    ms,
+    error,
+    stages: notices,
+    streams: streams.slice(0, 40).map((s) => ({
+      type: s.type,
+      quality: s.quality,
+      name: String(s.name || '').slice(0, 60),
+    })),
+  };
+  reports.push(detail);
+  const compactStages = notices.map((n) => n.replace(/\s+/g, ' ')).join(' | ');
+  console.log(`::notice title=Source2Case::${clean(`case=${tag} label=${c.label} ms=${ms} streams=${streams.length} err=${error || 'none'}`)} stages=${clean(compactStages)} streams=${clean(detail.streams.map(s => `${s.type}:${s.quality}:${s.name}`).join(' ; '))}`);
 }
+try {
+  const fs = await import('node:fs');
+  const out = `${process.env.RUNNER_TEMP || '/tmp'}/source2-research-${process.env.GITHUB_RUN_ID || 'local'}.json`;
+  fs.writeFileSync(out, JSON.stringify(reports, null, 2));
+  console.log(`::notice title=Source2Report::path=${out}`);
+} catch (err) {
+  console.log(`::warning title=Source2Report::could not write report: ${String(err?.message ?? err)}`);
+}
+console.log('::notice title=Source2Done::research complete');

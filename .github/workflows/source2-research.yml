@@ -32,3 +32,11 @@ jobs:
       - run: npm run build:backend
       - name: Run Source 2 research probe
         run: node scripts/source2-research.mjs
+      - name: Preserve research report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source2-research-${{ github.run_id }}
+          path: ${{ runner.temp }}/source2-research-*.json
+          if-no-files-found: warn
+          retention-days: 14
