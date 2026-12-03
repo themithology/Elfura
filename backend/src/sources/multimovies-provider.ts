@@ -748,6 +748,11 @@ function mmBrowserFetchText(url, headers) {
       return res.text().then(function (text) {
         return { url: res.url || url, text: text };
       });
+    }).catch(function () {
+      // The native client can fail outright (missing binding, network hiccup);
+      // never let the bypass take down the extractor when plain fetch might
+      // still answer.
+      return mmFetch(url, h);
     });
   });
 }
