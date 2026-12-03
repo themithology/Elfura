@@ -1,0 +1,77 @@
+name: source2 player audit
+
+# End-to-end, in the real browser, under GitHub Actions (datacenter network — same worst case
+# as server-side probing, and the only way to see what the iframe actually renders).
+#   job live  : the production embed, exactly what the viewer loads today
+#   job local : this branch's build booted on 127.0.0.1 — same browser, same network, A/B
+# Reports what the player itself says: getSources(), current source, MSE caps, engine failures,
+# /api/v1/stream 4xx bodies. Never prints tokens or raw media URLs.
+on:
+  workflow_dispatch:
+  push:
+    paths: [backend/test/production-playback-audit.mjs, .github/workflows/source2-player-audit.yml]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - path: tv/101352/5/1
+            label: panchayat-s5e1
+          - path: tv/289517/1/1
+            label: deadend-job
+          - path: movie/372058
+            label: your-name
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - run: echo "::notice title=Case::label=${{ matrix.label }} base=live path=${{ matrix.path }}"
+      - run: node backend/test/production-playback-audit.mjs
+        env:
+          TEST_PATH: ${{ matrix.path }}
+          AUDIT_BASE: https://embed.theogpiratebot.online
+  local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - path: tv/101352/5/1
+            label: panchayat-s5e1
+          - path: tv/289517/1/1
+            label: deadend-job
+          - path: movie/372058
+            label: your-name
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Boot the built server
+        run: |
+          PORT=8123 ELFURA_QUIET_ENV=1 nohup node dist/backend/index.js > /tmp/elfura-local.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:8123/ ; then echo "up after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          echo "server failed to boot; log follows"; cat /tmp/elfura-local.log; exit 1
+      - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - run: echo "::notice title=Case::label=${{ matrix.label }} base=local-branch path=${{ matrix.path }}"
+      - run: node backend/test/production-playback-audit.mjs
+        env:
+          TEST_PATH: ${{ matrix.path }}
+          AUDIT_BASE: http://127.0.0.1:8123
+      - name: Server log tail
+        if: always()
+        run: tail -n 40 /tmp/elfura-local.log || true
