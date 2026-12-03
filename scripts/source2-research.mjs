@@ -25,6 +25,7 @@ const CASES = argv.length >= 4
 
 const clean = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, 900);
 
+const notice = (title, msg) => console.log(`::notice title=${clean(title)}::${clean(msg)}`);
 const reports = [];
 for (const c of CASES) {
   const tag = `${c.type}/${c.tmdbId}${c.season ? `/${c.season}/${c.episode}` : ''}`;
@@ -68,15 +69,8 @@ for (const c of CASES) {
     })),
   };
   reports.push(detail);
-  const compactStages = notices.map((n) => n.replace(/\s+/g, ' ')).join(' | ');
-  console.log(`::notice title=Source2Case::${clean(`case=${tag} label=${c.label} ms=${ms} streams=${streams.length} err=${error || 'none'}`)} stages=${clean(compactStages)} streams=${clean(detail.streams.map(s => `${s.type}:${s.quality}:${s.name}`).join(' ; '))}`);
+  notice('Source2Case', `case=${tag} label=${c.label} ms=${ms} streams=${streams.length} err=${error || 'none'}`);
+  for (const n of notices) notice('Source2Stage', `${tag} ${n}`);
+  for (const s of detail.streams) notice('Source2Stream', `${tag} type=${s.type} quality=${s.quality} name=${s.name}`);
+  notice('Source2Summary', `case=${tag} streams=${streams.length} hls=${streams.filter(s => s.type === 'hls').length} mp4=${streams.filter(s => s.type === 'mp4').length}`);
 }
-try {
-  const fs = await import('node:fs');
-  const out = `${process.env.RUNNER_TEMP || '/tmp'}/source2-research-${process.env.GITHUB_RUN_ID || 'local'}.json`;
-  fs.writeFileSync(out, JSON.stringify(reports, null, 2));
-  console.log(`::notice title=Source2Report::path=${out}`);
-} catch (err) {
-  console.log(`::warning title=Source2Report::could not write report: ${String(err?.message ?? err)}`);
-}
-console.log('::notice title=Source2Done::research complete');
