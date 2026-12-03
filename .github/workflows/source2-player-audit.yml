@@ -9,7 +9,7 @@ name: source2 player audit
 on:
   workflow_dispatch:
   push:
-    paths: [backend/test/production-playback-audit.mjs, .github/workflows/source2-player-audit.yml]
+    paths: [backend/test/production-playback-audit.mjs, .github/workflows/source2-player-audit.yml, backend/src/sources/multimovies-provider.ts]
 permissions:
   contents: read
 jobs:

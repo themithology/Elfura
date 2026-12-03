@@ -702,6 +702,56 @@ var MM_LANG_ISO = {
   esla: "es", ptbr: "pt",
 };
 
+// Optional browser-fingerprint client — the same stack Source 5 uses for its
+// catalogue. Vidrift's edge drops Node's TLS fingerprint outright from
+// datacenter IPs (403), while the page itself loads fine in a real browser.
+// If wreq-js is missing or fails to load, degrade to the ordinary fetch and
+// behave exactly as before.
+var MM_WREQ_PROMISE = null;
+function mmBrowserFetch() {
+  if (!MM_WREQ_PROMISE) {
+    MM_WREQ_PROMISE = import("wreq-js")
+      .then(function (m) {
+        return m && typeof m.fetch === "function" ? m.fetch : null;
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+  return MM_WREQ_PROMISE;
+}
+
+var MM_BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+// Browser-fingerprint GET with the same { url, text } shape as mmFetch.
+// Used only for hosts whose edge fingerprint-checks TLS (embed.vidrift.net).
+function mmBrowserFetchText(url, headers) {
+  var h = Object.assign(
+    {
+      "User-Agent": MM_BROWSER_UA,
+      Accept: "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+    },
+    headers || {}
+  );
+  return mmBrowserFetch().then(function (browserFetch) {
+    if (!browserFetch) return mmFetch(url, h);
+    return browserFetch(url, {
+      browser: "chrome_149",
+      os: "windows",
+      headers: h,
+      timeout: 12000,
+      redirect: "follow",
+    }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status + " " + url);
+      return res.text().then(function (text) {
+        return { url: res.url || url, text: text };
+      });
+    });
+  });
+}
+
 function mmFetch(url, headers) {
   var h = Object.assign({ "User-Agent": NAMA_UA }, headers || {});
   return namaProviderFetch(url, { headers: h }).then(function (res) {
@@ -1011,9 +1061,10 @@ function mmVidrift(srv, ctx) {
   var origin = namaOrigin(srv.url);
   var headers = { Referer: origin + "/", Origin: origin, "User-Agent": NAMA_UA };
   var c = Object.assign({}, ctx, { headers: headers, host: namaHost(srv.url) });
-  return mmFetch(srv.url, { Referer: namaCurrentSite().base + "/" }).then(function (page) {
+  return mmBrowserFetchText(srv.url, { Referer: namaCurrentSite().base + "/" }).then(function (page) {
     var em = mmJsonAfter(page.text, "var embedMeta =") || {};
     var orion = em.orionStreams;
+    namaDiag({ stage: "vidrift-meta", orionStreams: Array.isArray(orion) ? orion.length : -1, token: em.playbackToken ? 1 : 0 });
     if (orion && orion.length) return mmVidriftStreams(orion, origin, c);
     var path = /\/embed\/(movie\/\d+|tv\/\d+\/\d+\/\d+)/.exec(srv.url)[1];
     var providers = ["orion", "animedub", "anime", "vela"];
@@ -1021,7 +1072,9 @@ function mmVidrift(srv, ctx) {
       providers.map(function (p) {
         return function () {
           var q = "?token=" + encodeURIComponent(em.playbackToken || "") + "&provider=" + p + "&parent=" + encodeURIComponent(em.parent || "");
-          return namaFetchJson(origin + "/api/source/" + path + q, { headers: { Referer: srv.url } }).then(function (d) {
+          return mmBrowserFetchText(origin + "/api/source/" + path + q, { Referer: srv.url }).then(function (res) {
+            return JSON.parse(res.text);
+          }).then(function (d) {
             return mmVidriftStreams(d.streams || [], origin, c);
           });
         };
