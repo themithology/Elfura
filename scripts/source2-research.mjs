@@ -70,9 +70,8 @@ for (const c of (dumpQuery ? [] : CASES)) {
     })),
   };
   reports.push(detail);
-  notice('Source2Case', `case=${tag} label=${c.label} ms=${ms} streams=${streams.length} hls=${streams.filter(s => s.type === 'hls').length} mp4=${streams.filter(s => s.type === 'mp4').length} err=${error || 'none'}`);
   for (const n of notices) notice('Source2Stage', `${tag} ${n}`);
-  notice('Source2Streams', `${tag} ${detail.streams.map(s => `${s.type}:${s.quality}:${s.name}`).join(' ; ')}`);
+  notice('Source2Case', `case=${tag} label=${c.label} ms=${ms} n=${streams.length} hls=${streams.filter(s => s.type === 'hls').length} mp4=${streams.filter(s => s.type === 'mp4').length} err=${error || 'none'} :: ${detail.streams.map(s => `${s.type}:${s.quality}:${s.name}`).join(' ; ')}`);
 }
 
 // ---- raw watchConfig dump for the known TV case (hosts/paths only) ----

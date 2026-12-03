@@ -1165,7 +1165,6 @@ function mmNexusDecode(s) {
 }
 
 function mmNexus(srv, ctx) {
-  namaDiag({ stage: "nexus-step", step: "enter", url: String(srv.url || "").slice(0, 80) });
   var origin = namaOrigin(srv.url);
   var m = /\/(movie|tv)\/(\d+)(?:\/(\d+)\/(\d+))?/.exec(srv.url);
   var isTv = m[1] === "tv";
@@ -1177,9 +1176,7 @@ function mmNexus(srv, ctx) {
     body: JSON.stringify([key, m[1]]),
   })
     .then(function (t) {
-      namaDiag({ stage: "nexus-step", step: "action-posted", bytes: String(t || "").length });
       var tok = JSON.parse((/(?:^|\n)1:(\{.*\})/.exec(t) || [])[1]);
-      namaDiag({ stage: "nexus-step", step: "token-parsed", hasChallenge: !!tok.challengeSeed });
       var answer = "";
       if (tok.challengeSeed) {
         for (var n = 0; n < 200000; n++) {
@@ -1191,11 +1188,9 @@ function mmNexus(srv, ctx) {
         "mediaType=" + m[1] + "&tmdbId=" + m[2] + (isTv ? "&season=" + m[3] + "&episode=" + m[4] : "") +
         "&token=" + tok.token + "&nonce=" + tok.nonce + "&timestamp=" + tok.timestamp +
         (answer ? "&challengeSeed=" + encodeURIComponent(tok.challengeSeed) + "&challengeAnswer=" + answer : "");
-      namaDiag({ stage: "nexus-step", step: "pow-solved", answer: answer ? 1 : 0 });
       return namaFetchJson(origin + "/api/extract?" + q, { headers: { Referer: page } });
     })
     .then(function (d) {
-      namaDiag({ stage: "nexus-step", step: "extract-json", serverCount: ((d && d.servers) || []).length });
       var servers = (d.servers || []).filter(function (s) {
         return s.type === "m3u8" || (s.audioTracks || []).length;
       });
@@ -1242,7 +1237,11 @@ function mmVidout(srv, ctx) {
     if (!/^https?:\/\//.test(link) || link.indexOf("#") >= 0) {
       // Catalogue miss/404: the watch-page VIDOUT embed URL itself is worth one
       // best-effort unpack attempt (some titles only resolve there).
-      return mmPackedStreams(srv.url, namaCurrentSite().base + "/", ctx).catch(function () {
+      return mmPackedStreams(srv.url, namaCurrentSite().base + "/", ctx).then(function (streams) {
+        namaDiag({ stage: "vidout-embed-fallback", streams: (streams || []).length });
+        return streams || [];
+      }, function () {
+        namaDiag({ stage: "vidout-embed-fallback", streams: 0 });
         return [];
       });
     }
@@ -1454,8 +1453,6 @@ function mmFindServers(base, meta) {
       if (urls.length) {
         return mmWatchServers(urls.shift())
           .then(function (servers) {
-            namaDiag({ stage: "watch-page", servers: (servers || []).length,
-              hosts: (servers || []).slice(0, 24).map(function (s) { return namaHost(String((s && s.url) || "")); }) });
             return servers.length && mmServersMatch(servers, meta) ? servers : next();
           })
           .catch(next);
@@ -1500,13 +1497,12 @@ function mmExtractServers(site, servers, meta) {
         var ex = MM_EXTRACTORS.filter(function (x) {
           return x.test.test(srv.url || "");
         })[0];
-        if (!ex) { namaDiag({ stage: "extract-nomatch", host: namaHost(String(srv.url || "")) }); return []; }
+        if (!ex) return [];
         var ctx = { site: site, server: srv.name, meta: meta, host: namaHost(srv.url), audios: [] };
         return mmTimeout(ex.run(srv, ctx), MM_SERVER_TIMEOUT)
           .then(function (streams) {
             namaDiag({ stage: "extract-raw", host: namaHost(String(srv.url || "")), streamsIn: (streams || []).length });
             streams = mmBestPerHeight([streams]);
-            namaDiag({ stage: "extract", host: namaHost(String(srv.url || "")), streams: streams.length });
             if (!streams.length) return streams;
             return mmDisguised(streams[0]).then(function (bad) {
               if (bad) namaLog("disguised segment rejected");
