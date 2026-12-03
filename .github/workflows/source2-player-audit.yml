@@ -29,6 +29,9 @@ jobs:
           - path: tv/101352/5/1
             label: panchayat-s5e1-force-source2
             query: '?source=source-2'
+          - path: tv/101352/5/1
+            label: panchayat-s5e1-force-source4
+            query: '?source=source-4'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
