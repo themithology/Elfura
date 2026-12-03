@@ -73,3 +73,60 @@ for (const c of CASES) {
   for (const n of notices) notice('Source2Stage', `${tag} ${n}`);
   notice('Source2Streams', `${tag} ${detail.streams.map(s => `${s.type}:${s.quality}:${s.name}`).join(' ; ')}`);
 }
+
+// ---- raw watchConfig dump for the known TV case (hosts/paths only) ----
+const dumpQuery = process.argv.includes('--dump-watch');
+if (dumpQuery) {
+  const base = 'https://m1.multimovies.courses';
+  const UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
+  const search = async (q) => {
+    const r = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) throw new Error(`search HTTP ${r.status}`);
+    return r.json();
+  };
+  for (const q of ['Dead-End Job', 'Panchayat', 'Your Name']) {
+    try {
+      const d = await search(q);
+      const hits = (d.tv_shows || []).concat(d.movies || []).slice(0, 3);
+      for (const h of hits) {
+        const url = base + h.url;
+        const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) });
+        const html = await r.text();
+        const i = html.indexOf('const watchConfig =');
+        if (i < 0) { console.log(`::notice title=Source2Dump::q=${q} url=${h.url} watchConfig=missing`); continue; }
+        const open = html.indexOf('{', i);
+        let depth = 0, end = -1, inStr = false;
+        for (let j = open; j < html.length; j++) {
+          const ch = html[j];
+          if (inStr) { if (ch === '\\') j++; else if (ch === '"') inStr = false; }
+          else if (ch === '"') inStr = true;
+          else if (ch === '{') depth++;
+          else if (ch === '}' && --depth === 0) { end = j; break; }
+        }
+        try {
+          const cfg = JSON.parse(html.slice(open, end + 1));
+          const servers = Array.isArray(cfg.initialServers) ? cfg.initialServers : [];
+          console.log(`::notice title=Source2Dump::q=${q} page=${h.url} servers=${servers.length}`);
+          for (const s of servers) {
+            let hp = '';
+            try { const u = new URL(String(s.url || '')); hp = u.host + u.pathname; } catch { hp = String(s.url || '').slice(0, 80); }
+            console.log(`::notice title=Source2Server::q=${q} name=${String(s.name || '').slice(0, 40)} type=${String(s.type || '').slice(0, 20)} note=${String(s.note || s.description || s.label || '').slice(0, 60)} url=${hp}`);
+          }
+        } catch (e) {
+          console.log(`::notice title=Source2Dump::q=${q} parse-error=${String(e?.message ?? e).slice(0, 100)}`);
+        }
+      }
+    } catch (e) {
+      console.log(`::notice title=Source2Dump::q=${q} error=${String(e?.message ?? e).slice(0, 120)}`);
+    }
+  }
+  // bounded reachability probe of the two unmatched hosts (status + content-type only)
+  for (const host of ['rozgarlelo.modiplay.xyz', 'streams.iqsmartgames.com']) {
+    try {
+      const r = await fetch(`https://${host}/`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000), redirect: 'manual' });
+      console.log(`::notice title=Source2Host::host=${host} status=${r.status} ct=${String(r.headers.get('content-type') || '').slice(0, 60)} loc=${String(r.headers.get('location') || '').slice(0, 80)}`);
+    } catch (e) {
+      console.log(`::notice title=Source2Host::host=${host} error=${String(e?.message ?? e).slice(0, 120)}`);
+    }
+  }
+}

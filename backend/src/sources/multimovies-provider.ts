@@ -932,6 +932,10 @@ function mmQualityHeight(q) {
 }
 
 // Sources with a known language first, original-language "sub" duplicates dropped.
+// Keeps every distinct stream URL and orders known languages first. Dropping
+// same-language sources (an earlier rule) halved S5E1's catalogue: two distinct
+// Hindi servers are two distinct lanes, and the liveness probe decides which
+// one actually plays.
 function mmPickSources(list, meta) {
   var seen = {};
   var picked = list
@@ -939,8 +943,8 @@ function mmPickSources(list, meta) {
       return Object.assign({}, s, { iso: mmLangOf(s.label, meta) });
     })
     .filter(function (s) {
-      var k = s.iso || "?" + s.label;
-      if (seen[k]) return false;
+      var k = String(s.url || "");
+      if (!k || seen[k]) return false;
       seen[k] = true;
       return true;
     })
@@ -1288,14 +1292,21 @@ function mmBestPerHeight(lists) {
   var wanted = all.filter(function (s) {
     return WANTED_HEIGHTS.indexOf(s._height) >= 0;
   });
-  (wanted.length ? wanted : all).forEach(function (s) {
-    var k = s._height;
-    if (!best[k] || s._langCount > best[k]._langCount) best[k] = s;
-  });
-  namaDiag({ stage: "best-per-height", input: all.length, kept: Object.keys(best).length, heights: Object.keys(best) });
-  return Object.keys(best).map(function (k) {
-    return best[k];
-  });
+  (wanted.length ? wanted : all)
+    .sort(function (a, b) {
+      return (b._langCount || 0) - (a._langCount || 0);
+    })
+    .forEach(function (s) {
+      var k = s._height;
+      var arr = (best[k] = best[k] || []);
+      // Up to four distinct audio loads per resolution are genuinely different
+      // lanes (different dubs/mirrors), not redundancy — keep them.
+      if (arr.length < 4) arr.push(s);
+    });
+  var kept = [];
+  for (var k in best) kept = kept.concat(best[k]);
+  namaDiag({ stage: "best-per-height", input: all.length, kept: kept.length, heights: Object.keys(best) });
+  return kept;
 }
 
 // ---- site ----
