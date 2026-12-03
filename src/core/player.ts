@@ -3818,16 +3818,16 @@ export class ElfuraPlayer {
     void this.handleAutoplay();
   }
 
+  /**
+   * Media URLs go straight to the engine untouched. The per-viewer `nonce`
+   * used to be appended here, which made every viewer's segment URL unique —
+   * that defeated every edge and shared cache and forced the origin box to
+   * fetch and serve every byte for every viewer. The `/api/v1/stream` relay
+   * authenticates with the sealed ticket alone, so the nonce served nothing
+   * except cache eviction.
+   */
   private decorate(url: string): string {
-    const cfg = this.input.config;
-    if (!cfg.pltoken || !cfg.nonce || !this.isBackendOwnedUrl(url)) return url;
-    try {
-      const u = new URL(url, window.location.href);
-      u.searchParams.set('nonce', String(cfg.nonce));
-      return u.toString();
-    } catch {
-      return url;
-    }
+    return url;
   }
 
   private async handleAutoplay(): Promise<void> {

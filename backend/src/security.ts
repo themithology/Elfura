@@ -213,17 +213,38 @@ export interface StreamTicketPayload {
 const COMP_FLAG_RAW = 0x00;
 const COMP_FLAG_DEFLATE = 0x01;
 
+/**
+ * Seal a stream ticket for one lane. The payload is identical for every viewer
+ * of the same lane, so the sealed bytes are identical too — but only within a
+ * bounded time bucket.
+ *
+ * Why deterministic: a per-viewer random ticket (plus the per-viewer `nonce`
+ * the player used to append to media URLs) made every viewer's segment URL
+ * unique. Cloudflare can never cache a unique URL, so one premiere evening
+ * pushed every segment of every viewer through this one Node process: ~90%
+ * CPU and a 2.5 GB heap on the operator's 2-core box while two thirds of the
+ * bytes went upstream and back out again. With a deterministic seal, viewers
+ * of the same lane inside the same 5-minute bucket share one URL and the edge
+ * can serve it; the bucket bounds how long any sealed URL stays useful.
+ *
+ * The AES-GCM nonce is derived from the plaintext via HMAC, so distinct
+ * payloads never share a (key, nonce) pair (same plaintext -> same nonce, which
+ * is exactly the determinism we want).
+ */
+const EXP_BUCKET_SEC = 300;
+
 export function sealStreamTicket(secret: Buffer, payload: Omit<StreamTicketPayload, 'exp'> & { exp?: number }, ttlSec = 14_400): string {
+  const bucket = Math.floor(Date.now() / 1000 / EXP_BUCKET_SEC) * EXP_BUCKET_SEC;
   const full: StreamTicketPayload = {
     ...payload,
-    exp: payload.exp ?? Math.floor(Date.now() / 1000) + ttlSec,
+    exp: payload.exp ?? bucket + ttlSec,
   };
   const jsonBytes = Buffer.from(JSON.stringify(full), 'utf8');
   const useDeflate = jsonBytes.length > 140;
   const body = useDeflate ? zlib.deflateRawSync(jsonBytes) : jsonBytes;
   const plain = Buffer.concat([Buffer.from([useDeflate ? COMP_FLAG_DEFLATE : COMP_FLAG_RAW]), body]);
 
-  const iv = crypto.randomBytes(12);
+  const iv = crypto.createHmac('sha256', secret).update(plain).digest().subarray(0, 12);
   const cipher = crypto.createCipheriv('aes-256-gcm', secret, iv);
   const enc = Buffer.concat([cipher.update(plain), cipher.final()]);
   const tag = cipher.getAuthTag();
