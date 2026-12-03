@@ -19,17 +19,15 @@ export async function runSourceSelfTest(registry: SourceRegistry): Promise<void>
   const started = Date.now();
   try {
     const rows = await registry.selfTestAll({ type, tmdbId, season, episode });
-    const tested = rows.filter(r => !r.skipped);
+    const tested = rows;
     const withCandidates = tested.filter(r => r.raw > 0);
     console.log(
       `[elfura-selftest] ${type}/${tmdbId}${type === 'tv' ? `/${season}/${episode}` : ''}: ` +
-        `${withCandidates.length}/${tested.length} tested sources returned candidates in ${Date.now() - started}ms ` +
-        `(${rows.length - tested.length} not applicable; candidates are not playback verification)`,
+        `${withCandidates.length}/${tested.length} sources returned candidates in ${Date.now() - started}ms ` +
+        `(candidates are not playback verification)`,
     );
     for (const row of rows) {
-      console.log(row.skipped
-        ? `[elfura-selftest]   ${row.id.padEnd(10)} skipped: ${row.skipped}`
-        : `[elfura-selftest]   ${row.id.padEnd(10)} raw=${String(row.raw).padEnd(3)} ${row.ms}ms :: ${row.net}`);
+      console.log(`[elfura-selftest]   ${row.id.padEnd(10)} raw=${String(row.raw).padEnd(3)} ${row.ms}ms :: ${row.net}`);
     }
     if (!withCandidates.length) {
       console.warn('[elfura-selftest] no tested source returned candidates. This can mean missing metadata, a provider refusal, a network error, or no matching title; it does not prove playback is broken or working.');
