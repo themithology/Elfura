@@ -26,8 +26,9 @@ const CASES = argv.length >= 4
 const clean = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, 900);
 
 const notice = (title, msg) => console.log(`::notice title=${clean(title)}::${clean(msg)}`);
+const dumpQuery = process.argv.includes('--dump-watch');
 const reports = [];
-for (const c of CASES) {
+for (const c of (dumpQuery ? [] : CASES)) {
   const tag = `${c.type}/${c.tmdbId}${c.season ? `/${c.season}/${c.episode}` : ''}`;
   const notices = [];
   const diag = (obj) => {
@@ -75,7 +76,6 @@ for (const c of CASES) {
 }
 
 // ---- raw watchConfig dump for the known TV case (hosts/paths only) ----
-const dumpQuery = process.argv.includes('--dump-watch');
 if (dumpQuery) {
   const base = 'https://m1.multimovies.courses';
   const UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';

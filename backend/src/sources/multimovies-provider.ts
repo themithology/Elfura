@@ -1163,6 +1163,7 @@ function mmNexusDecode(s) {
 }
 
 function mmNexus(srv, ctx) {
+  namaDiag({ stage: "nexus-step", step: "enter", url: String(srv.url || "").slice(0, 80) });
   var origin = namaOrigin(srv.url);
   var m = /\/(movie|tv)\/(\d+)(?:\/(\d+)\/(\d+))?/.exec(srv.url);
   var isTv = m[1] === "tv";
@@ -1174,7 +1175,9 @@ function mmNexus(srv, ctx) {
     body: JSON.stringify([key, m[1]]),
   })
     .then(function (t) {
+      namaDiag({ stage: "nexus-step", step: "action-posted", bytes: String(t || "").length });
       var tok = JSON.parse((/(?:^|\n)1:(\{.*\})/.exec(t) || [])[1]);
+      namaDiag({ stage: "nexus-step", step: "token-parsed", hasChallenge: !!tok.challengeSeed });
       var answer = "";
       if (tok.challengeSeed) {
         for (var n = 0; n < 200000; n++) {
@@ -1186,9 +1189,11 @@ function mmNexus(srv, ctx) {
         "mediaType=" + m[1] + "&tmdbId=" + m[2] + (isTv ? "&season=" + m[3] + "&episode=" + m[4] : "") +
         "&token=" + tok.token + "&nonce=" + tok.nonce + "&timestamp=" + tok.timestamp +
         (answer ? "&challengeSeed=" + encodeURIComponent(tok.challengeSeed) + "&challengeAnswer=" + answer : "");
+      namaDiag({ stage: "nexus-step", step: "pow-solved", answer: answer ? 1 : 0 });
       return namaFetchJson(origin + "/api/extract?" + q, { headers: { Referer: page } });
     })
     .then(function (d) {
+      namaDiag({ stage: "nexus-step", step: "extract-json", serverCount: ((d && d.servers) || []).length });
       var servers = (d.servers || []).filter(function (s) {
         return s.type === "m3u8" || (s.audioTracks || []).length;
       });
@@ -1500,7 +1505,12 @@ function mmExtractServers(site, servers, meta) {
               return bad ? [] : streams;
             });
           })
-          .catch(function () {
+          .catch(function (err) {
+            namaDiag({
+              stage: "extract-error",
+              host: namaHost(String(srv.url || "")),
+              error: String((err && (err.message || err.toString())) || "unknown").replace(/\s+/g, " ").slice(0, 240),
+            });
             namaLog("extractor failed");
             return [];
           });
