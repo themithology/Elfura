@@ -15,6 +15,7 @@
 import { getStreams } from '../dist/backend/sources/multimovies-provider.js';
 
 const argv = process.argv.slice(2);
+const ROLLUP = argv[0] === '--rollup';
 const CASES = argv.length >= 4
   ? [{ label: `case-${argv[0]}`, type: argv[1], tmdbId: argv[0], season: Number(argv[2]) || undefined, episode: Number(argv[3]) || undefined, title: argv[4] || '', year: argv[5] || '' }]
   : [
@@ -28,6 +29,7 @@ const clean = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, 900);
 const notice = (title, msg) => console.log(`::notice title=${clean(title)}::${clean(msg)}`);
 const dumpQuery = process.argv.includes('--dump-watch');
 const reports = [];
+
 for (const c of (dumpQuery ? [] : CASES)) {
   const tag = `${c.type}/${c.tmdbId}${c.season ? `/${c.season}/${c.episode}` : ''}`;
   const notices = [];
@@ -70,6 +72,10 @@ for (const c of (dumpQuery ? [] : CASES)) {
     })),
   };
   reports.push(detail);
+  if (ROLLUP) {
+    notice('Source2Rollup', `case=${tag} n=${streams.length} hls=${streams.filter(s => s.type === 'hls').length} mp4=${streams.filter(s => s.type === 'mp4').length} err=${error || 'none'} :: ${detail.streams.map(s => `${s.type}:${s.quality}:${s.name}`).join(' ; ')}`);
+    continue;
+  }
   for (const n of notices) notice('Source2Stage', `${tag} ${n}`);
   notice('Source2Case', `case=${tag} label=${c.label} ms=${ms} n=${streams.length} hls=${streams.filter(s => s.type === 'hls').length} mp4=${streams.filter(s => s.type === 'mp4').length} err=${error || 'none'} :: ${detail.streams.map(s => `${s.type}:${s.quality}:${s.name}`).join(' ; ')}`);
 }

@@ -36,5 +36,7 @@ jobs:
         run: node scripts/source2-research.mjs 101352 tv 5 1 'Panchayat'
       - name: Research Your Name movie (movie/372058)
         run: node scripts/source2-research.mjs 372058 movie 0 0 'Your Name'
+      - name: Rollup case lane counts (cap-proof)
+        run: node scripts/source2-research.mjs --rollup
       - name: Dump watchConfig for the three cases
         run: node scripts/source2-research.mjs --dump-watch

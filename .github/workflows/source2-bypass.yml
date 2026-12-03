@@ -21,6 +21,7 @@ jobs:
           - mode: vidriftsession
           - mode: vidriftflow
             filter: tv/289517
+          - mode: hubcloud
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

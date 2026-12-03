@@ -219,3 +219,17 @@ if (MODE === 'vidriftsession' || MODE === 'allflow') {
     }
   }
 }
+
+if (MODE === 'hubcloud' || MODE === 'allflow') {
+  for (const u of ['https://hdplay4u.tv/watch/tt5311514', 'https://hdplay4u.tv/watch/tt27048587', 'https://hdplay4u.tv/series/tmdb-tv-101352/s-1/ep-1', 'https://hdplay4u.tv/series/tmdb-tv-289517/s-1/ep-1']) {
+    for (const [via, get] of [['wreq', browserGet], ['plain', plainGet]]) {
+      const g = await get(u);
+      if (g.err || g.status !== 200) { notice('HubCloud', `path=${new URL(u).pathname} via=${via} status=${g.status} err=${g.err || 'none'}`); continue; }
+      const links = [...g.text.matchAll(/https?:\/\/[^\s"'<>\\)]+/g)].map((m) => m[0]);
+      const uniq = [...new Set(links)];
+      const external = uniq.filter((x) => !/hdplay4u\.tv|google|cloudflare|jsdelivr|githubusercontent|w3\.org|schema\.org|rankmath|wordpress|s\.w\.org|wp\.com/.test(x));
+      notice('HubCloud', `path=${new URL(u).pathname} via=${via} status=${g.status} bytes=${g.text.length} sig=${sig(g.text)} uniq-uls=${uniq.length}`);
+      if (external.length) notice('HubCloudLinks', `path=${new URL(u).pathname} via=${via} ${external.slice(0, 14).map((x) => hp(x)).join(' | ')}`);
+    }
+  }
+}
