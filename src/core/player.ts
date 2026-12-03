@@ -237,6 +237,43 @@ interface DashExtras {
   extend?(name: string, factory: () => unknown, override?: boolean): void;
 }
 
+/**
+ * Static HLS engine config. `startHintSec` resumes at the saved position so a
+ * source/language re-attach buffers around the resume point instead of second 0
+ * (which the UI then discards on the restore seek — double buffering). -1 keeps
+ * hls.js's default (live edge / playlist start for VOD).
+ */
+export function hlsEngineConfig(
+  timeouts: { manifest: number; level: number; fragment: number },
+  startHintSec?: number,
+): {
+  enableWorker: boolean;
+  capLevelToPlayerSize: boolean;
+  abrEwmaDefaultEstimate: number;
+  backBufferLength: number;
+  maxBufferLength: number;
+  maxMaxBufferLength: number;
+  startFragPrefetch: boolean;
+  startPosition: number;
+  manifestLoadingTimeOut: number;
+  levelLoadingTimeOut: number;
+  fragLoadingTimeOut: number;
+} {
+  return {
+    enableWorker: true,
+    capLevelToPlayerSize: true,
+    abrEwmaDefaultEstimate: 1_200_000,
+    backBufferLength: 60,
+    maxBufferLength: 18,
+    maxMaxBufferLength: 45,
+    startFragPrefetch: true,
+    startPosition: startHintSec && Number.isFinite(startHintSec) ? startHintSec : -1,
+    manifestLoadingTimeOut: timeouts.manifest,
+    levelLoadingTimeOut: timeouts.level,
+    fragLoadingTimeOut: timeouts.fragment,
+  };
+}
+
 export class ElfuraPlayer {
   readonly sessionId = Math.random().toString(36).slice(2, 10);
   readonly bus = new EventBus();
@@ -1884,7 +1921,10 @@ export class ElfuraPlayer {
 
     const engineHint = opt.type === 'mp4' ? 'native' : opt.type;
     const loadSeq = this.engineLoadSeq + 1;
-    await this.load(opt.url, engineHint);
+    // Starting the new engine at the saved position avoids buffering from
+    // second 0 and then discarding that buffer on the seek — the difference
+    // between an abrupt reload and a seamless resume.
+    await this.load(opt.url, engineHint, prevTime > 0.5 ? prevTime : undefined);
     if (this.destroyed || episodeGeneration !== this.episodeGeneration || loadSeq !== this.engineLoadSeq) return;
 
     if (prevTime > 0.5) {
@@ -1909,7 +1949,7 @@ export class ElfuraPlayer {
     });
   }
 
-  async load(url: string, typeHint?: string): Promise<void> {
+  async load(url: string, typeHint?: string, startHintSec?: number): Promise<void> {
     this.attemptPulseAt = Date.now();
     const kind = (typeHint ?? this.input.config.type ?? 'auto') as string;
     const mappedKind = kind === 'mp4' ? 'native' : kind;
@@ -1937,9 +1977,10 @@ export class ElfuraPlayer {
     const onEngineError = () => {
       if (!this.destroyed && loadSeq === this.engineLoadSeq) this.handleFatal('engine-load', true);
     };
-    if (engine === 'hls') void this.loadHls(url, loadSeq).catch(onEngineError);
-    else if (engine === 'dash') void this.loadDash(url, loadSeq).catch(onEngineError);
-    else this.loadNative(url, loadSeq);
+    const startHint = Number.isFinite(startHintSec) && (startHintSec as number) > 0 ? (startHintSec as number) : undefined;
+    if (engine === 'hls') void this.loadHls(url, loadSeq, startHint).catch(onEngineError);
+    else if (engine === 'dash') void this.loadDash(url, loadSeq, startHint).catch(onEngineError);
+    else this.loadNative(url, loadSeq, startHint);
 
     this.applyInitialPrefs();
   }
@@ -2410,7 +2451,7 @@ export class ElfuraPlayer {
 
             triedEngineIds.add(winner.id);
             attachedViaProbe.add(winner.id);
-            const attachRes = await this.probeRawCandidateForLanguage(winner, targetLang, seq);
+            const attachRes = await this.probeRawCandidateForLanguage(winner, targetLang, seq, savedTime > 0.5 ? savedTime : undefined);
             if (this.destroyed || this.audioSearchSeq !== seq) return false;
             if (attachRes.ok) {
               if (finalizeChosenCandidate(winner)) return true;
@@ -2436,7 +2477,7 @@ export class ElfuraPlayer {
 
           triedEngineIds.add(candidate.id);
           attachedViaProbe.add(candidate.id);
-          const result = await this.probeRawCandidateForLanguage(candidate, targetLang, seq);
+          const result = await this.probeRawCandidateForLanguage(candidate, targetLang, seq, savedTime > 0.5 ? savedTime : undefined);
           if (this.destroyed || this.audioSearchSeq !== seq) return false;
           if (result.ok) {
             if (finalizeChosenCandidate(candidate)) return true;
@@ -2457,7 +2498,7 @@ export class ElfuraPlayer {
       if (cand.fingerprint && rejectedFingerprints.has(cand.fingerprint)) continue;
 
       attachedViaProbe.add(cand.id);
-      const probeResult = await this.probeRawCandidateForLanguage(cand, targetLang, seq);
+      const probeResult = await this.probeRawCandidateForLanguage(cand, targetLang, seq, savedTime > 0.5 ? savedTime : undefined);
       if (this.destroyed || this.audioSearchSeq !== seq) return false;
 
       if (probeResult.ok) {
@@ -2529,6 +2570,7 @@ export class ElfuraPlayer {
     opt: SourceOption,
     targetLang: string,
     seq: number,
+    startHintSec?: number,
   ): Promise<{ ok: boolean; loadFailed?: boolean; timedOut?: boolean }> {
     return new Promise((resolve) => {
       let settled = false;
@@ -2562,7 +2604,7 @@ export class ElfuraPlayer {
       cfg.subsrc = opt.subtitles?.map((s) => ({ lang: s.lang, label: s.label, url: s.url })) ?? [];
 
       const engineHint = opt.type === 'mp4' ? 'native' : opt.type;
-      void this.load(opt.url, engineHint);
+      void this.load(opt.url, engineHint, startHintSec);
     });
   }
 
@@ -2616,12 +2658,21 @@ export class ElfuraPlayer {
       this.qualityLevels.find((l) => l.height === height) ??
       [...this.qualityLevels].sort((a, b) => Math.abs(a.height - height) - Math.abs(b.height - height))[0];
     if (!level) return;
-    if (this.hls) this.hls.currentLevel = level.id;
-    else if (this.dash) {
+    const playing = !this.video.paused && this.video.readyState >= 2;
+    if (this.hls) {
+      if (playing && typeof this.hls.nextLevel === 'number') {
+        // Switch at the next fragment boundary without flushing the buffer —
+        // the on-screen video keeps playing while the new level loads ahead.
+        this.hls.nextLevel = level.id;
+      } else {
+        this.hls.currentLevel = level.id;
+      }
+    } else if (this.dash) {
       this.dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
-      // Replace buffered video as well; otherwise a short title may finish
-      // before a manually selected representation is ever rendered.
-      this.dash.setRepresentationForTypeByIndex('video', level.id, true);
+      // Live playback switches at the next segment boundary (no buffer flush).
+      // Buffer replacement is kept only for paused/not-ready viewers, where no
+      // new segment would ever load to flip the representation over.
+      this.dash.setRepresentationForTypeByIndex('video', level.id, !playing);
     }
     this.qualityMode = String(level.height);
     // The rendered height is updated by the engine switch event, not by the click.
@@ -3408,7 +3459,7 @@ export class ElfuraPlayer {
     }
   }
 
-  private async loadHls(url: string, loadSeq = this.engineLoadSeq): Promise<void> {
+  private async loadHls(url: string, loadSeq = this.engineLoadSeq, startHintSec?: number): Promise<void> {
     const cfg = this.input.config;
     const Hls = await getHls();
     if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
@@ -3457,16 +3508,7 @@ export class ElfuraPlayer {
     // XHR progress (see xhrSetup) count as signs of life for this attempt.
     const timeouts = playbackTimeouts(this.currentSource?.traits);
     const hls = new Hls({
-      enableWorker: true,
-      capLevelToPlayerSize: true,
-      abrEwmaDefaultEstimate: 1_200_000,
-      backBufferLength: 60,
-      maxBufferLength: 18,
-      maxMaxBufferLength: 45,
-      startFragPrefetch: true,
-      manifestLoadingTimeOut: timeouts.manifest,
-      levelLoadingTimeOut: timeouts.level,
-      fragLoadingTimeOut: timeouts.fragment,
+      ...hlsEngineConfig(timeouts, startHintSec),
       xhrSetup: (xhr, reqUrl) => {
         // Any byte that actually moves proves the attempt is alive. Without
         // this, a trickle-speed pipe (slow manifest, 40 KB/s segments) looked
@@ -3670,7 +3712,7 @@ export class ElfuraPlayer {
     this.emit('qualityLevels', this.qualityLevels);
   }
 
-  private async loadDash(url: string, loadSeq = this.engineLoadSeq): Promise<void> {
+  private async loadDash(url: string, loadSeq = this.engineLoadSeq, startHintSec?: number): Promise<void> {
     const cfg = this.input.config;
     // HEVC-only DASH can otherwise play as audio with no picture in dash.js.
     // Preserve those streams on capable devices; on others,
@@ -3772,7 +3814,11 @@ export class ElfuraPlayer {
       this.handleDashError(player, loadSeq, e);
     });
 
-    player.initialize(this.video, this.decorate(url), false);
+    if (startHintSec && Number.isFinite(startHintSec)) {
+      player.initialize(this.video, this.decorate(url), false, startHintSec);
+    } else {
+      player.initialize(this.video, this.decorate(url), false);
+    }
     void this.handleAutoplay();
   }
 
@@ -3798,7 +3844,7 @@ export class ElfuraPlayer {
     this.failover();
   }
 
-  private loadNative(url: string, loadSeq = this.engineLoadSeq): void {
+  private loadNative(url: string, loadSeq = this.engineLoadSeq, startHintSec?: number): void {
     if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
     const probe = this.activeProbe;
     if (probe && this.currentSource?.id === probe.opt.id) {
@@ -3848,6 +3894,12 @@ export class ElfuraPlayer {
       this.failover();
     };
     this.video.src = this.decorate(url);
+    // Spec: setting currentTime before metadata resolves to a pending seek the
+    // element applies once playable — the browser fetches from an offset
+    // instead of byte 0.
+    if (startHintSec && Number.isFinite(startHintSec) && startHintSec > 0) {
+      try { this.video.currentTime = startHintSec; } catch { /* engine applies the restore seek instead */ }
+    }
     void this.handleAutoplay();
   }
 
