@@ -48,6 +48,13 @@ const sources = [
       { label: 'Jujutsu Kaisen S1E1', path: 'tv/95479/1/1', query: { anilist: '113415' } },
     ],
   },
+  {
+    id: 'source-6',
+    titles: [
+      { label: 'Dune: Part Two', path: 'movie/693134' },
+      { label: 'TMDB 119051 S1E1', path: 'tv/119051/1/1' },
+    ],
+  },
 ];
 
 const mobileUserAgent = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';

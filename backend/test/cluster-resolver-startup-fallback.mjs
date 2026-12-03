@@ -71,6 +71,7 @@ for (const flag of [
   'ELFURA_NXSHA_ENABLED',
   'ELFURA_VIDLY_ENABLED',
   'ELFURA_ANIMESALT_ENABLED',
+  'ELFURA_VIDSYNC_R2_ENABLED',
 ]) env[flag] = '0';
 
 const child = spawn(process.execPath, ['cluster.js'], {

@@ -815,6 +815,7 @@ function configureResearchEnvironment() {
     'ELFURA_NXSHA_ENABLED',
     'ELFURA_VIDLY_ENABLED',
     'ELFURA_ANIMESALT_ENABLED',
+    'ELFURA_VIDSYNC_R2_ENABLED',
   ]) process.env[name] = '0';
 }
 

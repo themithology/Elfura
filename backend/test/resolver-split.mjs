@@ -215,7 +215,7 @@ await check('public health exposes a count, never a list', async () => {
 });
 
 await check('resolver lists every source with health', () => {
-  // Each row is one source group, and only the five approved source groups exist.
+  // Each row is one source group, and only the six approved source groups exist.
   assert.equal(listed.sources.length, MIN_LISTED_SOURCES, 'the configured board');
   assert.deepEqual(listed.sources.map(source => source.id), EXPECTED_SOURCE_IDS);
   for (const source of listed.sources) {
