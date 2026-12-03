@@ -22,6 +22,12 @@ on:
       tmdb:
         description: 'explicit TMDB id (skips search)'
         default: ''
+      season:
+        description: 'season (tv only)'
+        default: '5'
+      episode:
+        description: 'episode (tv only)'
+        default: '1'
   push:
     paths:
       - '.github/workflows/live-title-audit.yml'
@@ -46,10 +52,10 @@ jobs:
         id: tmdb
         env:
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-          SEARCH: ${{ github.event.inputs.search || 'Ramayana' }}
-          YEAR: ${{ github.event.inputs.year || '2026' }}
-          TYPE: ${{ github.event.inputs.type || 'movie' }}
-          EXPLICIT: ${{ github.event.inputs.tmdb || '' }}
+          SEARCH: ${{ github.event.inputs.search || 'Panchayat' }}
+          YEAR: ${{ github.event.inputs.year || '2020' }}
+          TYPE: ${{ github.event.inputs.type || 'tv' }}
+          EXPLICIT: ${{ github.event.inputs.tmdb || '101352' }}
         run: |
           node --input-type=module - <<'EOF'
           import fs from 'node:fs';
@@ -154,7 +160,7 @@ jobs:
           ELFURA_RESOLVE_BUDGET_MS: '20000'
           RESOLVE_TIMEOUT_MS: '20000'
           TMDB_TIMEOUT_MS: '8000'
-        run: node scripts/source-selftest.mjs "${{ github.event.inputs.type || 'movie' }}" "${{ steps.tmdb.outputs.id }}"
+        run: node scripts/source-selftest.mjs "${{ github.event.inputs.type || 'tv' }}" "${{ steps.tmdb.outputs.id }}" "${{ github.event.inputs.season || '5' }}" "${{ github.event.inputs.episode || '1' }}"
 
       - name: Live relay-byte audit (all sources through the real relay)
         continue-on-error: true
@@ -167,9 +173,11 @@ jobs:
           TMDB_TIMEOUT_MS: '8000'
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           ELFURA_MULTIMOVIES_ENABLED: '1'
-          AUDIT_TYPE: ${{ github.event.inputs.type || 'movie' }}
+          AUDIT_TYPE: ${{ github.event.inputs.type || 'tv' }}
           AUDIT_TMDB: ${{ steps.tmdb.outputs.id }}
-          AUDIT_TITLE: ${{ github.event.inputs.search || 'Ramayana' }}
+          AUDIT_TITLE: ${{ github.event.inputs.search || 'Panchayat S5E1' }}
+          AUDIT_SEASON: ${{ github.event.inputs.season || '5' }}
+          AUDIT_EPISODE: ${{ github.event.inputs.episode || '1' }}
           AUDIT_SOURCES: source-1,source-2,source-3,source-4,combined
           AUDIT_MAX_RESOLVE_MS: '30000'
           AUDIT_REQUIRE_MULTI_LANG: '0'
@@ -199,7 +207,7 @@ jobs:
       - name: Production embed probe (what viewers see right now)
         continue-on-error: true
         env:
-          TEST_PATH: ${{ github.event.inputs.type || 'movie' }}/${{ steps.tmdb.outputs.id }}
+          TEST_PATH: ${{ (github.event.inputs.type || 'tv') == 'movie' && format('movie/{0}', steps.tmdb.outputs.id) || format('tv/{0}/5/1', steps.tmdb.outputs.id) }}
         run: node backend/test/production-playback-audit.mjs
 
 # Retrigger: embed probe instrumentation (12480d2).
