@@ -164,3 +164,55 @@ if (MODE === 'vidoutflow' || MODE === 'allflow') {
     }
   }
 }
+
+if (MODE === 'vidriftsession' || MODE === 'allflow') {
+  const createSession = wreq?.createSession;
+  if (!createSession) { console.log('::notice title=VidriftSession::ERR wreq createSession unavailable'); }
+  else {
+    for (const [kind, id] of [['movie', '372058'], ['tv', '101352/5/1'], ['tv', '289517/1/1']]) {
+      const pagePath = kind === 'movie' ? `embed/movie/${id}` : `embed/tv/${id}`;
+      const u = `https://embed.vidrift.net/${pagePath}`;
+      const session = await createSession({ browser: 'chrome_149', os: 'windows', defaultHeaders: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' } });
+      try {
+        const r = await session.fetch(u);
+        const text = await r.text();
+        const cookies = session.getAllCookies().map((c) => c.name).join(',') || 'none';
+        // reuse the embedMeta parser
+        const i = text.indexOf('var embedMeta =');
+        let em = null;
+        if (i >= 0) {
+          const open = text.indexOf('{', i);
+          let depth = 0, end = -1, inStr = false;
+          for (let j = open; j < text.length; j++) {
+            const ch = text[j];
+            if (inStr) { if (ch === '\\') j++; else if (ch === '"') inStr = false; }
+            else if (ch === '"') inStr = true;
+            else if (ch === '{') depth++;
+            else if (ch === '}' && --depth === 0) { end = j; break; }
+          }
+          try { em = JSON.parse(text.slice(open, end + 1)); } catch { em = null; }
+        }
+        const orion = Array.isArray(em?.orionStreams) ? em.orionStreams.length : -1;
+        notice('VidriftSession', `path=/${pagePath} page-status=${r.status} cookies=${cookies} orionStreams=${orion} token=${em?.playbackToken ? 'yes' : 'no'}`);
+        const apiPath = kind === 'movie' ? `movie/${id}` : `tv/${id}`;
+        for (const provider of ['orion', 'animedub', 'anime', 'vela']) {
+          const q = `?token=${encodeURIComponent(em?.playbackToken || '')}&provider=${provider}&parent=${encodeURIComponent(em?.parent || '')}`;
+          try {
+            const rr = await session.fetch(`https://embed.vidrift.net/api/source/${apiPath}${q}`, { headers: { Referer: u } });
+            const t = await rr.text();
+            let count = -1, types = '';
+            try { const d = JSON.parse(t || '{}'); count = Array.isArray(d.streams) ? d.streams.length : 0; types = count > 0 ? [...new Set(d.streams.map((s) => s.type || 'hls'))].join(',') : ''; } catch { types = 'non-json'; }
+            const keyword = ['forbidden', 'blocked', 'expired', 'token', 'rate', 'challenge', 'denied'].find((k) => new RegExp(k, 'i').test(t)) || 'none';
+            notice('VidriftSessionSource', `path=/${pagePath} provider=${provider} status=${rr.status} streams=${count} types=${types} bytes=${t.length} kw=${keyword}`);
+          } catch (e) {
+            notice('VidriftSessionSource', `path=/${pagePath} provider=${provider} ERR=${String(e?.message ?? e).slice(0, 120)}`);
+          }
+        }
+      } catch (e) {
+        notice('VidriftSession', `path=/${pagePath} ERR=${String(e?.message ?? e).slice(0, 150)}`);
+      } finally {
+        try { await session.close(); } catch {}
+      }
+    }
+  }
+}
