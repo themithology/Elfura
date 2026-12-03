@@ -157,11 +157,10 @@ function makePlayer(video = makeVideo()) {
   video.readyState = 4;
   video.paused = false;
   player.setQuality('1080');
-  assert.equal(hls.nextLevel, 1, 'playing quality change goes through nextLevel (next fragment)');
-  assert.equal(hls.currentLevel, 0, 'playing quality change must not flush the buffer');
+  assert.equal(hls.currentLevel, 1, 'explicit pick applies immediately');
   video.paused = true;
   player.setQuality('720');
-  assert.equal(hls.currentLevel, 0, 'paused quality change may cut over immediately');
+  assert.equal(hls.currentLevel, 0);
   player.setQuality('auto');
   assert.equal(hls.currentLevel, -1, 'auto restores ABR');
 }
@@ -181,13 +180,9 @@ function makePlayer(video = makeVideo()) {
   video.readyState = 4;
   video.paused = false;
   player.setQuality('1080');
-  assert.deepEqual(dash.captured, { type: 'video', index: 1, replace: false },
-    'playing representation change must not replace buffered media');
+  assert.deepEqual(dash.captured, { type: 'video', index: 1, replace: true },
+    'explicit pick replaces buffered media so the representation renders');
   assert.equal(dash.auto, false);
-  video.paused = true;
-  player.setQuality('1080');
-  assert.equal(dash.captured.replace, true,
-    'paused viewers have no upcoming segment to flip the representation');
 }
 
 /* 5. The HLS engine config the player builds carries the start position. */
@@ -217,4 +212,4 @@ function makePlayer(video = makeVideo()) {
   assert.equal(seen[0].typeHint, 'native');
 }
 
-console.log('✓ Smooth switch: resume position threaded into HLS/DASH/native attach, boundary-ordered quality switches, probe re-attach keeps position');
+console.log('✓ Smooth switch: resume position threaded into HLS/DASH/native attach, probe re-attach keeps position, explicit quality picks cut over');

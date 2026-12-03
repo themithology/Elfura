@@ -2658,21 +2658,16 @@ export class ElfuraPlayer {
       this.qualityLevels.find((l) => l.height === height) ??
       [...this.qualityLevels].sort((a, b) => Math.abs(a.height - height) - Math.abs(b.height - height))[0];
     if (!level) return;
-    const playing = !this.video.paused && this.video.readyState >= 2;
+    // Manual selection cuts over immediately: the forward buffer is flushed and
+    // re-loaded at the chosen rendition. Fragment-boundary switching (nextLevel /
+    // replace=false) was tried and reverted — on fully buffered VOD no further
+    // fragment is ever requested, so an explicit pick could never take effect
+    // (caught by the DASH browser regression on a 12 s fully-buffered clip).
     if (this.hls) {
-      if (playing && typeof this.hls.nextLevel === 'number') {
-        // Switch at the next fragment boundary without flushing the buffer —
-        // the on-screen video keeps playing while the new level loads ahead.
-        this.hls.nextLevel = level.id;
-      } else {
-        this.hls.currentLevel = level.id;
-      }
+      this.hls.currentLevel = level.id;
     } else if (this.dash) {
       this.dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
-      // Live playback switches at the next segment boundary (no buffer flush).
-      // Buffer replacement is kept only for paused/not-ready viewers, where no
-      // new segment would ever load to flip the representation over.
-      this.dash.setRepresentationForTypeByIndex('video', level.id, !playing);
+      this.dash.setRepresentationForTypeByIndex('video', level.id, true);
     }
     this.qualityMode = String(level.height);
     // The rendered height is updated by the engine switch event, not by the click.
