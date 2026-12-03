@@ -34,9 +34,17 @@ export function livenessWorkload(): { active: number; waiting: number; limit: nu
 const DEFAULT_PROBE_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
-const MAX_LIVENESS_CACHE = 512;
-const ALIVE_TTL_MS = 150_000;
-const DEAD_TTL_MS = 45_000;
+const MAX_LIVENESS_CACHE = 1024;
+/** Alive observations are reusable much longer than they used to be: a CDN that
+ * answered seconds ago answers for minutes, and every re-probe spends the box's
+ * CPU and egress budget. Operators on big boxes may lower this for fresher
+ * evidence. */
+const envMs = (name: string, fallback: number, min: number, max: number): number => {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 ? Math.max(min, Math.min(max, Math.floor(raw))) : fallback;
+};
+const ALIVE_TTL_MS = envMs('ELFURA_LIVENESS_ALIVE_TTL_MS', 600_000, 30_000, 3_600_000);
+const DEAD_TTL_MS = envMs('ELFURA_LIVENESS_DEAD_TTL_MS', 90_000, 10_000, 600_000);
 const MAX_PROBE_MANIFEST_BYTES = 512 * 1024;
 
 export interface LivenessProbeOutcome {

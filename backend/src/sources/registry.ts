@@ -46,19 +46,27 @@ const resolveBudgetMs = () => {
     const raw = Number(process.env.ELFURA_RESOLVE_BUDGET_MS || 5000);
     return Number.isFinite(raw) ? Math.max(3000, Math.min(20_000, raw)) : 5000;
 };
+/** Operator-tunable probe budget for the shared verification batch. Defaults are
+ * deliberately small: every lane costs at least one upstream fetch (plus up to two
+ * child-playlist fetches for HLS masters) per resolve, and unverified lanes are
+ * still listed behind verified ones by the coverage pass — probing fewer lanes
+ * trades verified-first ordering for CPU, never for coverage. Raise
+ * ELFURA_VERIFY_BREADTH on beefier boxes. */
+const probeBudgetEnv = (name: string, fallback: number, min: number, max: number): number => {
+    const raw = Number(process.env[name]);
+    return Number.isFinite(raw) && raw > 0 ? Math.max(min, Math.min(max, Math.floor(raw))) : fallback;
+};
 /**
  * Candidate target for the shared verification batch. Work is spread across
- * the five approved adapters in proportion to how many lanes each one
- * advertised, so a prolific language/server lane cannot starve another
- * source — and, just as important, so a lane-heavy source cannot hide behind
- * "not enough probes left" and flood the list with unexamined junk.
+ * the approved adapters in proportion to how many lanes each one advertised,
+ * so a prolific language/server lane cannot starve another source.
  * Liveness budgets, rather than a provider-specific cap, bound the total work.
  */
-const VERIFY_BREADTH_TARGET = 150;
+const VERIFY_BREADTH_TARGET = probeBudgetEnv('ELFURA_VERIFY_BREADTH', 36, 4, 150);
 /** Never let a small-share source go entirely unprobed. */
-const MIN_ADAPTER_PROBES = 8;
+const MIN_ADAPTER_PROBES = probeBudgetEnv('ELFURA_MIN_ADAPTER_PROBES', 3, 1, 8);
 /** No single source may consume the whole probe batch. */
-const MAX_ADAPTER_PROBES = 48;
+const MAX_ADAPTER_PROBES = probeBudgetEnv('ELFURA_MAX_ADAPTER_PROBES', 8, 2, 48);
 /** Per-source cap on lanes that were never examined at all this request.
  * Probed-but-unproven lanes (slow, throttled) are kept as before; this only
  * bounds lanes nobody looked at, which is where dead junk used to enter. */

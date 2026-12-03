@@ -112,12 +112,22 @@ export function selectPlaybackCandidates(
     });
   }
   const preferred = preferredLang ? normalizeLang(preferredLang).code : 'und';
+  // Compute once per lane; the old version ran this inside the comparator,
+  // paying the normalization work O(n log n) times per resolve.
+  const matchCache = new Map<object, boolean>();
   const matches = (item: typeof single[number]) => {
-    if (preferred === 'und') return false;
-    const direct = singleAudioLanguage(item.candidate);
-    return (!!direct && normalizeLang(direct).code.split('-')[0] === preferred.split('-')[0]) ||
-      [...(item.candidate.availableAudioLangs ?? []), ...(item.candidate.claimedAudioLangs ?? [])].some(lang =>
-        normalizeLang(lang).code.split('-')[0] === preferred.split('-')[0]);
+    const hit = matchCache.get(item);
+    if (hit !== undefined) return hit;
+    let value = false;
+    if (preferred !== 'und') {
+      const direct = singleAudioLanguage(item.candidate);
+      const preferredBase = preferred.split('-')[0];
+      value = (!!direct && normalizeLang(direct).code.split('-')[0] === preferredBase) ||
+        [...(item.candidate.availableAudioLangs ?? []), ...(item.candidate.claimedAudioLangs ?? [])].some(lang =>
+          normalizeLang(lang).code.split('-')[0] === preferredBase);
+    }
+    matchCache.set(item, value);
+    return value;
   };
   const variantOrder: ('sub' | 'dub')[] = preferred.split('-')[0] === 'en' ? ['dub', 'sub'] : ['sub', 'dub'];
   // Correctness before speed: a duration-verified lane outranks an unmeasured
