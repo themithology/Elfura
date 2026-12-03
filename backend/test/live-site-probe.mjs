@@ -15,8 +15,8 @@ const TMDB = process.env.PROBE_TMDB || '693134';
 const SEASON = process.env.PROBE_SEASON || '1';
 const EPISODE = process.env.PROBE_EPISODE || '1';
 const PROBE_SOURCE = (process.env.PROBE_SOURCE || '').trim();
-const APPROVED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
-const QUALIFIED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+const APPROVED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const QUALIFIED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 if (PROBE_SOURCE && !APPROVED_SOURCE_IDS.includes(PROBE_SOURCE)) throw new Error('PROBE_SOURCE must be a generic approved source ID');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 

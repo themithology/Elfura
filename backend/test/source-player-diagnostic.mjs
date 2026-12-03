@@ -7,7 +7,7 @@ import {chromium} from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 const id=process.env.AUDIT_SOURCE;
 const index=Number(process.env.AUDIT_INDEX??'0');
-if(!['source-1','source-3','source-4','source-5'].includes(id)||!Number.isInteger(index)||index<0||index>3)throw Error('unknown audit configuration');
+if(!['source-1','source-3','source-4','source-5','source-6'].includes(id)||!Number.isInteger(index)||index<0||index>3)throw Error('unknown audit configuration');
 const samples=[
  {label:'Fight Club',type:'movie',id:'550',title:'Fight Club',year:'1999',runtime:139},
  {label:'Dune Part Two',type:'movie',id:'693134',title:'Dune: Part Two',year:'2024',runtime:166},
@@ -53,6 +53,8 @@ try {
  const rows=[];
  const selectedSamples=id==='source-5'
   ?(process.env.AUDIT_SHORT==='1'?samples.filter(s=>s.label==='Naruto E1'):samples.filter(s=>s.label.startsWith('Naruto')))
+  :id==='source-6'
+  ?samples.filter(s=>['Dune Part Two','Game of Thrones E1'].includes(s.label))
   :(process.env.AUDIT_SHORT==='1'
     ?samples.filter(s=>['Fight Club','Game of Thrones E1','Naruto E1'].includes(s.label))
     :samples);

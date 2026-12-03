@@ -5,19 +5,20 @@ import { APPROVED_SOURCES, approvedSourceIds } from '../../dist/backend/sources/
 import { citadelCandidates } from '../../dist/backend/sources/citadel.js';
 import { advertisedLanes, createNxshaAdapter, nxCandidates, openAny, seal } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates, createVidlyAdapter } from '../../dist/backend/sources/vidly.js';
+import { vidsyncProCandidates } from '../../dist/backend/sources/vidsyncpro.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
 import { isAnonymousSegmentUrl, rewriteHlsManifest } from '../../dist/backend/relay.js';
 
-const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 assert.deepEqual(approvedSourceIds(), ACTIVE_SOURCE_IDS);
-assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt']);
+assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt', 'VidSync']);
 assert.equal(APPROVED_SOURCES.find(source => source.id === 'source-2')?.healthVersion, 'multimovies-nama-v1',
   'a provider replacement behind a stable source ID must have a health-state migration identity');
-assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 5);
+assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 6);
 const playerSource = fs.readFileSync(new URL('../../src/core/player.ts', import.meta.url), 'utf8');
-assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);
-assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/);
+assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'\]/);
+assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'\]/);
 const landingPage = fs.readFileSync(new URL('../../landing.html', import.meta.url), 'utf8');
 assert.match(landingPage, /data-service="source-5"/);
 assert.match(landingPage, /data-service="source-2"/);
@@ -29,7 +30,7 @@ assert.match(landingScript, /isQualifiedSource2 = id === 'source-2'/,
 for (const auditPath of ['../../backend/test/live-sources.mjs', '../../backend/test/live-site-probe.mjs']) {
   const auditSource = fs.readFileSync(new URL(auditPath, import.meta.url), 'utf8');
   assert.match(auditSource,
-    /const QUALIFIED_SOURCE_IDS = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5'\]/,
+    /const QUALIFIED_SOURCE_IDS = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'\]/,
     `${auditPath} must include every qualified source in its default coverage`);
 }
 
@@ -222,6 +223,29 @@ assert.equal(childTicket?.u, 'https://img.rousav.tech/hls/film/1080p/child.m3u8'
 assert.equal(childTicket?.ro, ticket.ro, 'restricted origin scope follows every child ticket');
 assert.equal(childTicket?.fp, 1, 'restricted media stays on the backend relay');
 
+const source6Adapter = { id: 'source-6', label: 'Source 6', traits: ['aggregator'] };
+const source6Candidate = {
+  key: 'source6-key',
+  type: 'hls',
+  url: 'https://cdn.fixture.example/source6-master.m3u8',
+  quality: 'auto',
+  rank: 0,
+  subtitles: [{ lang: 'en', label: 'English', url: 'https://subs.fixture.example/en.vtt', format: 'vtt' }],
+};
+const sealedSource6 = registry.sealCandidate(source6Adapter, source6Candidate, 1, new Map(), '/api/v1/stream');
+assert.equal(sealedSource6.subtitles.length, 1, 'source-6 opts into sealed source-specific subtitles');
+const source6SubTicket = openStreamTicket(cfg.secret, new URL(sealedSource6.subtitles[0].url, 'https://elfura.test').searchParams.get('t'));
+assert.equal(source6SubTicket?.k, 's');
+assert.equal(source6SubTicket?.u, 'https://subs.fixture.example/en.vtt');
+const sealedOtherAggregator = registry.sealCandidate(
+  { id: 'source-2', label: 'Source 2', traits: ['aggregator'] },
+  { ...source6Candidate, key: 'source2-key', url: 'https://cdn.fixture.example/source2-master.m3u8' },
+  1,
+  new Map(),
+  '/api/v1/stream',
+);
+assert.equal(sealedOtherAggregator.subtitles.length, 0, 'other aggregators keep the default subtitle policy');
+
 const brandedAudioManifest = rewriteHlsManifest(
   '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="MultiMovies NAMA",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="audio"\nvideo.m3u8',
   'https://cdn.fixture.example/master.m3u8',
@@ -232,4 +256,99 @@ const brandedAudioManifest = rewriteHlsManifest(
 assert.doesNotMatch(brandedAudioManifest, /multimovies|\bnama\b/i,
   'provider branding is stripped from relayed audio-track labels');
 
-console.log('✓ approved-source manifest, remaining adapter parsing, Vidly origin-scoped tickets, and playback relay policy');
+const r2Manifest = {
+  schema: 'vidsync-r2-v5',
+  version: 5,
+  expiresAt: '2099-01-01T00:00:00.000Z',
+  sources: [
+    {
+      type: 'hls',
+      url: 'https://cdn-a.fixture.example/master.m3u8',
+      directUrl: 'https://cdn-b.fixture.example/master.m3u8',
+      quality: 'Auto',
+      availableQualities: ['720p', '480p', 'Auto'],
+      audio: 'hi',
+      audioTracks: [{ language: 'hi', label: 'Hindi', trackIndex: 0 }, { language: 'en', label: 'English', trackIndex: 1 }],
+      isHealthy: true,
+      rank: 120,
+      server: 'Server 4',
+      headers: { 'User-Agent': 'fixture-hls-agent' },
+      subtitles: [
+        { id: 's1', url: 'https://subs-a.fixture.example/1.vtt', language: 'en', label: 'English', format: 'vtt', server: 'Server 4' },
+      ],
+    },
+    {
+      type: 'mp4',
+      url: 'https://proxy-b.fixture.example/api/stream',
+      quality: '720p',
+      availableQualities: ['720p'],
+      audio: 'esla',
+      isHealthy: true,
+      rank: 88,
+      server: 'MovieBox',
+      latencyMs: 45,
+      provider: { id: 'moviebox', name: 'MovieBox' },
+      movieboxMeta: { latencyMs: 45 },
+      subtitles: [],
+    },
+    {
+      type: 'hls',
+      url: 'https://cdn-a.fixture.example/master.m3u8',
+      quality: 'Auto',
+      isHealthy: true,
+      server: 'Server 4',
+    },
+    {
+      type: 'mp4',
+      url: 'ftp://nope.fixture.example/x.mp4',
+      isHealthy: true,
+      server: 'MovieBox',
+    },
+    {
+      type: 'mp4',
+      url: 'https://proxy-c.fixture.example/stream',
+      isHealthy: false,
+      server: 'MovieBox',
+    },
+    {
+      type: 'mp4',
+      url: 'https://proxy-d.fixture.example/stream',
+      quality: '480p',
+      availableQualities: ['480p', '360p'],
+      audio: 'ptbr',
+      isHealthy: true,
+      server: 'MovieBox',
+    },
+  ],
+  subtitles: [
+    { id: 's9', url: 'https://subs-b.fixture.example/2.vtt', language: 'id', label: 'Indonesian', format: 'vtt', server: 'MovieBox' },
+  ],
+};
+const r2 = vidsyncProCandidates(r2Manifest, 'https://embed.fixture.example/');
+assert.equal(r2.candidates.length, 3, 'duplicates, non-HTTPS URLs and unhealthy rows are dropped');
+assert.deepEqual(r2.rejected, { duplicate: 1, invalidUrl: 1, unhealthy: 1 });
+assert.equal(r2.candidates[0].type, 'hls', 'ABR/HLS candidates sort ahead of fixed-quality MP4');
+assert.deepEqual(r2.candidates[0].qualityLadder, [720, 480]);
+assert.equal(r2.candidates[0].qualityOptions, 2);
+assert.equal(r2.candidates[0].multiAudio, true);
+assert.deepEqual(r2.candidates[0].availableAudioLangs, ['hi', 'en']);
+assert.equal(r2.candidates[0].claimedAudioLang, 'hi');
+assert.equal(r2.candidates[0].headers.Referer, 'https://embed.fixture.example/');
+assert.equal(r2.candidates[0].headers['User-Agent'], 'fixture-hls-agent');
+assert.equal(r2.candidates[0].subtitles.length, 1);
+assert.equal(r2.candidates[0].subtitles[0].lang, 'en');
+const mp4WithLatency = r2.candidates.find(c => c.url === 'https://proxy-b.fixture.example/api/stream');
+assert.equal(mp4WithLatency.claimedAudioLang, 'es-419', 'compact manifest region tags are mapped to BCP-47');
+assert.equal(mp4WithLatency.latencyMs, 45);
+assert.equal(mp4WithLatency.subtitles.length, 1, 'server-matched manifest subtitles are attached when the entry carries none');
+assert.equal(mp4WithLatency.subtitles[0].lang, 'id');
+const ptCandidate = r2.candidates.find(c => c.url === 'https://proxy-d.fixture.example/stream');
+assert.equal(ptCandidate.claimedAudioLang, 'pt-BR');
+assert.deepEqual(ptCandidate.qualityLadder, [480, 360]);
+assert.equal(vidsyncProCandidates({ schema: 'something-else' }).candidates.length, 0);
+assert.equal(vidsyncProCandidates({ schema: 'something-else' }).rejected.unsupportedSchema, 1);
+assert.equal(vidsyncProCandidates(null).candidates.length, 0);
+assert.equal(vidsyncProCandidates({ schema: 'vidsync-r2-v5', sources: 'nonsense' }).rejected.missingSources, 1);
+assert.deepEqual(r2.candidates.map(c => c.rank), [0, 1, 2], 'ranks are assigned after deterministic ordering');
+
+console.log('✓ approved-source manifest, remaining adapter parsing, Vidly origin-scoped tickets, Source 6 manifest parsing, and playback relay policy');

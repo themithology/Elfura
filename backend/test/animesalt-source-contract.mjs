@@ -22,7 +22,7 @@ import {
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
 
-const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 assert.deepEqual(approvedSourceIds(), EXPECTED_SOURCE_IDS);
 assert.equal(APPROVED_SOURCES.length, 5);
 assert.equal(APPROVED_SOURCES.at(-1).id, ANIMESALT_SOURCE_ID);

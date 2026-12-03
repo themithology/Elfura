@@ -29,7 +29,7 @@ import assert from 'node:assert/strict';
 
 // The resolver API must expose exactly the production manifest, not the old
 // research inventory. Exact ids make both additions and accidental removals loud.
-const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 const MIN_LISTED_SOURCES = EXPECTED_SOURCE_IDS.length;
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs';

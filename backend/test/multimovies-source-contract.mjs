@@ -8,14 +8,14 @@ import {
 } from '../../dist/backend/sources/multimovies.js';
 import { getStreams as getMultimoviesProviderStreams } from '../../dist/backend/sources/multimovies-provider.js';
 
-const expectedIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+const expectedIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 assert.deepEqual(approvedSourceIds(), expectedIds);
 assert.deepEqual(APPROVED_SOURCES.map(source => source.id), expectedIds);
 assert.equal(MULTIMOVIES_SOURCE_ID, 'source-2');
 assert.equal(APPROVED_SOURCES[1].envFlag, 'ELFURA_MULTIMOVIES_ENABLED');
 assert.equal(APPROVED_SOURCES[1].website.name, 'MultiMovies (NAMA)');
 assert.equal(APPROVED_SOURCES[1].website.url, 'https://multimovies.wtf');
-assert.deepEqual(APPROVED_SOURCES.slice(2).map(source => source.id), ['source-3', 'source-4', 'source-5']);
+assert.deepEqual(APPROVED_SOURCES.slice(2).map(source => source.id), ['source-3', 'source-4', 'source-5', 'source-6']);
 
 const providerSource = await fs.readFile(new URL('../src/sources/multimovies-provider.ts', import.meta.url), 'utf8');
 const notice = await fs.readFile(new URL('../../THIRD-PARTY-NOTICES.md', import.meta.url), 'utf8');

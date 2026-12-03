@@ -1415,9 +1415,11 @@ export class SourceRegistry {
                 k: 'a',
             }))}`,
         }));
-        // Only the new anime lane opts into source-specific, episode-aligned
-        // subtitles. Keep the existing subtitle policy for every other adapter.
-        const subtitles = adapter.traits?.includes('animeEpisode') ? (cand.subtitles ?? []).map((track) => ({
+        // Source-specific, episode-aligned subtitles are opt-in per adapter:
+        // the anime lane via its trait, and the R2 manifest lane by id. Keep the
+        // existing subtitle policy for every other adapter.
+        const sealsSubtitles = adapter.traits?.includes('animeEpisode') === true || adapter.id === 'source-6';
+        const subtitles = sealsSubtitles ? (cand.subtitles ?? []).map((track) => ({
             lang: track.lang,
             label: track.label,
             ...(track.format ? { format: track.format } : {}),

@@ -33,7 +33,7 @@ import { normalizeLang } from '../../dist/backend/sources/lang.js';
 import { sniffMediaBytes } from '../../dist/backend/sources/media-sniff.js';
 import { decodeDataHlsUrl, exactServerIdentity, hostOnly, isKnownExtractorHost, parseHlsManifest } from './multimovies-research-utils.mjs';
 
-const EXPECTED_PRODUCTION_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5'];
+const EXPECTED_PRODUCTION_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 const TEST_SOURCE_ID = 'source-2';
 const CASES = [
   { label: 'Your Name (movie)', type: 'movie', tmdbId: '372058' },

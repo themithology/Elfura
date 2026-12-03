@@ -14,12 +14,13 @@
  * boundary. Playback integration is exercised separately by resolver and relay
  * tests.
  *
- * The active board has five numbered lanes: Citadel/RiveStream, MultiMovies,
- * Nxsha, Vidly, and the anime-episode adapter. Source 2's sampled live movie/TV
- * identity and sealed-relay media-byte gates passed in GitHub Actions run
- * 46722059704; availability remains title/upstream-dependent. Source 3–5 IDs
- * remain unchanged. The registry contains no numbered legacy-adapter imports;
- * every source that can serve traffic is declared below.
+ * The active board has six numbered lanes: Citadel/RiveStream, MultiMovies,
+ * Nxsha, Vidly, the anime-episode adapter, and the R2 manifest lane. Source
+ * 2's sampled live movie/TV identity and sealed-relay media-byte gates passed
+ * in GitHub Actions run 46722059704; availability remains
+ * title/upstream-dependent. Source 3–5 IDs remain unchanged. The registry
+ * contains no numbered legacy-adapter imports; every source that can serve
+ * traffic is declared below.
  *
  * Adding one, in order:
  *
@@ -42,6 +43,7 @@ import { createMultimoviesAdapter } from './multimovies.js';
 import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
 import { createAnimesaltAdapter } from './animesalt.js';
+import { createVidsyncProAdapter } from './vidsyncpro.js';
 /**
  * What a source may read: `process.env`, already carrying the `.env` overlay.
  * `hydrateProcessEnvFromDotEnv()` runs before any adapter is constructed
@@ -133,6 +135,23 @@ export const APPROVED_SOURCES = [
         probes: [
             { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
             { type: 'tv', tmdbId: '95479', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-6',
+        envFlag: 'ELFURA_VIDSYNC_R2_ENABLED',
+        // Static manifest lane used with permission granted to TheOGPirateBot
+        // websites (represented by the operator; see THIRD-PARTY-NOTICES.md).
+        // Sampled live from GitHub runners on 2026-11-26: the movie (Dune:
+        // Part Two, TMDB 693134), TV (TMDB 119051 S1E1) and anime (AniList 21,
+        // One Piece E1) manifests all returned HTTP 200 with verifiedStrict
+        // entries. This is evidence for those cases, not a promise for every
+        // title; availability depends on the manifest being refreshed for it.
+        create: (fetchImpl?: typeof fetch) => createVidsyncProAdapter({ fetchImpl }),
+        website: { name: 'VidSync', url: 'https://vidsync.xyz' },
+        probes: [
+            { type: 'movie', tmdbId: '693134' },
+            { type: 'tv', tmdbId: '119051', season: 1, episode: 1 },
         ],
     },
 ];

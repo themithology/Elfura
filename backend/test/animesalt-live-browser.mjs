@@ -79,7 +79,7 @@ let sampleInfo = '';
 let server;
 
 try {
-  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5']);
+  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6']);
   tmpDir = await mkdtemp(path.join(os.tmpdir(), 'elfura-source-5-live-'));
   process.env.ROXY_DATA_DIR = tmpDir;
   process.env.ELFURA_RESOLVE_BUDGET_MS = '12000';
