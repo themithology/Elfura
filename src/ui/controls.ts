@@ -696,8 +696,11 @@ export class PlayerUI {
     this.loadingBackdrop.className = 'elf-state-backdrop';
     this.loadingBackdrop.alt = '';
     this.loadingBackdrop.decoding = 'async';
-    // Start screen art is the first thing a viewer sees: give it the bandwidth.
-    this.loadingBackdrop.fetchPriority = 'high';
+    // The startup art is decoration. At high priority on a slow pipe it was
+    // out-competing the manifest and first media fragment for the whole
+    // connection — playback then never beat the startup watchdog. Let the
+    // stream win the race; the art still lands a moment later.
+    this.loadingBackdrop.fetchPriority = 'low';
     this.loadingBackdrop.addEventListener('load', () => {
       this.loadingBackdrop.dataset.ready = 'true';
     });
@@ -846,7 +849,14 @@ export class PlayerUI {
     const backdrop = dm.backdrop;
     for (const img of [this.loadingBackdrop, this.unavailableBackdrop]) {
       if (backdrop) {
-        if (img.getAttribute('src') !== backdrop) img.src = backdrop;
+        // A w1280 TMDB backdrop is 300–900 KB. On slow pipes the loading
+        // screen pulls the small variant so it never starves the stream; the
+        // "taking longer" screen (shown when playback is already struggling)
+        // keeps the full art.
+        const src = img === this.loadingBackdrop
+          ? backdrop.replace('/t/p/w1280/', '/t/p/w780/')
+          : backdrop;
+        if (img.getAttribute('src') !== src) img.src = src;
         img.hidden = false;
       } else {
         img.removeAttribute('src');

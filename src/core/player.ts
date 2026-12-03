@@ -3299,6 +3299,15 @@ export class ElfuraPlayer {
         this.armStartupWatchdog(expectedSourceId, true);
         return;
       }
+      // A pulse within this window means bytes moved recently — a slow lane is
+      // not a dead lane. hls.js's own manifest/level/fragment load timeouts
+      // still fire on genuinely wedged fetches, so re-arming here cannot
+      // strand a dead lane forever; it just stops the wall clock from
+      // condemning a stream that is still trickling in.
+      if (Date.now() - this.attemptPulseAt <= 8_000) {
+        this.armStartupWatchdog(expectedSourceId, true);
+        return;
+      }
       this.failover();
     }, playbackTimeouts(this.currentSource?.traits).startup);
   }
@@ -3444,6 +3453,8 @@ export class ElfuraPlayer {
       if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
     }
 
+    // Startup watchdog wording: hls.js's own load-start events and any actual
+    // XHR progress (see xhrSetup) count as signs of life for this attempt.
     const timeouts = playbackTimeouts(this.currentSource?.traits);
     const hls = new Hls({
       enableWorker: true,
@@ -3457,6 +3468,14 @@ export class ElfuraPlayer {
       levelLoadingTimeOut: timeouts.level,
       fragLoadingTimeOut: timeouts.fragment,
       xhrSetup: (xhr, reqUrl) => {
+        // Any byte that actually moves proves the attempt is alive. Without
+        // this, a trickle-speed pipe (slow manifest, 40 KB/s segments) looked
+        // indistinguishable from a wedged attempt: the startup watchdog cut
+        // the lane after 10 s, then the 25 s pulse window elapsed and the
+        // whole attempt was cancelled — the stream "was forgotten" while the
+        // bytes were still arriving.
+        xhr.addEventListener('progress', () => { this.attemptPulseAt = Date.now(); });
+        xhr.addEventListener('loadstart', () => { this.attemptPulseAt = Date.now(); });
         // Only send X-Playback-Token to Elfura's own backend — never trigger CORS preflight
         // or expose session tokens to offloaded external anonymous segment CDNs.
         if (cfg.pltoken && this.isBackendOwnedUrl(reqUrl)) {
@@ -3465,6 +3484,14 @@ export class ElfuraPlayer {
       },
     });
     this.hls = hls;
+    for (const event of [
+      Hls.Events.MANIFEST_LOADING,
+      Hls.Events.LEVEL_LOADING,
+      Hls.Events.AUDIO_TRACK_LOADING,
+      Hls.Events.FRAG_LOADING,
+    ]) {
+      hls.on(event, () => { this.attemptPulseAt = Date.now(); });
+    }
 
     let startupFragErrors = 0;
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
@@ -3669,6 +3696,9 @@ export class ElfuraPlayer {
     this.DashClass = Dash;
     const player = Dash().create();
     this.dash = player;
+    for (const event of ['fragmentLoadingProgress', 'loadingProgress', 'manifestLoadingProgress', 'segmentLoadingProgress']) {
+      try { player.on(event as never, () => { this.attemptPulseAt = Date.now(); }); } catch { /* older dash.js */ }
+    }
     const extras = player as unknown as DashExtras;
     if (cfg.pltoken && extras.extend) {
       extras.extend(
@@ -3794,6 +3824,9 @@ export class ElfuraPlayer {
       };
       this.video.addEventListener('loadedmetadata', onLoaded, { once: true });
     }
+    // Belt and braces with the same XHR progress pulse used by hls.js: a
+    // trickling native progressive download still counts as a live attempt.
+    this.video.addEventListener('progress', () => { this.attemptPulseAt = Date.now(); }, { passive: true });
     // Install the handler before assigning src. Replacing a native source can
     // dispatch a delayed MEDIA_ERR_ABORTED for the old request.
     this.video.onerror = () => {
