@@ -211,7 +211,7 @@ await check('public health exposes a count, never a list', async () => {
   const body = await (await fetch(`${mediaBase}/api/v1/health`)).json();
   assert.equal(body.sources, undefined, 'the public health route must not list sources');
   assert.doesNotMatch(JSON.stringify(body), /source-\d+/, 'no source id may appear in a public body');
-  assert.equal(body.sourceCount, 5, 'the public count tracks all five enabled source lanes without listing their IDs');
+  assert.equal(body.sourceCount, 6, 'the public count tracks all six enabled source lanes without listing their IDs');
 });
 
 await check('resolver lists every source with health', () => {

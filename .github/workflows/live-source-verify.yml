@@ -82,6 +82,37 @@ jobs:
             resolveBudget: '12000'
             resolveTimeout: '10000'
             maxResolve: '12000'
+          - name: dune-part-two-movie-source-6
+            type: movie
+            tmdb: '693134'
+            season: '1'
+            episode: '1'
+            title: 'Dune: Part Two (TMDB 693134)'
+            sources: 'source-6'
+            resolveBudget: '15000'
+            resolveTimeout: '10000'
+            maxResolve: '15000'
+          - name: tm119051-s1e1-source-6
+            type: tv
+            tmdb: '119051'
+            season: '1'
+            episode: '1'
+            title: 'TMDB 119051 S1E1'
+            sources: 'source-6'
+            resolveBudget: '15000'
+            resolveTimeout: '10000'
+            maxResolve: '15000'
+          - name: jujutsu-kaisen-e1-source-6
+            type: tv
+            tmdb: '95479'
+            anilistId: '113415'
+            season: '1'
+            episode: '1'
+            title: 'Jujutsu Kaisen S1E1 (AniList 113415)'
+            sources: 'source-6'
+            resolveBudget: '15000'
+            resolveTimeout: '10000'
+            maxResolve: '15000'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -100,6 +131,7 @@ jobs:
           RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '9000' }}
           TMDB_TIMEOUT_MS: '8000'
           ELFURA_ANIMESALT_ENABLED: '1'
+          ELFURA_VIDSYNC_R2_ENABLED: '1'
           ELFURA_MULTIMOVIES_ENABLED: ${{ matrix.enableSource2 || '0' }}
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}

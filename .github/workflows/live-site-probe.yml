@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 'Select the existing deployment baseline, or Source 5 after it has been deployed.'
+        description: 'Select the existing deployment baseline, or a specific source lane after it has been deployed.'
         required: true
         type: choice
-        options: [baseline, source-5]
+        options: [baseline, source-5, source-6]
         default: baseline
 
 jobs:
@@ -54,6 +54,24 @@ jobs:
           SITE_ORIGIN: https://embed.theogpiratebot.online
           PROBE_TYPE: ${{ matrix.type }}
           PROBE_TMDB: ${{ matrix.tmdb }}
+
+  probe-source-6:
+    if: ${{ inputs.profile == 'source-6' }}
+    name: probe (Source 6 · Dune: Part Two)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Probe the deployed Source 6 through the production relay
+        run: node backend/test/live-site-probe.mjs
+        env:
+          SITE_ORIGIN: https://embed.theogpiratebot.online
+          PROBE_TYPE: movie
+          PROBE_TMDB: '693134'
+          PROBE_SOURCE: source-6
 
   probe-source-5:
     if: ${{ inputs.profile == 'source-5' }}

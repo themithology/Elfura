@@ -343,7 +343,7 @@ assert.equal(mp4WithLatency.latencyMs, 45);
 assert.equal(mp4WithLatency.subtitles.length, 1, 'server-matched manifest subtitles are attached when the entry carries none');
 assert.equal(mp4WithLatency.subtitles[0].lang, 'id');
 const ptCandidate = r2.candidates.find(c => c.url === 'https://proxy-d.fixture.example/stream');
-assert.equal(ptCandidate.claimedAudioLang, 'pt-BR');
+assert.equal(ptCandidate.claimedAudioLang, 'pt-br');
 assert.deepEqual(ptCandidate.qualityLadder, [480, 360]);
 assert.equal(vidsyncProCandidates({ schema: 'something-else' }).candidates.length, 0);
 assert.equal(vidsyncProCandidates({ schema: 'something-else' }).rejected.unsupportedSchema, 1);
