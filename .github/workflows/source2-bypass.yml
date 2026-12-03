@@ -1,0 +1,28 @@
+name: source2 bypass research
+on:
+  workflow_dispatch:
+  push:
+    paths: [scripts/source2-bypass-research.mjs, .github/workflows/source2-bypass.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: nexus
+          - mode: vidrift
+          - mode: cineverse
+          - mode: gdmirror
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Probe ${{ matrix.mode }}
+        run: node scripts/source2-bypass-research.mjs ${{ matrix.mode }}
