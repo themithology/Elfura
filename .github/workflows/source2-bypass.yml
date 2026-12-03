@@ -22,6 +22,10 @@ jobs:
           - mode: vidriftflow
             filter: tv/289517
           - mode: hubcloud
+            filter: tv/289517
+          - mode: hubcloud
+            filter: watch
+          - mode: playdrive
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -168,6 +168,71 @@ if (MODE === 'vidoutflow' || MODE === 'allflow') {
   }
 }
 
+// playdrive.vip — the player front HubCloud links to. Same family as Vidrift
+// (pages carry embedMeta). Probe the embed flow exactly like Vidrift: page,
+// embedMeta parse, /api/source across providers. Statuses and counts only.
+if (MODE === 'playdrive' || MODE === 'allflow') {
+  const createSession = wreq?.createSession;
+  const targets = [
+    ['tv', 's-01/ep-01', 'series'],
+    ['tv', 's-05/ep-01', 'series'],
+    ['movie', '', 'movie'],
+  ];
+  const pageOf = (path) => `https://playdrive.vip/${path}`;
+  for (const [kind, tail, dir] of targets) {
+    const ids = kind === 'tv'
+      ? [['tt12004706', 'panchayat'], ['289517', 'deadend-tmdb']]
+      : [['tt5311514', 'yourname'], ['tt27048587', 'panchayat-movie']];
+    for (const [id, label] of ids) {
+      const path = kind === 'tv'
+        ? (id.startsWith('tt') ? `series/${id}/${tail}` : `series/tmdb-tv-${id}/${tail.replace('s-0', 's-')}`)
+        : `movie/${id}`;
+      const u = pageOf(path);
+      if (!createSession) { notice('Playdrive', `path=/${path} ERR wreq unavailable`); continue; }
+      const session = await createSession({ browser: 'chrome_149', os: 'windows', defaultHeaders: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' } });
+      try {
+        const r = await session.fetch(u, { headers: { Referer: 'https://hdplay4u.tv/' } });
+        const text = await r.text();
+        const i = text.indexOf('var embedMeta =');
+        let em = null;
+        if (i >= 0) {
+          const open = text.indexOf('{', i);
+          let depth = 0, end = -1, inStr = false;
+          for (let j = open; j < text.length; j++) {
+            const ch = text[j];
+            if (inStr) { if (ch === '\\') j++; else if (ch === '"') inStr = false; }
+            else if (ch === '"') inStr = true;
+            else if (ch === '{') depth++;
+            else if (ch === '}' && --depth === 0) { end = j; break; }
+          }
+          try { em = JSON.parse(text.slice(open, end + 1)); } catch { em = null; }
+        }
+        const orion = Array.isArray(em?.orionStreams) ? em.orionStreams.length : -1;
+        notice('Playdrive', `label=${label} path=/${path.split('?')[0]} status=${r.status} bytes=${text.length} sig=${sig(text)} orionStreams=${orion} token=${em?.playbackToken ? 'yes' : 'no'} hosts=${hostsOf(text, 8)}`);
+        if (em?.playbackToken) {
+          const apiPath = kind === 'tv' ? (path.includes('tt12004706') ? `tv/101352/5/1` : `tv/289517/1/1`) : `movie/372058`;
+          for (const provider of ['orion', 'vela', 'anime', 'animedub']) {
+            const q = `?token=${encodeURIComponent(em.playbackToken)}&provider=${provider}&parent=${encodeURIComponent(em.parent || '')}`;
+            try {
+              const rr = await session.fetch(`https://playdrive.vip/api/source/${apiPath}${q}`, { headers: { Referer: u } });
+              const t = await rr.text();
+              let count = -1;
+              try { const d = JSON.parse(t || '{}'); count = Array.isArray(d.streams) ? d.streams.length : 0; } catch {}
+              notice('PlaydriveSource', `label=${label} provider=${provider} status=${rr.status} streams=${count} bytes=${t.length}`);
+            } catch (e) {
+              notice('PlaydriveSource', `label=${label} provider=${provider} ERR=${String(e?.message ?? e).slice(0, 100)}`);
+            }
+          }
+        }
+      } catch (e) {
+        notice('Playdrive', `label=${label} ERR=${String(e?.message ?? e).slice(0, 130)}`);
+      } finally {
+        try { await session.close(); } catch {}
+      }
+    }
+  }
+}
+
 if (MODE === 'vidriftsession' || MODE === 'allflow') {
   const createSession = wreq?.createSession;
   if (!createSession) { console.log('::notice title=VidriftSession::ERR wreq createSession unavailable'); }
@@ -221,9 +286,10 @@ if (MODE === 'vidriftsession' || MODE === 'allflow') {
 }
 
 if (MODE === 'hubcloud' || MODE === 'allflow') {
-  for (const u of ['https://hdplay4u.tv/watch/tt5311514', 'https://hdplay4u.tv/watch/tt27048587', 'https://hdplay4u.tv/series/tmdb-tv-101352/s-1/ep-1', 'https://hdplay4u.tv/series/tmdb-tv-289517/s-1/ep-1']) {
+  for (const u of ['https://hdplay4u.tv/watch/tt5311514', 'https://hdplay4u.tv/watch/tt27048587', 'https://hdplay4u.tv/movie/tt5311514', 'https://hdplay4u.tv/watch/tmdb-movie-372058', 'https://hdplay4u.tv/series/tmdb-tv-101352/s-1/ep-1', 'https://hdplay4u.tv/series/tmdb-tv-289517/s-1/ep-1']) {
+    if (FILTER && !u.includes(FILTER)) continue;
     for (const [via, get] of [['wreq', browserGet], ['plain', plainGet]]) {
-      const g = await get(u);
+      const g = await get(u, { headers: { Referer: 'https://m1.multimovies.courses/' } });
       if (g.err || g.status !== 200) { notice('HubCloud', `path=${new URL(u).pathname} via=${via} status=${g.status} err=${g.err || 'none'}`); continue; }
       const links = [...g.text.matchAll(/https?:\/\/[^\s"'<>\\)]+/g)].map((m) => m[0]);
       const uniq = [...new Set(links)];
