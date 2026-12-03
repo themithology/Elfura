@@ -115,3 +115,52 @@ if (MODE === 'gdmirror' || MODE === 'all') {
   }
 }
 console.log('::notice title=BypassDone::mode=' + MODE);
+
+if (MODE === 'vidriftflow' || MODE === 'allflow') {
+  for (const [kind, id] of [['movie', '372058'], ['tv', '101352/5/1'], ['tv', '289517/1/1']]) {
+    const pagePath = kind === 'movie' ? `embed/movie/${id}` : `embed/tv/${id}`;
+    const u = `https://embed.vidrift.net/${pagePath}`;
+    const g = await browserGet(u);
+    if (g.err || g.status !== 200) { notice('VidriftFlow', `path=/${pagePath} page-status=${g.status} err=${g.err || 'none'}`); continue; }
+    const i = g.text.indexOf('var embedMeta =');
+    let em = null;
+    if (i >= 0) {
+      const open = g.text.indexOf('{', i);
+      let depth = 0, end = -1, inStr = false;
+      for (let j = open; j < g.text.length; j++) {
+        const ch = g.text[j];
+        if (inStr) { if (ch === '\\') j++; else if (ch === '"') inStr = false; }
+        else if (ch === '"') inStr = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}' && --depth === 0) { end = j; break; }
+      }
+      try { em = JSON.parse(g.text.slice(open, end + 1)); } catch { em = null; }
+    }
+    if (!em) { notice('VidriftFlow', `path=/${pagePath} embedMeta=missing`); continue; }
+    const orion = Array.isArray(em.orionStreams) ? em.orionStreams.length : 0;
+    notice('VidriftFlow', `path=/${pagePath} embedMeta=ok orionStreams=${orion} token=${em.playbackToken ? 'yes' : 'no'} parent=${em.parent ? 'yes' : 'no'}`);
+    const apiPath = kind === 'movie' ? `movie/${id}` : `tv/${id}`;
+    for (const provider of ['orion', 'animedub', 'anime', 'vela']) {
+      const q = `?token=${encodeURIComponent(em.playbackToken || '')}&provider=${provider}&parent=${encodeURIComponent(em.parent || '')}`;
+      const r = await browserGet(`https://embed.vidrift.net/api/source/${apiPath}${q}`, { headers: { Referer: u } });
+      let count = -1, types = '';
+      try { const d = JSON.parse(r.text || '{}'); count = Array.isArray(d.streams) ? d.streams.length : 0; types = count > 0 ? [...new Set(d.streams.map((s) => s.type || 'hls'))].join(',') : ''; } catch { count = -1; types = 'non-json'; }
+      notice('VidriftSource', `path=/${pagePath} provider=${provider} status=${r.status} streams=${count} types=${types}`);
+    }
+  }
+}
+
+if (MODE === 'vidoutflow' || MODE === 'allflow') {
+  for (const p of ['movie/tt5311514', 'movie/tt27048587', 'tv/101352/s5/e1', 'tv/101352/s1/e1', 'tv/289517/s1/e1']) {
+    for (const [via, get] of [['wreq', browserGet], ['plain', plainGet]]) {
+      const g = await get(`https://vidout.pages.dev/${p}`);
+      if (g.err || g.status !== 200) { notice('VidoutFlow', `path=/${p} via=${via} status=${g.status} err=${g.err || 'none'}`); continue; }
+      const linksPacked = /links\s*=\s*\{/.test(g.text) ? 'links=' : '';
+      const evalPack = /eval\(function\(p,a,c,k/.test(g.text) ? 'evalpacked' : '';
+      const mp4s = (g.text.match(/\.mp4/g) || []).length;
+      const m3u8s = (g.text.match(/\.m3u8/g) || []).length;
+      const github = g.text.includes('raw.githubusercontent.com') ? 'github-db' : '';
+      notice('VidoutFlow', `path=/${p} via=${via} status=${g.status} bytes=${g.text.length} m3u8=${m3u8s} mp4=${mp4s} ${linksPacked} ${evalPack} ${github} hosts=${hostsOf(g.text, 8)}`);
+    }
+  }
+}

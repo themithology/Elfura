@@ -17,6 +17,8 @@ jobs:
           - mode: vidrift
           - mode: cineverse
           - mode: gdmirror
+          - mode: vidriftflow
+          - mode: vidoutflow
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
