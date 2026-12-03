@@ -22,8 +22,12 @@ try {
  await page.route('**/api/v1/playback**',async route=>{const u=new URL(route.request().url()),group=u.searchParams.get('source');requests.push(group||'combined');const sources=group==='source-2'&&mode==='recover'?[good]:[dead];await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:sources[0],sources,sourceGroups:['source-1','source-2','source-3']})});});
  await page.route('**/fixture/**',async route=>{const u=new URL(route.request().url());if(u.pathname.endsWith('dead.m3u8')){setTimeout(()=>route.abort().catch(()=>{}),30000);return;}if(u.pathname.endsWith('good.m3u8'))return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:'#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:8\n#EXTINF:8,\nsegment.ts\n#EXT-X-ENDLIST\n'});return route.fulfill({status:200,contentType:'video/mp2t',body:media});});
  await page.goto(`${base}/embed/movie/693134?autoplay=1&muted=1`,{waitUntil:'domcontentloaded',timeout:20000});
- if(mode==='recover')await page.waitForFunction(()=>window.__elfura?.player?.currentSource?.sourceId==='source-2'&&window.__elfura.player.video.currentTime>1,null,{timeout:30000});
- else await page.waitForFunction(()=>document.querySelector('.elf-shell')?.dataset.unavailable==='true',null,{timeout:30000});
+ // Poll on an interval, not rAF: the recovery fixture is a solid-color clip
+ // whose page produces no frame callbacks, and rAF-polling predicates never
+ // re-evaluate on such pages (deterministic TimeoutError with the stream fully
+ // recovered and readyState 4).
+ if(mode==='recover')await page.waitForFunction(()=>window.__elfura?.player?.currentSource?.sourceId==='source-2'&&window.__elfura.player.video.currentTime>1,null,{timeout:30000,polling:250});
+ else await page.waitForFunction(()=>document.querySelector('.elf-shell')?.dataset.unavailable==='true',null,{timeout:30000,polling:250});
  const state=await page.evaluate(()=>({source:window.__elfura.player.currentSource?.sourceId,time:window.__elfura.player.video.currentTime,ready:window.__elfura.player.video.readyState,loading:document.querySelector('.elf-shell')?.dataset.initialLoading,unavailable:document.querySelector('.elf-shell')?.dataset.unavailable}));
  if(state.loading==='true'||!requests.includes('source-2')||!requests.includes('source-1')||(mode==='unavailable'&&!requests.includes('source-3')))throw new Error('missing bounded recovery');
  console.log('::notice title=StartupRecovery::'+JSON.stringify({mode,ok:true,state,requests}));
