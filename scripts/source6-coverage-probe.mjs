@@ -19,4 +19,4 @@ for (const path of targets) {
     out.push(`${path}\terror\t${String(err?.name ?? err).slice(0, 40)}`);
   }
 }
-for (const line of out) console.log(`::notice title=manifest::${line}`);
+console.log(`::notice title=manifests::${out.join(' | ')}`);
