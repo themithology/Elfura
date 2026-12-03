@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
             assert legacy not in names, f'obsolete runtime module remains: {legacy}'
         source_index = archive.read('dist/backend/sources/index.js').decode('utf-8')
         source_ids = re.findall(r"id: 'source-(\d+)'", source_index)
-        assert source_ids == ['1', '2', '3', '4', '5'], f'unexpected active source manifest: {source_ids}'
+        assert source_ids == ['1', '2', '3', '4', '5', '6'], f'unexpected active source manifest: {source_ids}'
         assert 'dist/backend/sources/multimovies.js' in names and 'dist/backend/sources/multimovies-provider.js' in names, 'the production Source 2 adapter and provider must ship in the archive'
         assert 'dist/backend/sources/greybox.js' not in names, 'the retired historical Greybox implementation must not ship in the archive'
         assert 'ELFURA_GREYBOX' not in env_example, 'the retired Source 2 settings must not ship in the environment template'

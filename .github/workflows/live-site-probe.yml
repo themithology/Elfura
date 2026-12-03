@@ -57,7 +57,7 @@ jobs:
 
   probe-source-6:
     if: ${{ inputs.profile == 'source-6' }}
-    name: probe (Source 6 · Dune: Part Two)
+    name: probe (Source 6 · Dune Part Two)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
