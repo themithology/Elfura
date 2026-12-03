@@ -9,6 +9,7 @@
  */
 const argv = process.argv.slice(2);
 const MODE = argv[0] || 'all';
+const FILTER = (argv[1] || '').trim(); // substring filter on the case path, e.g. tv/289517
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const notice = (title, msg) => console.log(`::notice title=${String(title).slice(0, 200)}::${String(msg ?? '').replace(/[\r\n]+/g, ' ').slice(0, 850)}`);
 
@@ -118,7 +119,9 @@ console.log('::notice title=BypassDone::mode=' + MODE);
 
 if (MODE === 'vidriftflow' || MODE === 'allflow') {
   for (const [kind, id] of [['movie', '372058'], ['tv', '101352/5/1'], ['tv', '289517/1/1']]) {
-    const pagePath = kind === 'movie' ? `embed/movie/${id}` : `embed/tv/${id}`;
+    const path2 = kind === 'movie' ? `embed/movie/${id}` : `embed/tv/${id}`;
+    if (FILTER && !path2.includes(FILTER)) continue;
+    const pagePath = path2;
     const u = `https://embed.vidrift.net/${pagePath}`;
     const g = await browserGet(u);
     if (g.err || g.status !== 200) { notice('VidriftFlow', `path=/${pagePath} page-status=${g.status} err=${g.err || 'none'}`); continue; }

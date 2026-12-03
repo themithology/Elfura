@@ -17,9 +17,10 @@ jobs:
           - mode: vidrift
           - mode: cineverse
           - mode: gdmirror
-          - mode: vidriftflow
           - mode: vidoutflow
           - mode: vidriftsession
+          - mode: vidriftflow
+            filter: tv/289517
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,4 +29,4 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - name: Probe ${{ matrix.mode }}
-        run: node scripts/source2-bypass-research.mjs ${{ matrix.mode }}
+        run: node scripts/source2-bypass-research.mjs ${{ matrix.mode }} ${{ matrix.filter }}
