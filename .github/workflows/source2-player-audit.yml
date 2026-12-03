@@ -26,16 +26,20 @@ jobs:
             label: deadend-job
           - path: movie/372058
             label: your-name
+          - path: tv/101352/5/1
+            label: panchayat-s5e1-force-source2
+            query: '?source=source-2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
-      - run: echo "::notice title=Case::label=${{ matrix.label }} base=live path=${{ matrix.path }}"
+      - run: echo "::notice title=Case::label=${{ matrix.label }} base=live path=${{ matrix.path }} query=${{ matrix.query }}"
       - run: node backend/test/production-playback-audit.mjs
         env:
           TEST_PATH: ${{ matrix.path }}
+          TEST_QUERY: ${{ matrix.query }}
           AUDIT_BASE: https://embed.theogpiratebot.online
   local:
     runs-on: ubuntu-latest
@@ -50,6 +54,9 @@ jobs:
             label: deadend-job
           - path: movie/372058
             label: your-name
+          - path: tv/101352/5/1
+            label: panchayat-s5e1-force-source2
+            query: '?source=source-2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -67,10 +74,11 @@ jobs:
           done
           echo "server failed to boot; log follows"; cat /tmp/elfura-local.log; exit 1
       - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
-      - run: echo "::notice title=Case::label=${{ matrix.label }} base=local-branch path=${{ matrix.path }}"
-      - run: node backend/test/production-playback-audit.mjs
+      - name: Run local audit
+        run: node backend/test/production-playback-audit.mjs
         env:
           TEST_PATH: ${{ matrix.path }}
+          TEST_QUERY: ${{ matrix.query }}
           AUDIT_BASE: http://127.0.0.1:8123
       - name: Server log tail
         if: always()
