@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
                 time.sleep(.1)
         else: raise RuntimeError('backend did not start')
         assert health['features']['roxy'] is True
-        assert health['sourceCount'] == 5, f'expected five configured sources, got {health.get("sourceCount")}'
+        assert health['sourceCount'] == 6, f'expected six configured sources, got {health.get("sourceCount")}'
         assert not re.search(r'source-\d+', json.dumps(health)), 'public health must not expose source IDs'
         assert not re.search(r'animesalt|ravok\.buzz|multimovies|nama', json.dumps(health), re.I), 'public health must not expose provider names or upstream hosts'
         resolver_probe = json.load(urllib.request.urlopen(base + '/api/v1/resolver-test'))
