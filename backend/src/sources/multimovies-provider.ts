@@ -26,6 +26,16 @@ function namaLog() {
   // keeps those details out of production logs and reports bounded counters only.
 }
 
+// Research instrumentation (opt-in): a caller may pass diag(obj) in the
+// request context; the provider then reports stage-by-stage attrition as
+// host-only facts. Never enabled in production paths.
+function namaDiag(obj) {
+  var ctx = NAMA_REQUEST_CONTEXT.getStore();
+  if (ctx && typeof ctx.diag === "function") {
+    try { ctx.diag(obj); } catch (e) { /* research hook only */ }
+  }
+}
+
 // ---- common/http.js ----
 // Shared HTTP helpers. Runtime code is plain ES2020 with Promise chains so it
 // runs inside Nuvio's Hermes engine without transpiling.
@@ -924,7 +934,7 @@ function mmQualityHeight(q) {
 // Sources with a known language first, original-language "sub" duplicates dropped.
 function mmPickSources(list, meta) {
   var seen = {};
-  return list
+  var picked = list
     .map(function (s) {
       return Object.assign({}, s, { iso: mmLangOf(s.label, meta) });
     })
@@ -937,6 +947,8 @@ function mmPickSources(list, meta) {
     .sort(function (a, b) {
       return mmLangRank(a.iso) - mmLangRank(b.iso);
     });
+  namaDiag({ stage: "pick-sources", input: list.length, kept: picked.length, labels: list.map(function (s) { return String(s.label || "").slice(0, 30); }) });
+  return picked;
 }
 
 // ---- packed JWPlayer hosts (StreamHG, EarnVids/FileLions) ----
@@ -1022,6 +1034,7 @@ function mmVidriftStreams(list, origin, ctx) {
   });
   return mmHlsStreams(mmPickSources(hls, ctx.meta), ctx).then(function (streams) {
     if (streams.length) return streams;
+    namaDiag({ stage: "vidrift-mp4", total: mp4.length, kept: Math.min(1, mmPickSources(mp4, ctx.meta).length) });
     return mmPickSources(mp4, ctx.meta).slice(0, 1).map(function (s) {
       return mmMp4Stream(s.url, s.label, 0, ctx);
     });
@@ -1179,6 +1192,8 @@ function mmNexus(srv, ctx) {
       servers.sort(function (a, b) {
         return (b.audioTracks || []).length - (a.audioTracks || []).length;
       });
+      namaDiag({ stage: "nexus-servers", total: servers.length, kept: Math.min(3, servers.length),
+        audioTrackCounts: servers.slice(0, 12).map(function (s) { return (s.audioTracks || []).length; }) });
       return Promise.all(
         servers.slice(0, 3).map(function (s) {
           var headers = Object.assign({ "User-Agent": NAMA_UA }, s.headers || {});
@@ -1277,6 +1292,7 @@ function mmBestPerHeight(lists) {
     var k = s._height;
     if (!best[k] || s._langCount > best[k]._langCount) best[k] = s;
   });
+  namaDiag({ stage: "best-per-height", input: all.length, kept: Object.keys(best).length, heights: Object.keys(best) });
   return Object.keys(best).map(function (k) {
     return best[k];
   });
@@ -1407,12 +1423,15 @@ function mmEpisodeUrls(seriesUrl, meta) {
 
 function mmFindServers(base, meta) {
   return mmCandidates(base, meta).then(function (cands) {
+    namaDiag({ stage: "search-candidates", count: (cands || []).length });
     var urls = [];
     var ci = 0;
     function next() {
       if (urls.length) {
         return mmWatchServers(urls.shift())
           .then(function (servers) {
+            namaDiag({ stage: "watch-page", servers: (servers || []).length,
+              hosts: (servers || []).slice(0, 24).map(function (s) { return namaHost(String((s && s.url) || "")); }) });
             return servers.length && mmServersMatch(servers, meta) ? servers : next();
           })
           .catch(next);
@@ -1441,17 +1460,29 @@ var MM_SITE_HEADSTART_MS = 4500;
 
 function mmExtractServers(site, servers, meta) {
   var requestContext = Object.assign({}, NAMA_REQUEST_CONTEXT.getStore() || {}, { site: site });
+  namaDiag({
+    stage: "extract-start",
+    count: (servers || []).length,
+    list: (servers || []).slice(0, 24).map(function (s) {
+      return { name: String((s && s.name) || "").slice(0, 40), host: namaHost(String((s && s.url) || "")) };
+    }),
+    matched: (servers || []).slice(0, 24).map(function (s) {
+      return MM_EXTRACTORS.some(function (x) { return x.test.test(String((s && s.url) || "")); });
+    }),
+  });
   return NAMA_REQUEST_CONTEXT.run(requestContext, function () {
     return Promise.all(
       (servers || []).map(function (srv) {
         var ex = MM_EXTRACTORS.filter(function (x) {
           return x.test.test(srv.url || "");
         })[0];
-        if (!ex) return [];
+        if (!ex) { namaDiag({ stage: "extract-nomatch", host: namaHost(String(srv.url || "")) }); return []; }
         var ctx = { site: site, server: srv.name, meta: meta, host: namaHost(srv.url), audios: [] };
         return mmTimeout(ex.run(srv, ctx), MM_SERVER_TIMEOUT)
           .then(function (streams) {
+            namaDiag({ stage: "extract-raw", host: namaHost(String(srv.url || "")), streamsIn: (streams || []).length });
             streams = mmBestPerHeight([streams]);
+            namaDiag({ stage: "extract", host: namaHost(String(srv.url || "")), streams: streams.length });
             if (!streams.length) return streams;
             return mmDisguised(streams[0]).then(function (bad) {
               if (bad) namaLog("disguised segment rejected");
@@ -1529,7 +1560,10 @@ export function getStreams(meta, options) {
     tmdbId: String(meta.tmdbId),
     altTitles: Array.isArray(meta.altTitles) ? meta.altTitles.slice(0, 3) : [],
   });
-  return NAMA_REQUEST_CONTEXT.run({ fetchImpl: options.fetchImpl }, function () {
+  return NAMA_REQUEST_CONTEXT.run({ fetchImpl: options.fetchImpl, diag: options.diag }, function () {
     return getStreamsForMeta(providerMeta);
+  }).then(function (streams) {
+    namaDiag({ stage: "get-streams-final", streams: (streams || []).length });
+    return streams;
   });
 }
