@@ -124,6 +124,48 @@ jobs:
             resolveBudget: '15000'
             resolveTimeout: '10000'
             maxResolve: '15000'
+          - name: one-piece-e2-source-6
+            type: tv
+            tmdb: '37854'
+            anilistId: '21'
+            season: '1'
+            episode: '2'
+            title: 'One Piece S1E2 (AniList 21)'
+            sources: 'source-6'
+            resolveBudget: '15000'
+            resolveTimeout: '10000'
+            maxResolve: '15000'
+          - name: one-piece-e10-source-6
+            type: tv
+            tmdb: '37854'
+            anilistId: '21'
+            season: '1'
+            episode: '10'
+            title: 'One Piece S1E10 (AniList 21)'
+            sources: 'source-6'
+            resolveBudget: '15000'
+            resolveTimeout: '10000'
+            maxResolve: '15000'
+          - name: tm119051-s2e1-source-6
+            type: tv
+            tmdb: '119051'
+            season: '2'
+            episode: '1'
+            title: 'TMDB 119051 S2E1'
+            sources: 'source-6'
+            resolveBudget: '15000'
+            resolveTimeout: '10000'
+            maxResolve: '15000'
+          - name: tm119051-s3e1-source-6
+            type: tv
+            tmdb: '119051'
+            season: '3'
+            episode: '1'
+            title: 'TMDB 119051 S3E1'
+            sources: 'source-6'
+            resolveBudget: '15000'
+            resolveTimeout: '10000'
+            maxResolve: '15000'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
