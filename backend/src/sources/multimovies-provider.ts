@@ -263,6 +263,7 @@ function namaFormatStream(ctx, url, heights, inf) {
     title: name + "\n" + size,
     url: url,
     size: size,
+    quality: quality,
     provider: ctx.site.name,
     type: ctx.format === "MP4" ? "mp4" : "hls",
     headers: ctx.headers,
@@ -1038,8 +1039,9 @@ function mmVidriftStreams(list, origin, ctx) {
   });
   return mmHlsStreams(mmPickSources(hls, ctx.meta), ctx).then(function (streams) {
     if (streams.length) return streams;
-    namaDiag({ stage: "vidrift-mp4", total: mp4.length, kept: Math.min(1, mmPickSources(mp4, ctx.meta).length) });
-    return mmPickSources(mp4, ctx.meta).slice(0, 1).map(function (s) {
+    var pickedMp4 = mmPickSources(mp4, ctx.meta);
+    namaDiag({ stage: "vidrift-mp4", total: mp4.length, kept: pickedMp4.length });
+    return pickedMp4.map(function (s) {
       return mmMp4Stream(s.url, s.label, 0, ctx);
     });
   });
@@ -1237,7 +1239,13 @@ function mmVidout(srv, ctx) {
   });
   return lookup.then(function (link) {
     link = String(link || "").trim();
-    if (!/^https?:\/\//.test(link) || link.indexOf("#") >= 0) return [];
+    if (!/^https?:\/\//.test(link) || link.indexOf("#") >= 0) {
+      // Catalogue miss/404: the watch-page VIDOUT embed URL itself is worth one
+      // best-effort unpack attempt (some titles only resolve there).
+      return mmPackedStreams(srv.url, namaCurrentSite().base + "/", ctx).catch(function () {
+        return [];
+      });
+    }
     if (/\/(e|v|embed)\/[a-z0-9]+$/i.test(link)) return mmPackedStreams(link, "https://vidout.pages.dev/", ctx);
     var origin = "https://vidout.pages.dev";
     var c = Object.assign({}, ctx, { headers: { Referer: origin + "/", Origin: origin, "User-Agent": NAMA_UA }, host: namaHost(link) });
