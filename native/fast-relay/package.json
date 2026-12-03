@@ -1,0 +1,7 @@
+{
+  "name": "@elfura/fast-relay",
+  "version": "0.1.0",
+  "description": "Prebuilt native HLS manifest rewrite for Elfura (optional; pure-TS fallback always present)",
+  "main": "index.js",
+  "license": "MIT"
+}

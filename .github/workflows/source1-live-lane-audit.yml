@@ -1,0 +1,46 @@
+name: Source 1 full row and language audit
+
+# Run live discovery from GitHub's network. The report contains counts,
+# pseudonymous fingerprints, and limited redacted language-label metadata;
+# signed URLs are never written to artifacts.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/src/sources/citadel.ts'
+      - 'backend/src/sources/lang.ts'
+      - 'backend/test/citadel-live-lane-audit.mjs'
+      - 'backend/test/language-label-extraction.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/source1-live-lane-audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: enumerate Source 1 rows and language claims
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+      - name: Enumerate all safe Source 1 rows across the title spread
+        run: node backend/test/citadel-live-lane-audit.mjs
+        env:
+          NODE_ENV: production
+          CITADEL_AUDIT_OUTPUT: ${{ runner.temp }}/citadel-live-lane-audit.json
+      - name: Preserve the redacted Source 1 audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: citadel-live-lane-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/citadel-live-lane-audit.json
+          if-no-files-found: warn
+          retention-days: 14

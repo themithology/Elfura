@@ -372,8 +372,8 @@ const buildEmbedUrl = (): string => {
   const anilistEpisode = Number(field('anilistEpisode').value);
   const path = type === 'movie' ? `/embed/movie/${encodeURIComponent(id)}` : `/embed/tv/${encodeURIComponent(id)}/${season}/${episode}`;
   const url = new URL(path, window.location.origin);
-  if (type === 'tv' && anilist) {
-    url.searchParams.set('anilist', anilist);
+  if (type === 'tv') {
+    if (anilist) url.searchParams.set('anilist', anilist);
     if (Number.isSafeInteger(anilistEpisode) && anilistEpisode >= 1 && anilistEpisode <= 5000) {
       url.searchParams.set('anilistEpisode', String(anilistEpisode));
     }
@@ -427,7 +427,7 @@ const origin = window.location.origin;
 const codeExamples: Record<string, string> = {
   movie: `<iframe\n  src="${origin}/embed/movie/533535?color=f4f4f4"\n  title="Movie player"\n  width="100%"\n  height="100%"\n  style="aspect-ratio:16/9;border:0"\n  allow="autoplay; fullscreen; picture-in-picture"\n  allowfullscreen\n></iframe>`,
   tv: `<iframe\n  src="${origin}/embed/tv/94605/1/1?episodeSelector=1&autoplayNextEp=1"\n  title="Episode player"\n  width="100%"\n  height="100%"\n  style="aspect-ratio:16/9;border:0"\n  allow="autoplay; fullscreen; picture-in-picture"\n  allowfullscreen\n></iframe>`,
-  anime: `<iframe\n  src="${origin}/embed/tv/1429/1/1?anilist=16498&anilistEpisode=3"\n  title="Anime episode player"\n  width="100%"\n  height="100%"\n  style="aspect-ratio:16/9;border:0"\n  allow="autoplay; fullscreen; picture-in-picture"\n  allowfullscreen\n></iframe>`,
+  anime: `<iframe\n  src="${origin}/embed/tv/1429/1/1?anilist=16498&anilistEpisode=1"\n  title="Anime episode player"\n  width="100%"\n  height="100%"\n  style="aspect-ratio:16/9;border:0"\n  allow="autoplay; fullscreen; picture-in-picture"\n  allowfullscreen\n></iframe>`,
   sdk: `import { Elfura } from '${origin}/lib/elfura.js';\nimport '${origin}/lib/elfura-player.css';\n\nconst { player, ui, destroy } = Elfura.mount(\n  document.querySelector('#player'),\n  {\n    tmdb: '94605',\n    mediaType: 'tv',\n    season: 1,\n    episode: 1,\n    lang: 'hi',\n    sublang: 'en',\n    color: '#f4f4f4',\n    autoplayNextEp: true,\n  }\n);\n\nconst state = player.getState();\nconsole.log(state.audioLang, state.qualityMode);`,
   events: `window.addEventListener('message', (event) => {\n  // Always pin the sender to your player origin.\n  if (event.origin !== '${origin}') return;\n  const message = event.data;\n  if (message?.__elfura !== 1 || message.kind !== 'event') return;\n\n  analytics.track(\`player:\${message.name}\`, {\n    ...message.data,\n    sessionId: message.sessionId,\n  });\n});\n\n// Commands use the same versioned, origin-locked envelope.\n// The player acknowledges every command with its reqId.`,
 };
@@ -497,9 +497,9 @@ $('[data-clear-events]').addEventListener('click', () => {
 });
 
 /* Health-backed service status */
-const setStatusPill = (element: HTMLElement, state: 'operational' | 'checking' | 'down') => {
+const setStatusPill = (element: HTMLElement, state: 'operational' | 'checking' | 'down', label?: string) => {
   element.className = `service-pill ${state}`;
-  element.textContent = state === 'operational' ? 'OPERATIONAL' : state === 'down' ? 'UNREACHABLE' : 'CHECKING';
+  element.textContent = label ?? (state === 'operational' ? 'OPERATIONAL' : state === 'down' ? 'UNREACHABLE' : 'CHECKING');
 };
 const refreshStatus = async () => {
   const button = $('[data-refresh-status]');
@@ -514,20 +514,35 @@ const refreshStatus = async () => {
   try {
     const response = await fetch('/api/v1/health', { cache: 'no-store', signal: controller.signal });
     if (!response.ok) throw new Error(`Health returned ${response.status}`);
-    const health = await response.json() as { ok?: boolean; sources?: { id: string; label: string }[] };
+    const health = await response.json() as { ok?: boolean; sourceCount?: number };
     if (!health.ok) throw new Error('Health response was not operational');
     const latency = Math.max(1, Math.round(performance.now() - started));
-    $('[data-status-summary]').textContent = 'All reported services operational';
+    const sourceIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+    const sourceCount = Number.isSafeInteger(health.sourceCount)
+      ? Math.max(0, Math.min(sourceIds.length, Number(health.sourceCount)))
+      : 0;
+    $('[data-status-summary]').textContent = `Playback API online · ${sourceCount}/${sourceIds.length} source adapters enabled`;
     $('[data-status-orb]').className = 'status-orb operational';
     $('[data-status-latency]').textContent = `${latency} ms`;
     setStatusPill($('[data-service="api"]'), 'operational');
-    const sourceIds = new Set((health.sources || []).map((source) => source.id));
-    for (const id of ['source-1', 'source-2', 'source-3', 'source-4']) setStatusPill($(`[data-service="${id}"]`), sourceIds.has(id) ? 'operational' : 'down');
+    const sourceState = sourceCount === sourceIds.length ? 'operational' : sourceCount > 0 ? 'checking' : 'down';
+    const sourceLabel = sourceCount === sourceIds.length ? 'CONFIGURED' : `${sourceCount}/${sourceIds.length} ENABLED`;
+    for (const id of sourceIds) {
+      const isQualifiedSource2 = id === 'source-2';
+      setStatusPill(
+        $(`[data-service="${id}"]`),
+        sourceState,
+        isQualifiedSource2 ? 'QUALIFIED' : sourceLabel,
+      );
+    }
   } catch {
     $('[data-status-summary]').textContent = 'Status endpoint unreachable';
     $('[data-status-orb]').className = 'status-orb down';
     $('[data-status-latency]').textContent = '—';
-    $$('[data-service]').forEach((pill) => setStatusPill(pill, 'down'));
+    $$('[data-service]').forEach((pill) => {
+      setStatusPill(pill, pill.dataset.service === 'source-2' ? 'checking' : 'down',
+        pill.dataset.service === 'source-2' ? 'QUALIFIED' : undefined);
+    });
   } finally {
     window.clearTimeout(timeout);
     $('[data-status-time]').textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

@@ -13,7 +13,7 @@ Elfura is split into two isolated parts in this repository so upstream scraper c
 ### Part 1 — Player (`src/`, `embed.html`, `vite*.config.ts`)
 - **Pure, source-agnostic media player & embed SDK.**
 - **Zero upstream leakage:** Never place scraper logic, third-party extractor code, upstream provider domains/names, API keys, or custom header workarounds inside `src/` or client bundles.
-- **Uniform consumption only:** Talks exclusively to Part 2's uniform endpoint(s) and renders generic, normalized source labels (e.g., `Source 1`, `Source 2`), quality levels, audio dubs, and subtitles.
+- **Uniform consumption only:** Talks exclusively to Part 2's uniform endpoint(s) and renders generic, normalized source labels (e.g., `Source 1`, `Source 3`), quality levels, audio dubs, and subtitles.
 - **Core player discipline (do not regress):**
   - `src/core/params.ts` (`PARAM_SCHEMA`) remains the single declarative source of truth for client inputs.
   - Keep `hls.js` and `dash.js` lazy-loaded (`import()`) so the initial embed bundle stays ~23 KB gzip.
@@ -24,7 +24,7 @@ Elfura is split into two isolated parts in this repository so upstream scraper c
 
 ### Part 2 — Backend (`backend/`)
 - **Isolated runtime & directory (`backend/`)** housing the HTTP server, anti-scraper security layer, TMDB client, the approved source adapters, and playback stream relay.
-- Owns all communication with our self-hosted TMDB API and external media sources (`Source 1`, `Source 2`, etc.).
+- Owns all communication with our self-hosted TMDB API and external media sources (`Source 1`, `Source 3`, etc.).
 - Normalizes messy, inconsistent upstream responses into **one strict uniform schema** before anything reaches Part 1.
 
 ---
@@ -32,9 +32,9 @@ Elfura is split into two isolated parts in this repository so upstream scraper c
 ## 2. Single Uniform Endpoint & Anti-Scraper Security
 
 1. **Uniform Client APIs (`GET/POST /api/v1/playback` & `GET /api/v1/episodes`):**
-   - Part 1 requests playback metadata from **one uniform backend playback endpoint** (`/api/v1/playback`, keyed by `type=movie|tv`, `tmdb`, `s`, `e`, optional `source`, and `lang`), plus `/api/v1/episodes` (`tmdb`, `s`) for TV season/episode catalogs.
+   - Part 1 requests playback metadata from **one uniform backend playback endpoint** (`/api/v1/playback`, keyed by `type=movie|tv`, `tmdb`, `s`, `e`, optional `source`, `lang`, `anilist`, and `anilistEpisode`), plus `/api/v1/episodes` (`tmdb`, `s`) for TV season/episode catalogs. `s`/`e` always remain TMDB season-local values; the optional AniList ID and that media's episode number are separate anime-route inputs and are sent alongside the TMDB values.
    - The public site (`/`, `/demo`, `/docs`, `/status`) must remain catalog-driven. `GET /api/v1/catalog` supplies sanitized live TMDB movie/series/anime entries and TMDB artwork URLs through a bounded RAM cache; hero demos, poster rails, and builder picks consume that response. Never add fixed poster walls, generated-artwork substitutes, or silent hardcoded catalog fallbacks.
-   - Regardless of how `Source 1`, `Source 2`, or future sources work internally, `backend/src/sources/registry.ts` molds every source into `UniformPlaybackResponse` (`media`, `primary`, `sources[]`, `segments`). The uniform playback response may include only generic enabled `sourceGroups` ids, allowing the source-agnostic player to recover slow groups without a hardcoded provider list; no upstream identifiers are exposed. Intro/outro metadata resolves independently of stream racing and is RAM-cached so a fast source cannot discard a slower valid segment response. OpenSubtitles (`backend/src/subtitles.ts`, sealed through `/api/v1/stream?t=<ticket>`) is the sole subtitle catalogue whenever it returns usable tracks—one track per language, with no native/provider duplicates; existing native subtitles remain the fallback only when OpenSubtitles has no usable result.
+   - Regardless of how a source adapter works internally or how future sources are added, `backend/src/sources/registry.ts` molds every source into `UniformPlaybackResponse` (`media`, `primary`, `sources[]`, `segments`). The uniform playback response may include only generic enabled `sourceGroups` ids, allowing the source-agnostic player to recover slow groups without a hardcoded provider list; no upstream identifiers are exposed. Intro/outro metadata resolves independently of stream racing and is RAM-cached so a fast source cannot discard a slower valid segment response. OpenSubtitles (`backend/src/subtitles.ts`, sealed through `/api/v1/stream?t=<ticket>`) is the sole subtitle catalogue whenever it returns usable tracks—one track per language, with no native/provider duplicates; existing native subtitles remain the fallback only when OpenSubtitles has no usable result.
 2. **Smart Hybrid Stream Ingress / Egress Relay (`GET /api/v1/stream?t=<ticket>`, `RELAY_MODE=hybrid|full`):**
    - Upstream provider domains, aggregator APIs, worker bridges, cookies, API keys, and required `Referer`/`Origin`/`User-Agent` headers **must never be exposed to the browser**.
    - Every master/child manifest URL, encryption key URL (`#EXT-X-KEY`), external audio dub URL, and subtitle URL is sealed into a stateless AES-256-GCM encrypted ticket (`backend/src/security.ts` -> `sealStreamTicket`).
@@ -67,7 +67,7 @@ Our production environment runs on a **Pterodactyl Panel container** (heavy CPU/
 4. **Pterodactyl `.zip` Packaging (`npm run build:pterodactyl` -> `elfura-pterodactyl.zip`):**
    - Archives must ALWAYS be **flat-root** (files extract directly into `/home/container/`, never inside a wrapper folder).
    - **Never bundle a root `.env` inside `elfura-pterodactyl.zip`** (ship `.env.example` only) so unarchiving on Pterodactyl never overwrites an operator's configured `/home/container/.env`; if `ELFURA_SECRET` is unset or still holds a template placeholder (`replace-with-...`), generate a fresh cryptographic ephemeral secret per boot.
-   - Ship pre-built `dist/` with **zero `devDependencies`** in the archive's `package.json` so ParkerCP's startup `npm install` downloads 0 MB from npm.
+   - Ship pre-built `dist/` with **zero `devDependencies`** in the archive's `package.json`. Required runtime files are local; the only optional npm dependency is pinned `wreq-js@3.2.0` for Source 5's catalogue-page TLS fingerprint. If it cannot install/load, startup and Sources 1–4 must still work, and Source 5 falls back to Node fetch.
    - Include entrypoint shims calling `startBackendServer()` across common Pterodactyl `MAIN_FILE` defaults (`index.js`/`index.ts`, `server.js`/`server.ts`, `app.js`/`app.ts`, `main.js`/`main.ts`, `bot.js`/`bot.ts`, `start.js`, `src/index.js`/`src/index.ts`) plus the lightweight local `vendor/ts-shim` compiler shim so ParkerCP's `/usr/local/bin/ts-node --esm` Egg boots cleanly on Node 22/24 even when global `typescript@7+` (TSGo) is installed.
 
 ---
@@ -77,10 +77,11 @@ Our production environment runs on a **Pterodactyl Panel container** (heavy CPU/
 1. **Self-Hosted TMDB Primary Identity & Zero-Outage Fallback:**
    - Titles are addressed by TMDB ID (`movie` or `tv` with `season` & `episode`), resolved first through our self-hosted TMDB API (`TMDB_API_BASE`) and automatically falling back across `api.themoviedb.org/3` / `api.tmdb.org/3` in both `fetchTmdbMetadata` and `fetchTmdbSeasonEpisodes` if `TMDB_API_BASE` is unset or unreachable.
 2. **Approved Source Manifest & Isolation:**
-   - Production adapters are registered only in `backend/src/sources/index.ts`: `source-1` (Citadel/RiveStream), `source-2` (Greybox), `source-3` (Nxsha), and `source-4` (Vidly). A module or research fixture outside that manifest cannot serve traffic; do not restore numbered legacy adapters.
+   - Production adapters are registered only in `backend/src/sources/index.ts`: `source-1` (Citadel/RiveStream), `source-2` (NAMA MultiMovies; sampled live movie/TV identity and sealed-relay byte gates passed in GitHub Actions run 46722059704), `source-3` (Nxsha), `source-4` (Vidly), `source-5` (qualified anime episodes), and `source-6` (R2 manifest lane; permission as represented by the operator, see THIRD-PARTY-NOTICES.md). Source 3–5 IDs stay unchanged. An adapter outside the manifest cannot serve traffic; do not restore historical numbered IDs. Source 2 qualification is supported by exact identity and real relayed media bytes, not registration or candidate counts alone; availability may vary by title/upstream.
+   - MultiMovies code is used under NAMA's permission with attribution recorded in `THIRD-PARTY-NOTICES.md`; do not describe that permission as an open-source license or broaden its scope.
    - Each registered adapter implements the shared `SourceAdapter` contract. Keep provider-specific parsing and network calls in its backend module, and keep the Part 1 player source-agnostic.
    - Public-facing source identifiers and labels stay generic (`source-1` / `Source 1`, etc.); internal provider names and raw upstream URLs never enter player output.
-   - Prefer Node's built-in fetch and direct guarded transport. Do not add global egress interceptors, DNS rescue, external discovery relays, proxy pools, or provider-specific networking packages unless the active source contract demonstrably requires one.
+   - Prefer Node's built-in fetch and direct guarded transport. The qualified Source 5 contract requires an optional `wreq-js@3.2.0` browser-TLS client for its catalogue page; keep it scoped to that request and retain the native-fetch fallback. The operator-approved Lovable Dumb Broker is a narrow opt-in exception for source-adapter catalogue/API requests only: inject it per adapter when both `BROKER_URL` and `FETCH_KEY` are set, send the key only in the `x-key` header over HTTPS, and fail closed on partial configuration. Never install a global fetch interceptor. Requests requiring `redirect: manual` or `redirect: error`, Source 5's TLS-fingerprint page, TMDB requests/credentials, candidate media-URL liveness probes, and all playback/media relay traffic stay direct. The broker client must allow only HTTP(S) public targets, must not retry or cache, and must rely on the broker's redirect-hop SSRF checks; never forward the broker key to an upstream or redirect. Do not add DNS rescue or a proxy pool.
 
 ---
 
@@ -92,7 +93,7 @@ Our production environment runs on a **Pterodactyl Panel container** (heavy CPU/
    - Language tag canonicalization (ISO 639-1 / ISO 639-2 / BCP-47) and human display labels must rely on runtime `Intl.Locale` + `Intl.DisplayNames` rather than hardcoded language dictionaries.
    - **Separate per-language streams are the one explicit exception:** when an upstream returns one distinct stream URL per language, expose one candidate per language and preserve its normalized row-level language claim. The live manifest remains authoritative if it declares a conflicting track.
 2. **Dynamic Language-Aware Server Hierarchy & Multi-Audio Speed Priority:**
-   - Each of the four registered adapters may return only candidates it has actually parsed from its measured upstream shape. Do not reintroduce inactive discovery inventories or publish upstream server names/domains.
+   - Each of the four registered adapters may return only candidates it has actually parsed from its measured upstream shape. Source 5 is limited to exact, TMDB-confirmed season-one Japanese-animation episodes. Do not reintroduce inactive discovery inventories or publish upstream server names/domains.
    - **Never neglect Multi-Audio streams when ranking or racing a language (e.g., Hindi):** Multi-Audio streams (`multiAudio: true`, carrying `#EXT-X-MEDIA:TYPE=AUDIO` tracks or untagged Multi-Audio masters) must enter the **top race wave alongside direct language streams**, always ranked ahead of single-language sources when compatible, and locked onto the target audio track synchronously (`hls.audioTrack`) before downloading initial segments.
    - Whenever an audio language is selected or persisted, `ElfuraPlayer` (`reorderSourcesHierarchy`) and `/api/v1/playback?lang=...` **dynamically re-order the server hierarchy** so whichever server responds fastest for that language (including Multi-Audio servers) sits at **`#1` on top**, with non-matching servers cleanly below.
 3. **Exhaustive Raw-Source Search per Selected Language:**

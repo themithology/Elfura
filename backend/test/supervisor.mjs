@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const entry = path.join(repo, 'index.js');
-const port = 45300 + (process.pid % 200);
+let port;
 
 const waitFor = async (label, predicate, timeoutMs = 25_000) => {
   const deadline = Date.now() + timeoutMs;
@@ -45,9 +45,13 @@ const listens = (p) =>
   });
 
 const ownPort = () =>
-  new Promise((resolve) => {
+  new Promise((resolve, reject) => {
     const blocker = http.createServer();
-    blocker.listen(port, '0.0.0.0', () => resolve(blocker));
+    blocker.once('error', reject);
+    blocker.listen(0, '0.0.0.0', () => {
+      port = blocker.address().port;
+      resolve(blocker);
+    });
   });
 
 // Occupy the port first, so the first worker attempts are guaranteed failures.

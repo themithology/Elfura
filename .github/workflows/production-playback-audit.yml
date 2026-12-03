@@ -16,7 +16,7 @@ jobs:
           - path: movie/807
             query: ''
           - path: movie/807
-            query: '?source=source-2'
+            query: '?source=source-4'
           - path: movie/807
             query: '?source=source-3'
     steps:

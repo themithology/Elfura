@@ -1,0 +1,21 @@
+# Third-party attributions and permissions
+
+## NAMA MultiMovies provider
+
+The Elfura Source 2 extractor in `backend/src/sources/multimovies-provider.ts` is adapted from NAMA's `providers/multimovies.js` (version 1.3.1), from [`mayurgj/nama` at commit `63298475847880dcc675b98e094212173c7b7a45`](https://github.com/mayurgj/nama/tree/63298475847880dcc675b98e094212173c7b7a45). The pinned upstream file's SHA-256 is `c1dadbd591b8295d8f75c232ab052aa4fc12b8632f6d2b1a0ffbacae1e47b401`.
+
+**Attribution:** NAMA / mayurgj, MultiMovies provider. Used with permission granted by NAMA's Lead Developer, Samir Patel, for use of NAMA's GitHub repositories with attribution. This is a record of that permission and credit. This permission is **not an open-source license**; it does not state that the upstream repository is open source or expand the permission beyond what NAMA granted.
+
+Elfura-specific changes include using Elfura's TMDB metadata/configuration instead of the provider's embedded TMDB key; retaining original HTTPS HLS master URLs rather than generated cross-host `data:` playlists; using request-scoped guarded public egress with bounded redirects, concurrency, body sizes, and timeouts; filtering candidates and headers at the Source 2 adapter boundary; and suppressing URL-bearing provider logs. MultiMovies is integrated under the generic public ID `source-2`; its movie/TV identity and complete playback-relay qualification remain incomplete. Integration is not a qualification claim.
+
+## R2 manifest provider (Source 6)
+
+The Source 6 adapter in `backend/src/sources/vidsyncpro.ts` reads static per-episode JSON manifests (`vidsync-r2-v5` schema) hosted on the R2 bucket at `r2.vidsync.pro`, and relays the media entries those manifests advertise (HLS/MP4 streams, audio tracks and WebVTT subtitle tracks).
+
+**Permission record:** the operator represented on 2026-11-26 that written permission was granted by the R2 backend operator for use on TheOGPirateBot websites, with the serving domain whitelisted and no rate cap. Elfura has not independently verified that grant, and nothing in this repository is a credential. This permission is **not an open-source license**, and no open-source license is claimed for upstream content; this repository redistributes no upstream source code or media. The lane is integrated under the generic public ID `source-6`; playback output carries only generic IDs/labels and sealed relay tickets. `ELFURA_VIDSYNC_R2_ENABLED=0` disables the lane.
+
+## RiveStream discovery API (Source 1 discovery host)
+
+The Source 1 adapter in `backend/src/sources/citadel.ts` queries a third-party discovery API hosted on `scrapper.rivestream.app` and relays the validated, signed HLS rows it returns.
+
+**Permission record:** the operator represented on 2026-11-26 that email authorization was received from the host operator granting TheOGPirateBot permission to use the RiveStream API, with the bot whitelisted for unthrottled access; the represented email grants API use permission only and is **not** a content license from any rightsholder, and Elfura has not independently verified the email (no sender headers retained). Any expansion beyond the existing approved adapter — including switching Source 1 to other lanes or adding lanes served by that API — requires the provider's documented lane list and will be recorded here per lane, each behind its own kill switch, before it ships. No credentials of any kind are stored in this repository.

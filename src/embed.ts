@@ -11,6 +11,7 @@
  */
 
 import { Elfura } from './index';
+import { shouldReportPlaybackFailure } from './core/playback-analytics';
 
 const host = document.getElementById('player');
 if (!host) throw new Error('[elfura] embed.html requires <div id="player">');
@@ -34,6 +35,15 @@ window.__elfura = mounted;
 // Calls are fire-and-forget and never delay resolving or starting playback.
 const analyticsTicket = (window as unknown as { __ELFURA_BOOT__?: { analyticsTicket?: string } }).__ELFURA_BOOT__?.analyticsTicket;
 if (analyticsTicket) {
+  // A button tap is not a stream attempt. Only a selected source (or direct
+  // embed URL) can make an exhausted-source error a playback failure.
+  let sourceAttempted = Boolean(mounted.player.config.src);
+  let failureSent = false;
+  mounted.player.bus.on('sourceChange', () => { sourceAttempted = true; });
+  mounted.player.video.addEventListener('loadstart', () => {
+    if (mounted.player.config.src || mounted.player.video.currentSrc) sourceAttempted = true;
+  });
+
   const send = (event: 'play' | 'heartbeat' | 'stop' | 'failure') => {
     void fetch('/api/v1/analytics', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -46,7 +56,10 @@ if (analyticsTicket) {
   window.addEventListener('pagehide', () => send('stop'));
   mounted.player.bus.on('error', (data) => {
     const code = (data as { code?: string })?.code;
-    if (code === 'all-sources-failed' || code === 'no-sources' || code === 'resolve-failed') send('failure');
+    if (!failureSent && shouldReportPlaybackFailure(code, sourceAttempted)) {
+      failureSent = true;
+      send('failure');
+    }
   });
   window.setInterval(() => {
     const video = mounted.player.video;

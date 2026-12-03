@@ -9,14 +9,18 @@
  *
  * Nothing else may import a source module. The registry builds its adapter list
  * from this array and from nothing else, so an entry that is not here cannot
- * serve traffic. `backend/test/four-source-contract.mjs` verifies the exact
+ * serve traffic. `backend/test/approved-source-contract.mjs` verifies the exact
  * manifest, each adapter's candidate parsing, and the Vidly media-origin ticket
  * boundary. Playback integration is exercised separately by resolver and relay
  * tests.
  *
- * The active board is deliberately four lanes: Citadel/RiveStream, Greybox,
- * Nxsha, and Vidly. The registry contains no numbered legacy-adapter imports;
- * every source that can serve traffic is declared below.
+ * The active board has six numbered lanes: Citadel/RiveStream, MultiMovies,
+ * Nxsha, Vidly, the anime-episode adapter, and the R2 manifest lane. Source
+ * 2's sampled live movie/TV identity and sealed-relay media-byte gates passed
+ * in GitHub Actions run 46722059704; availability remains
+ * title/upstream-dependent. Source 3–5 IDs remain unchanged. The registry
+ * contains no numbered legacy-adapter imports; every source that can serve
+ * traffic is declared below.
  *
  * Adding one, in order:
  *
@@ -35,9 +39,11 @@
  * back into the registry or config.
  */
 import { createCitadelAdapter } from './citadel.js';
-import { createGreyboxAdapter } from './greybox.js';
+import { createMultimoviesAdapter } from './multimovies.js';
 import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
+import { createAnimesaltAdapter } from './animesalt.js';
+import { createVidsyncProAdapter } from './vidsyncpro.js';
 /**
  * What a source may read: `process.env`, already carrying the `.env` overlay.
  * `hydrateProcessEnvFromDotEnv()` runs before any adapter is constructed
@@ -50,13 +56,13 @@ export function sourceEnv() {
 }
 /**
  * The only adapters permitted to serve production traffic. Keep this array in
- * sync with the four-source contract test; do not register research modules.
+ * sync with the approved-source contract test; do not register research modules.
  */
 export const APPROVED_SOURCES = [
     {
         id: 'source-1',
         envFlag: 'ELFURA_CITADEL_ENABLED',
-        create: () => createCitadelAdapter(),
+        create: (fetchImpl?: typeof fetch) => createCitadelAdapter({ fetchImpl }),
         website: { name: 'RiveStream', url: 'https://www.rivestream.app' },
         // Probed on GitHub runners on 2026-11-24: both titles resolved and both
         // returned real segment bytes, twice, with no browser involved. They are the
@@ -68,29 +74,29 @@ export const APPROVED_SOURCES = [
     },
     {
         id: 'source-2',
-        envFlag: 'ELFURA_GREYBOX_ENABLED',
-        create: () => createGreyboxAdapter(),
-        website: { name: 'Greybox', url: 'https://greyboxtv.duckdns.org' },
-        // The research harness only ever fetched the payload's first (relay) URL;
-        // the provider's own /api/media rows were never tried. These titles are the
-        // ones its API answered 200 for, plus the TV title it throttled, so the
-        // contract proves the throttle path too.
+        envFlag: 'ELFURA_MULTIMOVIES_ENABLED',
+        // Source 2 replaced legacy Greybox behind the same public ID. Bump this
+        // identity whenever the provider implementation changes so stale health
+        // switches/failures from Greybox cannot silently disable MultiMovies.
+        healthVersion: 'multimovies-nama-v1',
+        // The provider is used with permission and credited in THIRD-PARTY-NOTICES.md.
+        // Sampled live movie/TV identity and full-relay media-byte gates passed in
+        // GitHub Actions run 46722059704; this does not promise every title is available.
+        create: (_fetchImpl?: typeof fetch) => createMultimoviesAdapter(),
+        website: { name: 'MultiMovies (NAMA)', url: 'https://multimovies.wtf' },
         probes: [
-            { type: 'movie', tmdbId: '550' },
-            { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
+            { type: 'movie', tmdbId: '372058' },
+            { type: 'tv', tmdbId: '289517', season: 1, episode: 1 },
         ],
     },
     {
         id: 'source-3',
         envFlag: 'ELFURA_NXSHA_ENABLED',
-        create: () => createNxshaAdapter(),
+        create: (fetchImpl?: typeof fetch) => createNxshaAdapter({ fetchImpl }),
         website: { name: 'Nxsha', url: 'https://nxsha.space' },
-        // Measured on a runner 2026-11-25 across four titles: zero media objects
-        // shared with source-1 or source-2, and anime rows where the other two had
-        // none. Its four rive-* lanes are excluded by construction because they ARE
-        // source-1, and of its 30 own scrapers only 6 were observed serving media —
-        // those 6 are the whole allowlist.
-        //
+        // Query the complete server list returned for each title. Historical
+        // title samples are probes only; they never define an allowlist, exclude
+        // rive-* lanes, or cap how many advertised servers are asked.
         probes: [
             { type: 'movie', tmdbId: '550' },
             { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
@@ -99,7 +105,7 @@ export const APPROVED_SOURCES = [
     {
         id: 'source-4',
         envFlag: 'ELFURA_VIDLY_ENABLED',
-        create: () => createVidlyAdapter(),
+        create: (fetchImpl?: typeof fetch) => createVidlyAdapter({ fetchImpl }),
         website: { name: 'Vidly', url: 'https://vidly.pro' },
         // Measured on a runner 2026-11-25: the manifest URL is in the watch page
         // markup, with no token and no decryption, on img./gzip.rousav.tech — hosts
@@ -116,6 +122,36 @@ export const APPROVED_SOURCES = [
         probes: [
             { type: 'movie', tmdbId: '550' },
             { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-5',
+        envFlag: 'ELFURA_ANIMESALT_ENABLED',
+        create: (fetchImpl?: typeof fetch) => createAnimesaltAdapter({ fetchImpl }),
+        website: { name: 'AnimeSalt', url: 'https://animesalt.cx' },
+        // Qualified through the live registry, sealed relay, and Chromium for
+        // Naruto and Jujutsu Kaisen S1E1/E2. This lane refuses movies, non-Japanese
+        // animation, other seasons, and any episode whose exact TMDB title differs.
+        probes: [
+            { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
+            { type: 'tv', tmdbId: '95479', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-6',
+        envFlag: 'ELFURA_VIDSYNC_R2_ENABLED',
+        // Static manifest lane used with permission granted to TheOGPirateBot
+        // websites (represented by the operator; see THIRD-PARTY-NOTICES.md).
+        // Sampled live from GitHub runners on 2026-11-26: the movie (Dune:
+        // Part Two, TMDB 693134), TV (TMDB 119051 S1E1) and anime (AniList 21,
+        // One Piece E1) manifests all returned HTTP 200 with verifiedStrict
+        // entries. This is evidence for those cases, not a promise for every
+        // title; availability depends on the manifest being refreshed for it.
+        create: (fetchImpl?: typeof fetch) => createVidsyncProAdapter({ fetchImpl }),
+        website: { name: 'VidSync', url: 'https://vidsync.xyz' },
+        probes: [
+            { type: 'movie', tmdbId: '693134' },
+            { type: 'tv', tmdbId: '119051', season: 1, episode: 1 },
         ],
     },
 ];

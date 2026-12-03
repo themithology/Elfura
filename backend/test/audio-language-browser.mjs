@@ -11,16 +11,34 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 const tmp=mkdtempSync(path.join(tmpdir(),'elfura-audio-language-'));
 for (const [name,hz] of [['ja',440],['en',880]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x90:r=5','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','12','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
+for (const [name,hz] of [['audio-ja',440],['audio-en',880]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','12','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
+execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=green:s=160x90:r=5','-t','12','-an','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-f','mpegts',path.join(tmp,'video.ts')]);
 const {server}=createBackendServer({...loadBackendConfig(),isProd:false,requireToken:false});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.1:${server.address().port}`;
 const sub={id:'fixture-audio-primary:1',sourceId:'fixture-audio-primary',label:'Fixture · Sub',type:'hls',url:'/fixture/ja.m3u8',quality:'auto',fingerprint:'sub-fixture-1',audioVariant:'sub',audioTracks:[],subtitles:[{lang:'en',label:'English',url:'/fixture/sub.vtt'}]};
 const dub={...sub,id:'fixture-audio-primary:2',label:'Fixture · Dub',url:'/fixture/en.m3u8',fingerprint:'dub-fixture-1',audioVariant:'dub'};
 const duplicate={...sub,id:'fixture-audio-duplicate:1',sourceId:'fixture-audio-duplicate',fingerprint:'sub-fixture-duplicate'};
+const nxshaClaim={id:'source-3:claim',sourceId:'source-3',label:'Source 3 · 1080P #3',type:'hls',url:'/fixture/ja.m3u8',quality:'1080p',claimedAudioLangs:['en','ja'],audioTracks:[],subtitles:[]};
+const nxshaVerified={id:'source-3:verified',sourceId:'source-3-verified',label:'Source 3 · Multi-Audio · 1080P #4',type:'hls',url:'/fixture/en.m3u8',quality:'1080p',multiAudio:true,availableAudioLangs:['en','ja'],audioTracks:[],subtitles:[]};
+const manifestSource={id:'fixture-multi:1',sourceId:'fixture-multi',label:'Fixture · Manifest Multi-Audio',type:'hls',url:'/fixture/multi.m3u8',quality:'auto',fingerprint:'manifest-multi-fixture',audioTracks:[],subtitles:[]};
 let browser,page,step='start';const requests=[];
 try {
  browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});page=await browser.newPage();
- await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:sub,sources:[sub,dub,duplicate],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:1}}}));
- await page.route('**/fixture/**',route=>{const file=path.basename(new URL(route.request().url()).pathname);requests.push(file);if(file.endsWith('.vtt'))return route.fulfill({status:200,contentType:'text/vtt',body:'WEBVTT\n\n00:00:00.000 --> 00:00:10.000\nSample subtitle\n'});const name=file.startsWith('ja')?'ja':'en';return route.fulfill(file.endsWith('.m3u8')?{status:200,contentType:'application/vnd.apple.mpegurl',body:`#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:12\n#EXTINF:12,\n${name}.ts\n#EXT-X-ENDLIST\n`}:{status:200,contentType:'video/mp2t',body:readFileSync(path.join(tmp,`${name}.ts`))});});
+ await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:sub,sources:[sub,dub,duplicate,nxshaClaim,nxshaVerified],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:1}}}));
+ await page.route('**/fixture/**',async route=>{
+  const file=path.basename(new URL(route.request().url()).pathname);requests.push(file);
+  if(file.endsWith('.vtt'))return route.fulfill({status:200,contentType:'text/vtt',body:['WEBVTT','','00:00:00.000 --> 00:00:10.000','Sample subtitle',''].join(String.fromCharCode(10))});
+  if(file==='multi.m3u8')return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:[
+   '#EXTM3U','#EXT-X-VERSION:3',
+   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="1. English Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio-en.m3u8"',
+   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="2. Japanese Audio",DEFAULT=NO,AUTOSELECT=YES,URI="audio-ja.m3u8"',
+   '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=160x90,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="audio"','video.m3u8',
+  ].join(String.fromCharCode(10))});
+  const segmentForPlaylist={'ja.m3u8':'ja.ts','en.m3u8':'en.ts','video.m3u8':'video.ts','audio-en.m3u8':'audio-en.ts','audio-ja.m3u8':'audio-ja.ts'}[file];
+  if(segmentForPlaylist)return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:12','#EXTINF:12,',segmentForPlaylist,'#EXT-X-ENDLIST'].join(String.fromCharCode(10))});
+  if(file.endsWith('.ts'))return route.fulfill({status:200,contentType:'video/mp2t',body:readFileSync(path.join(tmp,file))});
+  return route.fulfill({status:404,body:'missing fixture'});
+ });
  await page.goto(`${base}/embed/tv/46260/1/1?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
  await page.waitForFunction(()=>window.__elfura?.player?.video?.readyState>=2,null,{timeout:20000});
  step='menu';await page.getByRole('button',{name:'Change audio and subtitles'}).evaluate(button=>button.click());
@@ -39,6 +57,15 @@ try {
  assert(state.sources.every(s=>!s.lang),'provider hints must not become verified source audio');
  assert(state.tracks.some(t=>t.lang==='ja'&&t.providerHint));assert(state.tracks.some(t=>t.lang==='en'&&t.providerHint));
  assert(state.subtitleCount>0,'subtitle choices remain available');
+ step='source language labels';
+ await page.locator('.elf-tabs button[aria-label="Servers"]').click();
+ const serverRows=await page.locator('.elf-panel-body .elf-menu-item').allTextContents();
+ const claimedRow=serverRows.find(text=>text.includes('Source 3 · 1080P #3'));
+ assert(claimedRow?.includes('English + Japanese')&&!claimedRow.includes('Unknown'),
+  'the Source 3 compact [EN+JA] claim appears by language in the real server menu');
+ const verifiedRow=serverRows.find(text=>text.includes('Source 3 · Multi-Audio · 1080P #4'));
+ assert(verifiedRow?.includes('English + Japanese')&&!verifiedRow.includes('Unknown'),
+  'verified multi-audio languages appear by name instead of Unknown');
  // Late-joining source languages must appear without a reload or a separate menu.
  step='late language';await page.unroute('**/api/v1/playback**');
  const lateDub={...dub,id:'fixture-audio-late:2',sourceId:'fixture-audio-late',fingerprint:'dub-fixture-late'};
@@ -49,6 +76,18 @@ try {
  assert.equal(await page.locator('.elf-audio-option').filter({hasText:'English'}).count(),1,'late language must join the ordinary list');
  await page.locator('.elf-audio-option').filter({hasText:'English'}).click();
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='fixture-audio-late:2'&&p.video.readyState>=2&&p.getState().audioLang==='en'},null,{timeout:20000});
- console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,lateLanguage:true}));
+ step='manifest tracks and picker';await page.unroute('**/api/v1/playback**');
+ await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:manifestSource,sources:[manifestSource],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:3}}}));
+ await page.goto(`${base}/embed/tv/46260/1/3?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>{const p=window.__elfura?.player;const tracks=p?.getAudioTracks()??[];return p?.currentSource?.id==='fixture-multi:1'&&p.currentSource.multiAudio===true&&p.currentSource.availableAudioLangs?.includes('en')&&p.currentSource.availableAudioLangs?.includes('ja')&&p.video.readyState>=2&&tracks.some(t=>t.kind==='native'&&t.lang==='en')&&tracks.some(t=>t.kind==='native'&&t.lang==='ja')},null,{timeout:20000});
+ const manifestTracks=await page.evaluate(()=>window.__elfura.player.getAudioTracks().map(t=>({kind:t.kind,lang:t.lang,label:t.label})));
+ assert.deepEqual(manifestTracks.map(t=>t.lang).sort(),['en','ja'],'manifest-name languages become canonical player tracks');
+ assert.deepEqual(manifestTracks.map(t=>t.label).sort(),['English','Japanese'],'unknown language attributes do not turn named renditions into Original');
+ await page.getByRole('button',{name:'Change audio and subtitles'}).evaluate(button=>button.click());
+ const manifestPicker=await page.locator('.elf-audio-option').allTextContents();
+ assert.equal(manifestPicker.filter(text=>text.includes('English')).length,1,'English manifest rendition appears once in the actual picker');
+ assert.equal(manifestPicker.filter(text=>text.includes('Japanese')).length,1,'Japanese manifest rendition appears once in the actual picker');
+ assert(!manifestPicker.some(text=>/Original/.test(text)),'named multi-audio renditions are not rendered as Original');
+ console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,lateLanguage:true,manifestTracks,manifestPicker}));
 }catch(e){const state=await page?.evaluate(()=>({source:window.__elfura?.player?.currentSource?.id,tracks:window.__elfura?.player?.getAudioTracks(),audio:window.__elfura?.player?.getState().audioLang,ready:window.__elfura?.player?.video?.readyState})).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
 finally{await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

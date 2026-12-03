@@ -1,43 +1,18 @@
 // @ts-nocheck
 /**
- * Source 3 — nxsha.
+ * Source 3 — Nxsha's dynamically advertised server lanes.
  *
- *   GET /api/servers?q=<sealed>   → { _hash } → { servers: [{ scraper }] }
- *   GET /api/sources?q=<sealed>   → { _hash } → { sources: [{ url, language, … }] }
+ * The API can expose different server/language lanes for different titles. Do
+ * not use a measured-title allowlist or a fixed lane slice: query every distinct
+ * server the API advertises and keep every safe media row, even when its audio
+ * language is unknown. Manifest probes can still discover the actual tracks.
  *
- * The envelope is OpenSSL `Salted__` + AES-256-CBC with a key derived from an
- * iterated-MD5 KDF — the same construction as `openssl enc -aes-256-cbc -salt`.
- * The passphrase is a public front-end constant that rotates whenever the site
- * redeploys, so the known history is tried in order, and if none of them open a
- * live reply the lane reports itself unavailable rather than guessing.
- *
- * WHY THE LANE LIST IS AN ALLOWLIST, AND WHY IT IS SHORT
- * -----------------------------------------------------
- * nxsha lists 34 scrapers. Four of them are `rive-*`, and `rive-citadel` IS this
- * board's source-1 (`scrapper.rivestream.app/api/provider?provider=citadel`).
- * Shipping those would request the same catalogue twice per resolve and count it
- * as two lanes — the same mistake that made vidlink look like a new source.
- *
- * They are excluded by CONSTRUCTION below, not by a comment: `ownLanes()` filters
- * anything matching the RiveStream families, so a future edit to the list cannot
- * silently re-introduce them.
- *
- * WHAT THIS ADAPTER REFUSES
- * -------------------------
- *   - every `rive-*` lane (source-1's catalogue);
- *   - relay-shaped media hosts, including `workers.dev`, exactly as source-2
- *     refuses them — nxsha served one such row on inception;
- *   - Drive/`usercontent` pages, which cannot be seeked and were refused for six
- *     other sources already;
- *   - rows with no readable language when a language was asked for;
- *   - non-HTTPS, credentialed, or non-manifest URLs.
- *
- * Adapter bring-up sampled four titles across three of nxsha's own lanes and
- * found no media objects shared with the other approved sources.
+ * Every returned URL remains subject to HTTPS/public-target, media-type, and
+ * relay-ticket validation. Provider names and raw URLs never reach the player.
  */
 import crypto from 'node:crypto';
 import { sourceEnv } from './index.js';
-import { normalizeLang } from './lang.js';
+import { extractLanguageCodes } from './lang.js';
 const DEFAULT_ORIGIN = 'https://nxsha.space';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 /** Public front-end passphrases, current first. They rotate on redeploy. */
@@ -46,108 +21,8 @@ export const PASSES = [
     'f4488ab4da401203d23baa129fc546153898162524635d6776826d0c867ccaa3',
     'S8x!Jk4ZP1uG8$my',
 ];
-/**
- * Lanes this board will accept, in the site's own reliability order.
- *
- * This list is measured, not inherited. An initial survey of all 30 of its
- * non-RiveStream scrapers (2026-11-25) found:
- *
- *   6 served media   nitro, watchout, awsind, purstream, ophim, zoko
- *   2 were relays    castle, vixolity — both on *.nxstreamhub.workers.dev
- *  22 served nothing
- *   0 were Google Drive
- *
- * The 22 that answered with nothing are excluded on that evidence rather than
- * guessed at: requesting them costs a resolve slot each and returns empty. They
- * stay excluded until a survey shows otherwise — a lane whose catalogue moved is
- * a lane to re-measure, not one to keep asking.
- *
- * The two relay lanes are ALSO refused host-by-host below, so a future edit to
- * this list cannot re-admit them by accident. That is belt and braces on
- * purpose: `castle` looks like a normal scraper name and is a workers.dev front.
- */
-/**
- * Every lane that has ANSWERED a media row, measured against Indian-weighted
- * titles rather than the two Hollywood/anime titles the first survey used.
- *
- * The original list was eight lanes, taken from a survey that asked Fight Club
- * and Naruto and treated silence as death. Re-measured against RRR, Kalki, Jawan,
- * Baahubali 2, Pathaan, Mirzapur and Sacred Games, THIRTEEN lanes answer and five
- * of them were never being asked:
- *
- *   k4khdhub-direct  Pathaan "HubDrive | 1080p | 16.69 GB | BluRay | x264 | Hindi | English"
- *   k4khdhub         Pathaan "HubCloud 10Gbps | 1080p | 40.16 GB | BluRay | Hindi | English"
- *   movone           25 rows on 2 titles, 2160p and 1080p
- *   em-8             RRR, Kalki "HD"
- *   streamflix       RRR, Jawan "Auto" — mp4, on workers.dev, refused by host rule
- *
- * That first check is the whole point of this list existing: those rows NAME
- * Hindi explicitly, in a file-size form ("16.69 GB" at 1080p), on an Indian
- * catalogue. They were discarded because a lane named "k4khdhub" was asked for
- * an American film.
- *
- * The five that stay refused are refused for a measured reason, not silence:
- * streamflix serves MP4 on third-party worker hosts, and the hubcloud rows are
- * file-host pages rather than manifests until proven otherwise.
- *
- * The 17 that were silent across all eight titles are left out deliberately: that
- * is now a result, not an assumption.
- */
-const ALLOWED_LANES = [
-    'nitro',
-    'castle',
-    'watchout',
-    'awsind',
-    'vixolity',
-    'purstream',
-    'ophim',
-    'zoko',
-    'k4khdhub',
-    'k4khdhub-direct',
-    'movone',
-    'em-8',
-];
-/** The families that belong to source-1. Never requested here. */
-const RIVE_FAMILY = /^rive[-_]/i;
-/**
- * nxsha's OWN edge namespace.
- *
- * `castle` and `vixolity` serve from `*.nxstreamhub.workers.dev`. That is the
- * provider's own Cloudflare edge, sitting next to the API that hands it out — the
- * same case source-2 documents for its own `/api/media` proxy, which is NOT a
- * relay and is kept. Refusing these because the word "workers" appears in the
- * hostname threw away six real rows on two titles, including English 1080p and
- * Japanese.
- *
- * A third-party bridge is a different thing: greybox's
- * `dash-hls-bridge.john1mc.workers.dev` was somebody else's bandwidth in front of
- * `sacdn.hakunaymatata.com`, and that is still refused below.
- */
+/** A measured Nxsha edge that needs the site's Referer on its first request. */
 const OWN_EDGE = /(?:^|\.)nxstreamhub\.workers\.dev$/i;
-/**
- * Somebody else's Cloudflare relay.
- *
- * Narrowed to `workers.dev` and to hosts that literally name themselves as a
- * proxy. The previous version also matched `edge`, `mirror` and `gateway` as
- * substrings, which is guesswork about a name — it refused a provider's own
- * `edge-` host for no reason beyond its spelling.
- */
-const FOREIGN_RELAY = /workers\.dev$/i;
-/**
- * A host that names itself a proxy, in its first label.
- *
- * `proxy.7movie.ws` and `edge-proxy.example.com` say what they are; `edge12.cdn`
- * is a CDN node with an unhelpful name. The test is per-label rather than a
- * substring, so a real CDN called something like `edgenuity.com` is not refused
- * for containing a word by accident.
- */
-const PROXY_WORD = /^(?:proxy|relay|transcode|bridge|mirror|gateway)\d*$/i;
-function selfDeclaredProxy(hostname) {
-    const first = hostname.split('.')[0] ?? '';
-    return first.split(/[-_]/).some((label) => PROXY_WORD.test(label));
-}
-/** Google Drive pages: not seekable, and refused for six sources already. */
-const DRIVE_HOST = /(?:^|\.)(?:drive|docs)\.google\.com$|googleusercontent\.com$|drive\.usercontent\.google\.com$/i;
 /**
  * The headers a row may ask the player to send.
  *
@@ -185,37 +60,34 @@ function rowHeaders(raw) {
  *   + Range                  403
  *   + row headers only       403   <- the API ships `{}` for these rows
  *
- * So Referer alone is the difference between a 403 and a 70 KB playlist, and the
- * API provides no Referer to forward: every castle/vixolity/purstream/ophim row
- * measured carries an EMPTY headers object. The adapter was therefore sending a
- * bare User-Agent and being refused, while the same URL served fine with one
- * extra header. That is not the CDN being dead; it is this lane asking wrongly.
- *
- * The fallback is the provider's own origin, which is where the site's player
- * runs and what a browser would send. It is not a borrowed credential and not a
- * spoof of somebody else: it names the site that handed us the URL.
+ * The live Naruto audit found the same pattern on all three advertised rows:
+ * the current headers returned 403, while `Referer: https://nxsha.space/` returned
+ * a valid playlist; a Referer or Origin based on the media host did not. The API
+ * supplies no Referer for those rows. The fallback is the provider's own origin,
+ * which is what its browser player would send, not a borrowed credential or a
+ * spoof of another site.
  */
 function candidateHeaders(row, origin) {
     const headers = rowHeaders(row.headers) ?? { 'User-Agent': UA };
     if (headers.Referer)
         return headers;
-    // WHICH HOSTS WANT A REFERER IS MEASURED, NOT ASSUMED.
-    //
-    // A blanket Referer fixed castle and BROKE purstream in the same commit:
-    //
-    //   catflix.nxstreamhub.workers.dev  bare 403 -> Referer 200 (70 KB playlist)
-    //   free.finepulfe.xyz               bare 200 -> Referer+Origin+Accept+Range 403
-    //                                                 (an HTML block page, not media)
-    //
-    // purstream's own rows were serving fine with a bare User-Agent, and adding the
-    // header the other host wanted turned its manifest into a 403. So the fallback
-    // is scoped to the host family that was measured to require it. A new host is
-    // tried bare first, which is the safe default: a bare fetch is what already
-    // worked for every host that did not need anything.
-    const REFERER_REQUIRED = /(?:^|\.)nxstreamhub\.workers\.dev$/i;
-    if (REFERER_REQUIRED.test(hostOfRow(row)))
+    // This edge was measured to require the site Referer on its first request.
+    // Other hosts are tried bare first; the ticket carries a separate site
+    // Referer that the relay uses only after a 403.
+    if (OWN_EDGE.test(hostOfRow(row)))
         headers.Referer = `${origin}/`;
     return headers;
+}
+function siteFallbackReferer(origin) {
+    try {
+        const site = new URL(origin);
+        if (site.protocol !== 'https:' || site.username || site.password)
+            return undefined;
+        return `${site.origin}/`;
+    }
+    catch {
+        return undefined;
+    }
 }
 /** The host a row points at, without constructing a URL twice. */
 function hostOfRow(row) {
@@ -226,18 +98,53 @@ function hostOfRow(row) {
         return '';
     }
 }
-// One request per lane, asked concurrently. 12 lanes = 12 of the 30 offered, the
-// ones measured to serve. The bound is the allowlist, not this number.
-const MAX_LANES = 12;
-const MAX_CANDIDATES = 24;
+// Every distinct, safely representable advertisement is queried. Body size and
+// per-request timeouts bound this; there is no lane or row count slice.
 const MAX_BODY_BYTES = 1_000_000;
 const PROVIDER_TIMEOUT_MS = 8000;
 /**
- * Lanes that may be requested: the allowlist minus anything in a family this
- * board already has. Exported so the rule is testable rather than trusted.
+ * Hard wall-clock bound for the encrypted server-list call. A list answer that
+ * needs longer than this is not a healthy upstream; waiting for it only
+ * delayed every other source's wave behind one stalled request.
  */
-export function ownLanes(allowed = ALLOWED_LANES) {
-    return allowed.filter((lane) => !RIVE_FAMILY.test(lane));
+const SERVER_LIST_TIMEOUT_MS = 6000;
+/**
+ * Hard wall-clock bound for the whole per-lane fan-out, shared across lanes.
+ * Promise.all used to hold the response until the SLOWEST advertised lane
+ * settled, which on a bad day pinned Source 3 at 8s (list) + 8s (lanes) = 16s
+ * — and its unverified pile then surfaced as a failing second wave. Lanes
+ * that answer inside this window are kept; lanes that hang are abandoned
+ * instead of holding the wave hostage. Healthy lanes answer in a second or
+ * two, so their results are unaffected.
+ */
+const LANE_FANOUT_MS = 5000;
+const MAX_LANE_NAME_LENGTH = 128;
+const UNKNOWN_AUDIO_MODE_CONFLICTS = new WeakSet();
+
+/**
+ * Parse the live server list without an allowlist. Repeated exact identifiers
+ * are queried once but counted, and malformed entries are returned for explicit
+ * diagnostics rather than disappearing in a filter.
+ */
+export function advertisedLanes(servers) {
+    const lanes = [];
+    const counts = new Map();
+    const invalid = [];
+    if (!Array.isArray(servers)) {
+        return { lanes, invalid: [{ index: -1, reason: 'invalid-server-list' }], duplicates: [] };
+    }
+    for (let index = 0; index < servers.length; index++) {
+        const entry = servers[index];
+        const lane = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry.scraper : undefined;
+        if (typeof lane !== 'string' || lane.trim().length === 0 || lane.length > MAX_LANE_NAME_LENGTH || /[\u0000-\u001f\u007f]/.test(lane)) {
+            invalid.push({ index, reason: 'invalid-lane-identifier' });
+            continue;
+        }
+        counts.set(lane, (counts.get(lane) ?? 0) + 1);
+        if (counts.get(lane) === 1) lanes.push(lane);
+    }
+    const duplicates = [...counts].filter(([, count]) => count > 1).map(([lane, count]) => ({ lane, count }));
+    return { lanes, invalid, duplicates };
 }
 /* ── the envelope ──────────────────────────────────────────────────────────── */
 function derive(salt, pass) {
@@ -307,175 +214,238 @@ export function qualityOf(raw) {
     return height ? `${height}p` : 'auto';
 }
 /**
- * Stream rows → candidates, applying every refusal above.
- *
- * Exported because the refusal rules are the interesting part and deserve a test
- * that does not need a network.
+ * Stream rows → candidates, keeping unknown-language media and counting every
+ * row that has to be rejected. Exported for deterministic regression coverage.
  */
-export function nxCandidates(payload) {
-    const rows = Array.isArray(payload?.sources) ? payload.sources : [];
+function mergeDuplicateCandidate(existing, incoming) {
+    const langs = [...new Set([
+        ...(existing.availableAudioLangs ?? []),
+        ...(existing.claimedAudioLangs ?? []),
+        ...(existing.claimedAudioLang ? [existing.claimedAudioLang] : []),
+        ...(incoming.availableAudioLangs ?? []),
+        ...(incoming.claimedAudioLangs ?? []),
+        ...(incoming.claimedAudioLang ? [incoming.claimedAudioLang] : []),
+    ])];
+    const merged = { ...existing };
+    if (langs.length > 1) {
+        // These are provider labels, not verified manifest tracks. Keep them
+        // separate so the source list can show the claim without offering it as
+        // a selectable multi-audio layout.
+        merged.claimedAudioLangs = langs;
+        delete merged.claimedAudioLang;
+        delete merged.availableAudioLangs;
+    }
+    else if (langs.length === 1) {
+        if (!merged.claimedAudioLang) merged.claimedAudioLang = langs[0];
+        delete merged.claimedAudioLangs;
+        delete merged.availableAudioLangs;
+    }
+    if (existing.quality === 'auto' && incoming.quality !== 'auto') merged.quality = incoming.quality;
+    if (incoming.audioLabel === 'Multi-Audio') {
+        merged.audioLabel = 'Multi-Audio';
+        UNKNOWN_AUDIO_MODE_CONFLICTS.delete(merged);
+    }
+    else if (langs.length === 0 && merged.audioLabel !== 'Multi-Audio') {
+        const modeConflict = UNKNOWN_AUDIO_MODE_CONFLICTS.has(existing) || UNKNOWN_AUDIO_MODE_CONFLICTS.has(incoming);
+        const explicitModes = new Set([existing.audioLabel, incoming.audioLabel]
+            .filter((label) => label === 'Dub' || label === 'Sub'));
+        if (modeConflict || explicitModes.size > 1) {
+            delete merged.audioLabel;
+            UNKNOWN_AUDIO_MODE_CONFLICTS.add(merged);
+        }
+        else if (!merged.audioLabel && explicitModes.size === 1) merged.audioLabel = [...explicitModes][0];
+    }
+    // Duplicate URLs can be advertised with different per-row headers. Keep the
+    // first row's values when present, but do not lose a useful Referer from a
+    // later duplicate.
+    merged.headers = { ...(incoming.headers ?? {}), ...(existing.headers ?? {}) };
+    if (incoming.fallbackReferer && !merged.fallbackReferer) merged.fallbackReferer = incoming.fallbackReferer;
+    const diagnosticLanes = [...new Set([
+        ...(existing.diagnosticLanes ?? (existing.diagnosticLane ? [existing.diagnosticLane] : [])),
+        ...(incoming.diagnosticLanes ?? (incoming.diagnosticLane ? [incoming.diagnosticLane] : [])),
+    ])];
+    if (diagnosticLanes.length) {
+        merged.diagnosticLanes = diagnosticLanes;
+        merged.diagnosticLane = existing.diagnosticLane ?? diagnosticLanes[0];
+    }
+    return merged;
+}
+
+/**
+ * Parse every safe media row and report why anything was rejected. Rows with no
+ * readable language are retained with unknown audio; this lets manifest probing
+ * discover tracks rather than making a language-parser miss hide a server.
+ */
+export function nxCandidatesDetailed(payload, origin = DEFAULT_ORIGIN) {
+    const fallbackReferer = siteFallbackReferer(origin);
+    const payloadValid = Array.isArray(payload?.sources);
+    const rows = payloadValid ? payload.sources : [];
     const out = [];
-    const seen = new Set();
+    const byUrl = new Map();
+    const languages = new Set();
+    const rejected = {};
+    let unlabelled = 0;
+    let multiClaims = 0;
+    let duplicateRows = 0;
+    const reject = (reason) => { rejected[reason] = (rejected[reason] ?? 0) + 1; };
+
     for (const row of rows) {
-        if (typeof row?.url !== 'string' || !row.url)
+        if (!row || typeof row !== 'object' || Array.isArray(row)) {
+            reject('invalid-row');
             continue;
-        if (out.length >= MAX_CANDIDATES)
-            break;
+        }
+        const rawUrl = typeof row.url === 'string' ? row.url : typeof row.org_uri === 'string' ? row.org_uri : '';
+        if (!rawUrl || rawUrl.length > 8192) {
+            reject('missing-url');
+            continue;
+        }
         let url;
         try {
-            url = new URL(row.url);
+            url = new URL(rawUrl, origin);
         }
         catch {
+            reject('invalid-url');
             continue;
         }
-        // The board never forwards a credential or a non-HTTPS hop.
-        if (url.protocol !== 'https:' || url.username || url.password)
+        if (url.protocol !== 'https:') {
+            reject('non-https');
             continue;
-        // Its own edge is fine; somebody else's relay is not.
-        if (!OWN_EDGE.test(url.hostname)) {
-            if (FOREIGN_RELAY.test(url.hostname))
-                continue;
-            if (selfDeclaredProxy(url.hostname))
-                continue;
         }
-        if (DRIVE_HOST.test(url.hostname) || /\/file\/d\/|usercontent/i.test(url.href))
+        if (url.username || url.password) {
+            reject('credentialed-url');
             continue;
-        // An embed is somebody else's player, not a manifest.
-        if (row.isEmbed === true || /embed/i.test(String(row.type ?? '')))
-            continue;
-        const isManifest = /\.m3u8(?:[?#]|$)/i.test(url.href) || /^(?:hls|m3u8)$/i.test(String(row.type ?? ''));
-        if (!isManifest) {
-            // DASH is acceptable if the provider declares it; .mp4 is not a stream this
-            // board seeks in, and a bare page is not media at all.
-            if (!/^(?:dash|mpd)$/i.test(String(row.type ?? '')) && !/\.mpd(?:[?#]|$)/i.test(url.href))
-                continue;
         }
-        if (seen.has(url.href))
+        const declared = `${String(row.type ?? '')} ${String(row.format ?? '')}`.toLowerCase();
+        if (row.isEmbed === true || /\bembed\b/i.test(declared)) {
+            reject('embed');
             continue;
-        // A row that names no language anywhere is not offered: it can win a
-        // language-filtered race by accident and then play audio the viewer did not
-        // ask for, which is the silent fallback this board refuses. This is the rule
-        // source-2 already states, and the live board test is what showed it was
-        // missing here.
-        //
-        // Read from `label`, because that is the field this API actually populates.
-        // There is no `language` field at all — measured, not assumed: 23 raw rows
-        // across five media lanes carried exactly nine keys (id, provider, url,
-        // org_uri, headers, quality, label, isEmbed, type) and `language` was not
-        // among them. The first version of this rule read `row.language`, which is
-        // why source-3 dropped from 12 candidates to zero in a single run.
+        }
+        let type;
+        if (/\.m3u8(?:[?#]|$)/i.test(url.href) || /\b(?:hls|m3u8|mpegurl)\b/i.test(declared)) type = 'hls';
+        else if (/\.mpd(?:[?#]|$)/i.test(url.href) || /\b(?:dash|mpd)\b/i.test(declared)) type = 'dash';
+        else if (/\.mp4(?:[?#]|$)/i.test(url.href) || /\bmp4\b/i.test(declared)) type = 'mp4';
+        else {
+            reject('unknown-media-type');
+            continue;
+        }
+
         const langs = rowLanguages(row);
         const multi = claimsMultiAudio(row);
-        // Admitted when the row names a language, OR when it claims to carry several
-        // and lets the manifest name them. Refused only when it says nothing at all -
-        // see claimsMultiAudio for why that distinction is measured, not stylistic.
-        if (langs.length === 0 && !multi)
-            continue;
-        seen.add(url.href);
-        const type = /\.mpd(?:[?#]|$)/i.test(url.href) || /^(?:dash|mpd)$/i.test(String(row.type ?? '')) ? 'dash' : 'hls';
+        const unknownMode = unknownAudioModeLabel(row, langs, multi);
+        const headers = candidateHeaders({ ...row, url: url.href }, origin);
         const quality = qualityOf(row.quality ?? row.label);
-        const headers = candidateHeaders(row, DEFAULT_ORIGIN);
-        out.push({
+        const candidate = {
             key: url.href,
             type,
             url: url.href,
             quality,
-            // Later rows are later lanes in the site's own reliability order.
             rank: 30 + out.length,
             ...(headers ? { headers } : {}),
-            // The row's own label, when it names exactly one language, is the claim.
-            // When it names several ("Hindi | English") there is no single claim to
-            // make: `availableAudioLangs` carries the set and `multiAudio` is NOT set,
-            // because a label is not a manifest and only the probe can prove the file
-            // really carries more than one audio rendition.
+            ...(fallbackReferer ? { fallbackReferer } : {}),
+            ...(type === 'mp4' ? { probeMp4Audio: true } : {}),
             ...(langs.length === 1 ? { claimedAudioLang: langs[0] } : {}),
-            ...(langs.length > 1 ? { availableAudioLangs: langs } : {}),
-            // A MULTI claim travels as the flag the registry already understands: the
-            // probe will attach the real set, and selection refuses the flag if the
-            // manifest turns out to carry one track.
-            ...(langs.length === 0 && multi ? { availableAudioLangs: undefined } : {}),
-            ...(multi ? { audioLabel: 'Multi-Audio' } : {}),
-        });
+            ...(langs.length > 1 ? { claimedAudioLangs: langs } : {}),
+            // Keep an explicit unknown-language Dub/Sub row eligible and visibly
+            // marked as such; this is not used as a language guess or `audioVariant`.
+            ...(multi ? { audioLabel: 'Multi-Audio' } : unknownMode ? { audioLabel: unknownMode } : {}),
+        };
+        if (langs.length === 0) unlabelled++;
+        if (multi || langs.length > 1) multiClaims++;
+        for (const lang of langs) languages.add(lang);
+
+        const previous = byUrl.get(candidate.url);
+        if (previous) {
+            duplicateRows++;
+            byUrl.set(candidate.url, mergeDuplicateCandidate(previous, candidate));
+            continue;
+        }
+        byUrl.set(candidate.url, candidate);
+        out.push(candidate);
     }
-    return out;
+
+    // Preserve the original candidate order while replacing duplicate rows with
+    // their merged language/header evidence.
+    const candidates = out.map(candidate => byUrl.get(candidate.url));
+    return {
+        candidates,
+        payloadValid,
+        rawRows: rows.length,
+        accepted: candidates.length,
+        unlabelled,
+        multiClaims,
+        duplicateRows,
+        languages: [...languages],
+        rejected,
+    };
+}
+
+export function nxCandidates(payload, origin = DEFAULT_ORIGIN) {
+    return nxCandidatesDetailed(payload, origin).candidates;
 }
 /* ── reading a row's language ──────────────────────────────────────────────── */
 /**
  * Every language a row names, normalised.
  *
- * The label is the only field this API populates, and it has four shapes that
- * were measured on real rows rather than guessed:
+ * The live API's language hints arrive inside `label`/`quality` text rather
+ * than a dedicated language property. Audited shapes include standalone
+ * language names, mixed lane/quality labels, product labels, and filenames such
+ * as `Naruto ... [EN+JA].mkv`. The latter is a bracketed compact language list,
+ * not a separate `audioLanguages` field.
  *
- *   "Hindi"                             — the language, alone
- *   "English"                           — same
- *   "hguider | 1080P | Hindi | English" — a lane name, a height, two languages
- *   "Purstream · pulse · 1080p · MULTI" — a product label naming no language
- *
- * So the label is split on its separators and every segment is normalised
- * independently. Handing the whole string to `normalizeLang` returns `und` for
- * all four — it expects one token — which is how a lane carrying Hindi and
- * English ended up reporting nothing at all.
- *
- * A segment that is a lane name or a height normalises to `und` and contributes
- * nothing, which is the honest outcome: "hguider" is not a language.
+ * The shared extractor scans only explicit BCP-47 codes and runtime-known
+ * language names inside those labels. It can recover languages beside quality
+ * and lane metadata without turning `hguider` or `1080p` into fake languages.
  */
 export function rowLanguages(row) {
-    const segments = [row.label, row.language, row.quality]
-        .filter((value) => typeof value === 'string' && value.trim() !== '')
-        .flatMap((value) => value.split(/[|·,;/]+|\s{2,}/))
-        .map((part) => part.trim())
-        .filter(Boolean);
+    const values = [row.label, row.language, row.quality]
+        .filter((value) => typeof value === 'string' && value.trim() !== '');
     const out = [];
-    for (const segment of segments) {
-        const code = normalizeLang(segment).code;
-        if (code && code !== 'und' && !out.includes(code))
-            out.push(code);
-        // A bracketed language is a LABEL, not a caption flag: "[English] - FHD 1080P"
-        // is how castle names its rows, and `cleanLanguageToken` strips `[CC]`-style
-        // bracket groups before parsing, so the bare segment normalises to `und` and
-        // a perfectly good English 1080p row was refused as unlabelled. Unwrap the
-        // brackets and parse the inside too.
-        for (const inner of segment.matchAll(/\[([^\]]{2,24})\]/g)) {
-            const innerCode = normalizeLang(inner[1].trim()).code;
-            if (innerCode && innerCode !== 'und' && !out.includes(innerCode))
-                out.push(innerCode);
+    for (const value of values) {
+        for (const code of extractLanguageCodes(value)) {
+            if (!out.includes(code)) out.push(code);
         }
     }
     return out;
 }
 /**
- * A row that claims more than one audio track without naming them.
- *
- * Measured, and the reason this lane is not empty: purstream is the only supply
- * on it that serves bytes, and its label is "Purstream · pulse · 1080p · MULTI".
- * Its manifest then declares what the label would not:
- *
- *   #EXT-X-MEDIA:TYPE=AUDIO,...,NAME="Français",DEFAULT=YES,LANGUAGE="fr"
- *   #EXT-X-MEDIA:TYPE=AUDIO,...,NAME="English",DEFAULT=NO,LANGUAGE="en"
- *
- * So "MULTI" is a real claim that happens to name no language, and refusing it as
- * "unlabelled" threw away the one working stream on the lane while keeping rows
- * that name a language and answer 404.
- *
- * It is admitted as a CLAIM of multiple audio, never as a language. The registry's
- * probe reads the manifest and supplies the actual set; if the manifest has only
- * one rendition, the claim collapses to that one language - which is what the
- * liveness pass already does when a measured single track contradicts a provider.
+ * A row that claims multiple audio without naming each language. Keep it as a
+ * provider claim, not verified language evidence: the manifest probe must
+ * discover the actual tracks, and a measured single-track manifest overrides it.
+ * This also ensures an otherwise unlabeled MULTI row is not discarded before
+ * the manifest can be inspected.
  */
 const MULTI_CLAIM = /\bmulti(?:-?audio)?\b/i;
 export function claimsMultiAudio(row) {
     const text = `${row.label ?? ''} ${row.quality ?? ''}`;
     if (!MULTI_CLAIM.test(text))
         return false;
-    // "1. Multi Audio" style numbering is stripped by normalizeLang; for this test
-    // the words themselves are the signal, so no numbering handling is needed.
+    // The words themselves are the provider claim; language extraction is handled
+    // separately and the manifest still has to prove the actual audio layout.
     return true;
 }
+/** Preserve an explicit dub/sub mode hint without guessing its language. */
+function unknownAudioModeLabel(row, languages, multi) {
+    if (languages.length || multi)
+        return undefined;
+    const text = [row.label, row.language, row.quality]
+        .filter((value) => typeof value === 'string')
+        .join(' ')
+        .normalize('NFKC');
+    const dub = /\bdub(?:bed)?\b/i.test(text);
+    const sub = /\b(?:sub|subbed|subtitled)\b/i.test(text);
+    // Conflicting mode words are not evidence either way.
+    if (dub === sub)
+        return undefined;
+    return dub ? 'Dub' : 'Sub';
+}
 /** One sealed API call, bounded in size and time. */
-async function ask(origin, endpoint, body, signal, fetchImpl) {
+async function ask(origin, endpoint, body, signal, fetchImpl, timeoutMs = PROVIDER_TIMEOUT_MS) {
     const url = `${origin}/api/${endpoint}?q=${encodeURIComponent(seal(body))}`;
-    const local = new AbortController();
-    const timer = setTimeout(() => local.abort(), PROVIDER_TIMEOUT_MS);
+    const requestTimeout = AbortSignal.timeout(timeoutMs);
+    // Both limits matter: the caller may cancel the whole resolve early, while
+    // this adapter also caps each individual provider request when diagnostics or
+    // another caller supplies a longer-lived signal.
+    const requestSignal = signal ? AbortSignal.any([signal, requestTimeout]) : requestTimeout;
     try {
         const response = await fetchImpl(url, {
             headers: {
@@ -484,9 +454,7 @@ async function ask(origin, endpoint, body, signal, fetchImpl) {
                 Referer: `${origin}/`,
                 Origin: origin,
             },
-            // `query.signal ?? local` — `AbortSignal.any` would make the caller's
-            // deadline irrelevant the moment this lane'own timer fired.
-            signal: signal ?? local.signal,
+            signal: requestSignal,
         });
         if (!response.ok) {
             await response.body?.cancel().catch(() => { });
@@ -516,48 +484,193 @@ async function ask(origin, endpoint, body, signal, fetchImpl) {
     catch (error) {
         return { payload: null, reason: error instanceof Error ? error.name : 'failed' };
     }
-    finally {
-        clearTimeout(timer);
-    }
 }
+function addDiagnostic(query, entry) {
+    query.diag?.push({ adapter: 'source-3', ...entry });
+}
+
+function rejectedRowCount(rejected) {
+    return Object.values(rejected ?? {}).reduce((sum, count) => sum + count, 0);
+}
+
 export function createNxshaAdapter(options = {}) {
     const env = sourceEnv();
     const origin = (options.origin ?? env.ELFURA_NXSHA_ORIGIN?.trim() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
     const fetchImpl = options.fetchImpl ?? fetch;
+    // Optional in-process observation hook used only by the live audit; it never
+    // enters playback responses or production diagnostics.
+    const onAuditRow = typeof options.onAuditRow === 'function' ? options.onAuditRow : null;
+    const requestTimeoutMs = Number.isSafeInteger(options.requestTimeoutMs) && options.requestTimeoutMs > 0
+        ? Math.min(options.requestTimeoutMs, 60_000)
+        : PROVIDER_TIMEOUT_MS;
     return {
         id: 'source-3',
         label: 'Source 3',
+        traits: ['aggregator'],
+        discoveryTimeoutMs: 12_000,
         enabled: () => (env.ELFURA_NXSHA_ENABLED ?? '1') !== '0',
         async resolve(query) {
-            if (!/^\d{1,12}$/.test(query.tmdbId))
-                return { candidates: [] };
             const type = query.type === 'tv' ? 'tv' : 'movie';
             const season = type === 'tv' ? query.season ?? 1 : 0;
             const episode = type === 'tv' ? query.episode ?? 1 : 0;
-            if (type === 'tv' && (!Number.isSafeInteger(episode) || episode < 1))
+            if (!/^\d{1,12}$/.test(String(query.tmdbId)) ||
+                (type === 'tv' && (!Number.isSafeInteger(season) || season < 1 || !Number.isSafeInteger(episode) || episode < 1))) {
+                addDiagnostic(query, {
+                    lane: 'query', ok: false, ms: 0, detail: 'invalid-query',
+                    status: 'excluded-invalid-query', reason: 'invalid-query', advertised: false,
+                });
                 return { candidates: [] };
-            const body = { tmdbId: query.tmdbId, imdb_id: '', type, season, episode };
-            // 1. Which lanes does it currently offer?
-            const listed = await ask(origin, 'servers', body, query.signal, fetchImpl);
-            const available = new Set((listed.payload?.servers ?? []).map((s) => s?.scraper).filter((x) => typeof x === 'string'));
-            // The allowlist intersects what is actually on offer, so a renamed lane is
-            // simply not requested rather than producing an error per resolve.
-            const lanes = ownLanes().filter((lane) => available.has(lane)).slice(0, MAX_LANES);
-            if (lanes.length === 0)
+            }
+
+            const body = { tmdbId: String(query.tmdbId), imdb_id: '', type, season, episode };
+            const listStarted = Date.now();
+            const listed = await ask(origin, 'servers', body, query.signal, fetchImpl, Math.min(SERVER_LIST_TIMEOUT_MS, requestTimeoutMs));
+            const listMs = Date.now() - listStarted;
+            if (!listed.payload) {
+                addDiagnostic(query, {
+                    lane: 'server-list', ok: false, ms: listMs, detail: listed.reason ?? 'server-list-failed',
+                    status: 'server-list-failed', reason: listed.reason ?? 'unknown', advertised: false,
+                });
                 return { candidates: [] };
-            // 2. Ask them concurrently; one lane failing is expected and never fatal.
-            const answers = await Promise.all(lanes.map((lane) => ask(origin, 'sources', { ...body, ex_lang: true, provider: lane }, query.signal, fetchImpl).then((answer) => (answer.payload ? nxCandidates(answer.payload) : []))));
-            const candidates = [];
-            const seen = new Set();
-            for (const rows of answers) {
-                for (const row of rows) {
-                    if (seen.has(row.url))
+            }
+            if (!Array.isArray(listed.payload.servers)) {
+                addDiagnostic(query, {
+                    lane: 'server-list', ok: false, ms: listMs, detail: 'invalid-server-list-payload',
+                    status: 'server-list-invalid', reason: 'missing-servers-array', advertised: false,
+                });
+                return { candidates: [] };
+            }
+
+            const serverList = advertisedLanes(listed.payload.servers);
+            const duplicateCounts = new Map(serverList.duplicates.map(({ lane, count }) => [lane, count]));
+            addDiagnostic(query, {
+                lane: 'server-list', ok: true, ms: listMs, detail: 'advertisement-enumerated',
+                status: serverList.lanes.length ? 'enumerated' : 'empty', advertised: false,
+                advertisedCount: listed.payload.servers.length,
+                distinctLaneCount: serverList.lanes.length,
+                invalidAdvertisementCount: serverList.invalid.length,
+                duplicateAdvertisementCount: serverList.duplicates.reduce((sum, item) => sum + item.count - 1, 0),
+            });
+            for (const invalid of serverList.invalid) {
+                addDiagnostic(query, {
+                    lane: `invalid-advertisement-${invalid.index < 0 ? 'list' : invalid.index}`,
+                    ok: false, ms: 0, detail: invalid.reason,
+                    status: 'excluded-invalid-advertisement', reason: invalid.reason,
+                    advertised: true, advertisementIndex: invalid.index,
+                });
+            }
+            if (serverList.lanes.length === 0) return { candidates: [] };
+
+            // There is intentionally no allowlist or row-count slice here. Every
+            // distinct advertised lane is asked concurrently — but the whole
+            // fan-out shares one wall-clock budget. A lane whose turn starts with
+            // no meaningful time left is skipped and reported, and a lane whose
+            // request outlasts its remaining budget is aborted by its own ask(),
+            // so one hung upstream can never again hold the entire wave (and
+            // every source behind it) for the full per-request timeout.
+            const fanoutDeadline = Date.now() + Math.min(LANE_FANOUT_MS, Math.max(1000, requestTimeoutMs));
+            const laneResults = await Promise.all(serverList.lanes.map(async (lane) => {
+                const started = Date.now();
+                const remainingMs = fanoutDeadline - started;
+                if (remainingMs < 300) {
+                    return {
+                        lane,
+                        candidates: [],
+                        diagnostic: {
+                            adapter: 'source-3', lane, ok: false, ms: 0,
+                            detail: 'fanout-budget-spent', status: 'skipped-deadline', reason: 'fanout-deadline',
+                            advertised: true, duplicateAdvertisements: Math.max(0, (duplicateCounts.get(lane) ?? 1) - 1),
+                            rawRows: 0, candidateCount: 0, unlabelledRows: 0,
+                            multiAudioClaims: 0, duplicateRows: 0, crossLaneDuplicateRows: 0,
+                            languages: [], rejected: {}, rejectedRows: 0,
+                        },
+                    };
+                }
+                const answer = await ask(origin, 'sources', { ...body, ex_lang: true, provider: lane }, query.signal, fetchImpl, Math.min(requestTimeoutMs, remainingMs));
+                const ms = Date.now() - started;
+                const duplicateAdvertisements = Math.max(0, (duplicateCounts.get(lane) ?? 1) - 1);
+                if (!answer.payload) {
+                    return {
+                        lane,
+                        candidates: [],
+                        diagnostic: {
+                            adapter: 'source-3', lane, ok: false, ms,
+                            detail: answer.reason ?? 'lane-request-failed',
+                            status: 'request-failed', reason: answer.reason ?? 'unknown',
+                            advertised: true, duplicateAdvertisements,
+                            rawRows: 0, candidateCount: 0, unlabelledRows: 0,
+                            multiAudioClaims: 0, duplicateRows: 0, crossLaneDuplicateRows: 0,
+                            languages: [], rejected: {}, rejectedRows: 0,
+                        },
+                    };
+                }
+                const parsed = nxCandidatesDetailed(answer.payload, origin);
+                if (onAuditRow && Array.isArray(answer.payload.sources)) {
+                    for (const row of answer.payload.sources) {
+                        try { onAuditRow(lane, row); } catch { /* audit observations never alter resolution */ }
+                    }
+                }
+                if (!parsed.payloadValid) {
+                    return {
+                        lane,
+                        candidates: [],
+                        diagnostic: {
+                            adapter: 'source-3', lane, ok: false, ms,
+                            detail: 'invalid-source-payload', status: 'invalid-payload',
+                            reason: 'missing-sources-array', advertised: true, duplicateAdvertisements,
+                            rawRows: 0, candidateCount: 0, unlabelledRows: 0,
+                            multiAudioClaims: 0, duplicateRows: 0, crossLaneDuplicateRows: 0,
+                            languages: [], rejected: {}, rejectedRows: 0,
+                        },
+                    };
+                }
+                for (const candidate of parsed.candidates) {
+                    candidate.diagnosticLane = lane;
+                    candidate.diagnosticLanes = [lane];
+                }
+                const rejectedRows = rejectedRowCount(parsed.rejected);
+                const status = parsed.rawRows === 0
+                    ? 'no-rows'
+                    : parsed.candidates.length === 0
+                        ? 'all-rows-rejected'
+                        : rejectedRows > 0 ? 'rows-kept-with-exclusions' : 'rows-kept';
+                return {
+                    lane,
+                    candidates: parsed.candidates,
+                    diagnostic: {
+                        adapter: 'source-3', lane, ok: true, ms,
+                        detail: status, status, reason: null,
+                        advertised: true, duplicateAdvertisements,
+                        rawRows: parsed.rawRows,
+                        candidateCount: parsed.candidates.length,
+                        unlabelledRows: parsed.unlabelled,
+                        multiAudioClaims: parsed.multiClaims,
+                        duplicateRows: parsed.duplicateRows,
+                        crossLaneDuplicateRows: 0,
+                        languages: parsed.languages,
+                        rejected: parsed.rejected,
+                        rejectedRows,
+                    },
+                };
+            }));
+
+            // Preserve one playback candidate for an identical URL, but attribute
+            // it to every lane that supplied it. The duplicate is visible in both
+            // per-lane reports; it is never silently mistaken for a missing lane.
+            const candidatesByUrl = new Map();
+            for (const result of laneResults) {
+                for (const candidate of result.candidates) {
+                    const existing = candidatesByUrl.get(candidate.url);
+                    if (!existing) {
+                        candidatesByUrl.set(candidate.url, candidate);
                         continue;
-                    seen.add(row.url);
-                    candidates.push(row);
+                    }
+                    result.diagnostic.crossLaneDuplicateRows++;
+                    candidatesByUrl.set(candidate.url, mergeDuplicateCandidate(existing, candidate));
                 }
             }
-            return { candidates };
+            for (const result of laneResults) addDiagnostic(query, result.diagnostic);
+            return { candidates: [...candidatesByUrl.values()] };
         },
     };
 }

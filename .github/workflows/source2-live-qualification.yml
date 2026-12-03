@@ -1,0 +1,145 @@
+name: Source 2 live movie and TV qualification
+
+# Real-network qualification only. It checks several movie and TV identities in
+# focused Source 2 requests, then checks Source 2 in the real combined path with
+# all providers enabled at the production default budget. Every case requires
+# exact title identity and sealed-relay media bytes; fixtures validate helpers only.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/src/sources/**'
+      - 'backend/src/restricted-fetch.ts'
+      - 'backend/src/relay.ts'
+      - 'backend/src/security.ts'
+      - 'backend/src/tmdb.ts'
+      - 'backend/test/live-sources.mjs'
+      - 'backend/test/multimovies-research-utils.mjs'
+      - 'backend/test/multimovies-source-contract.mjs'
+      - 'backend/test/public-upstream-fetch.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/source2-live-qualification.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source2-live-qualification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qualify:
+    name: qualify (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - name: inception-movie-tmdb-27205
+            type: movie
+            tmdb: '27205'
+            title: 'Inception movie — Source 2'
+            expectedTitle: 'Inception'
+          - name: dead-end-job-s1e1-tmdb-289517
+            type: tv
+            tmdb: '289517'
+            season: '1'
+            episode: '1'
+            title: 'Dead End Job S1E1 — Source 2'
+            expectedTitle: 'Dead End Job'
+          - name: fight-club-movie-tmdb-550
+            type: movie
+            tmdb: '550'
+            title: 'Fight Club movie — Source 2'
+            expectedTitle: 'Fight Club'
+          - name: your-name-movie-tmdb-372058
+            type: movie
+            tmdb: '372058'
+            title: 'Your Name movie — Source 2'
+            expectedTitle: 'Your Name'
+          - name: interstellar-movie-tmdb-157336
+            type: movie
+            tmdb: '157336'
+            title: 'Interstellar movie — Source 2'
+            expectedTitle: 'Interstellar'
+          - name: game-of-thrones-s1e1-tmdb-1399
+            type: tv
+            tmdb: '1399'
+            season: '1'
+            episode: '1'
+            title: 'Game of Thrones S1E1 — Source 2'
+            expectedTitle: 'Game of Thrones'
+          - name: naruto-s1e1-tmdb-46260
+            type: tv
+            tmdb: '46260'
+            season: '1'
+            episode: '1'
+            title: 'Naruto S1E1 — Source 2'
+            expectedTitle: 'Naruto'
+          - name: inception-combined-all-providers-default-budget-tmdb-27205
+            type: movie
+            tmdb: '27205'
+            title: 'Inception movie — Source 2 in combined all-provider flow'
+            expectedTitle: 'Inception'
+            sources: 'combined'
+            includeOtherSources: '1'
+            resolveBudget: '5000'
+            resolveTimeout: '9000'
+            maxResolve: '6000'
+          - name: fight-club-combined-all-providers-default-budget-tmdb-550
+            type: movie
+            tmdb: '550'
+            title: 'Fight Club movie — Source 2 in combined all-provider flow'
+            expectedTitle: 'Fight Club'
+            sources: 'combined'
+            includeOtherSources: '1'
+            resolveBudget: '5000'
+            resolveTimeout: '9000'
+            maxResolve: '6000'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+      - name: Check the identity parser (offline contract only)
+        run: node backend/test/multimovies-research-utils.mjs
+      - name: Verify exact title identity and real media bytes through the full relay
+        run: node backend/test/live-sources.mjs
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: live-audit-only-not-a-production-secret
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          ELFURA_CITADEL_ENABLED: ${{ matrix.includeOtherSources == '1' && '1' || '0' }}
+          ELFURA_NXSHA_ENABLED: ${{ matrix.includeOtherSources == '1' && '1' || '0' }}
+          ELFURA_VIDLY_ENABLED: ${{ matrix.includeOtherSources == '1' && '1' || '0' }}
+          ELFURA_ANIMESALT_ENABLED: ${{ matrix.includeOtherSources == '1' && '1' || '0' }}
+          RELAY_MODE: full
+          ELFURA_RESOLVE_BUDGET_MS: ${{ matrix.resolveBudget || '16000' }}
+          RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '16000' }}
+          TMDB_TIMEOUT_MS: '8000'
+          AUDIT_TYPE: ${{ matrix.type }}
+          AUDIT_TMDB: ${{ matrix.tmdb }}
+          AUDIT_SEASON: ${{ matrix.season || '1' }}
+          AUDIT_EPISODE: ${{ matrix.episode || '1' }}
+          AUDIT_TITLE: ${{ matrix.title }}
+          AUDIT_EXPECT_TITLE: ${{ matrix.expectedTitle }}
+          AUDIT_SOURCES: ${{ matrix.sources || 'source-2' }}
+          AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '16000' }}
+          AUDIT_REQUIRE_MULTI_LANG: '0'
+          AUDIT_REQUIRE_ALL_OPTIONS: '0'
+          AUDIT_REQUIRE_EXACT_SOURCE2_IDENTITY: '1'
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/source2-live-qualification-${{ github.run_id }}-${{ matrix.name }}.json
+      - name: Upload sanitized live qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source2-live-qualification-${{ github.run_id }}-${{ matrix.name }}
+          path: ${{ runner.temp }}/source2-live-qualification-${{ github.run_id }}-${{ matrix.name }}.json
+          if-no-files-found: warn
+          retention-days: 14

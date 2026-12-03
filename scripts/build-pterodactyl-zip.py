@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Builds /home/user/Elfura/elfura-pterodactyl.zip as a flat-root Pterodactyl
-deployment bundle (zero wrapper directory, pre-built dist/, zero npm registry
-downloads, compatible with both plain `node` and ParkerCP's `ts-node --esm`
+deployment bundle (zero wrapper directory, pre-built dist/, no required npm
+registry downloads, compatible with both plain `node` and ParkerCP's `ts-node --esm`
 Node 22/24 Egg even when global typescript@7+ TSGo is installed).
 """
 
@@ -16,9 +16,28 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
 OUT_ZIP = ROOT / "elfura-pterodactyl.zip"
+ANIMESALT_MAP_LICENSE = ROOT / "backend" / "src" / "sources" / "animesalt-data" / "LICENSE.txt"
+THIRD_PARTY_NOTICES = ROOT / "THIRD-PARTY-NOTICES.md"
+WREQ_JS_ROOT = ROOT / "node_modules" / "wreq-js"
+WREQ_BINDING_ROOT = ROOT / "node_modules" / "@wreq-js"
+WREQ_LINUX_BINDINGS = ("binding-linux-x64-gnu", "binding-linux-x64-musl")
+# Prebuilt @elfura/fast-relay addons live here when present (CI "artifacts" job
+# downloads them; they are never committed). Absent -> TS-fallback loader only.
+NATIVE_RELAY_SRC = ROOT / "native" / "fast-relay"
+NATIVE_RELAY_BINDINGS = ("elfura-fast.linux-x64-gnu.node", "elfura-fast.linux-x64-musl.node")
 
 if not (DIST_DIR / "embed.html").is_file() or not (DIST_DIR / "backend" / "index.js").is_file():
     raise SystemExit("dist/ is incomplete — run `npm run build` first.")
+if not ANIMESALT_MAP_LICENSE.is_file():
+    raise SystemExit("AnimeSalt mapping license is missing; refusing to bundle the identity map without its notice.")
+if not THIRD_PARTY_NOTICES.is_file():
+    raise SystemExit("THIRD-PARTY-NOTICES.md is missing; refusing to bundle Source 2 without NAMA attribution.")
+if not (WREQ_JS_ROOT / "dist" / "wreq-js.js").is_file() or not (WREQ_JS_ROOT / "LICENSE").is_file():
+    raise SystemExit("Source 5's wreq-js runtime is not installed; run `npm ci --no-audit --no-fund` before building the Pterodactyl ZIP.")
+for binding_name in WREQ_LINUX_BINDINGS:
+    binding_manifest = WREQ_BINDING_ROOT / binding_name / "package.json"
+    if not binding_manifest.is_file():
+        raise SystemExit(f"Source 5's {binding_name} TLS binding is missing; install optional dependencies before building the Pterodactyl ZIP.")
 
 # The real root entrypoint is shipped, not a generated shim: it sets the Node
 # memory flags this deployment depends on, and a shim would silently drop them.
@@ -59,13 +78,17 @@ RUNTIME_PACKAGE_JSON = json.dumps(
         "type": "module",
         "main": "index.js",
         "scripts": {
-            "start": "node index.js",
+            "start": "node cluster.js",
         },
         "dependencies": {
             # Compatibility shim for eggs that invoke ts-node instead of the
-            # compiled `node index.js` entrypoint. No provider-specific network
-            # package is required by the four-source runtime.
+            # compiled `node index.js` entrypoint.
             "typescript": "file:./vendor/ts-shim",
+        },
+        # Bundled for Linux x64 Pterodactyl so Source 5 works without a panel
+        # install step; retained as optional for other supported install targets.
+        "optionalDependencies": {
+            "wreq-js": "3.2.0",
         },
     },
     indent=2,
@@ -249,20 +272,117 @@ def write_entry(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
     zf.writestr(info, data)
 
 
+def write_fast_relay(zf: zipfile.ZipFile) -> None:
+    """Bundle the optional @elfura/fast-relay accelerator (loader + any prebuilt binaries)."""
+    index_js = NATIVE_RELAY_SRC / "index.js"
+    package_json = NATIVE_RELAY_SRC / "package.json"
+    if not index_js.is_file() or not package_json.is_file():
+        raise SystemExit("native/fast-relay is incomplete; the @elfura/fast-relay loader must ship in the ZIP.")
+    write_entry(zf, "node_modules/@elfura/fast-relay/index.js", index_js.read_bytes())
+    write_entry(zf, "node_modules/@elfura/fast-relay/package.json", package_json.read_bytes())
+    bundled = 0
+    for name in NATIVE_RELAY_BINDINGS:
+        binary = NATIVE_RELAY_SRC / name
+        if binary.is_file():
+            write_entry(zf, f"node_modules/@elfura/fast-relay/{name}", binary.read_bytes())
+            print(f"[build-pterodactyl-zip] bundled {name} ({binary.stat().st_size:,} bytes)")
+            bundled += 1
+    if bundled == 0:
+        print("[build-pterodactyl-zip] NOTICE: no prebuilt @elfura/fast-relay bindings found in native/fast-relay/;")
+        print("  the ZIP ships the loader only and will run the TypeScript HLS rewrite core (fallback, identical semantics).")
+    else:
+        print(f"[build-pterodactyl-zip] @elfura/fast-relay: {bundled} prebuilt binding(s) bundled")
+
+
+def write_wreq_runtime(zf: zipfile.ZipFile) -> None:
+    """Bundle the pinned Source 5 TLS client and available Linux x64 bindings."""
+    source_manifest = json.loads((WREQ_JS_ROOT / "package.json").read_text(encoding="utf-8"))
+    if source_manifest.get("version") != "3.2.0":
+        raise SystemExit("Pterodactyl ZIP expects wreq-js@3.2.0; update the pinned runtime manifest and tests together.")
+    runtime_manifest = {
+        key: source_manifest[key]
+        for key in ("name", "version", "type", "main", "exports", "license")
+        if key in source_manifest
+    }
+    write_entry(
+        zf,
+        "node_modules/wreq-js/package.json",
+        (json.dumps(runtime_manifest, indent=2) + "\n").encode("utf-8"),
+    )
+    for relative in (
+        "LICENSE",
+        "dist/wreq-js.js",
+        "dist/wreq-js.cjs",
+        "dist/wreq-js.d.ts",
+    ):
+        source = WREQ_JS_ROOT / relative
+        if not source.is_file():
+            raise SystemExit(f"Source 5's bundled wreq-js runtime is incomplete: {relative} is missing.")
+        write_entry(zf, f"node_modules/wreq-js/{relative}", source.read_bytes())
+
+    included = 0
+    for binding_name in WREQ_LINUX_BINDINGS:
+        source_root = WREQ_BINDING_ROOT / binding_name
+        source_manifest_path = source_root / "package.json"
+        if not source_manifest_path.is_file():
+            raise SystemExit(f"Source 5's {binding_name} TLS binding disappeared during packaging.")
+        binding_manifest = json.loads(source_manifest_path.read_text(encoding="utf-8"))
+        if binding_manifest.get("version") != "3.2.0":
+            raise SystemExit(f"Source 5 binding {binding_name} is not pinned to 3.2.0.")
+        binary_name = binding_manifest.get("main")
+        binary = source_root / str(binary_name or "")
+        if not binary.is_file():
+            raise SystemExit(f"Source 5 native binding is incomplete: {binary_name} is missing.")
+        safe_manifest = {
+            key: binding_manifest[key]
+            for key in ("name", "version", "main", "os", "cpu", "libc", "license")
+            if key in binding_manifest
+        }
+        prefix = f"node_modules/@wreq-js/{binding_name}"
+        write_entry(zf, f"{prefix}/package.json", (json.dumps(safe_manifest, indent=2) + "\n").encode("utf-8"))
+        write_entry(zf, f"{prefix}/{binary_name}", binary.read_bytes())
+        included += 1
+
+    if included == 0:
+        raise SystemExit("Source 5's native TLS binding was not added to the Pterodactyl ZIP.")
+
+
+def build_commit_stamp() -> str:
+    """Stamp the source revision, ignoring the archive being generated itself."""
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True
+        )
+        generated_outputs = {OUT_ZIP.name, OUT_ZIP.name + ".tmp"}
+        dirty_entries = []
+        for entry in status.splitlines():
+            # Porcelain v1 prefixes each path with a two-character status and a
+            # space. Exclude only the generated archive and its atomic temp file;
+            # source edits and untracked tests still mark the build as dirty.
+            path = entry[3:].strip()
+            if path not in generated_outputs:
+                dirty_entries.append(entry)
+        if dirty_entries:
+            commit += "-dirty"
+        return commit
+    except Exception:
+        return "unknown"
+
+
 def main() -> None:
+    # Calculate this before opening the temporary ZIP. Otherwise the temp file
+    # itself appears as an untracked change and every generated build is stamped
+    # dirty, even from a clean checkout.
+    build_info = json.dumps({"commit": build_commit_stamp()}) + "\n"
     tmp_zip = OUT_ZIP.with_suffix(".zip.tmp")
     with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         # Ship `.env.example` ONLY — never write `.env` at the archive root so
         # unarchiving on Pterodactyl preserves any existing `/home/container/.env`.
-        # Build stamp so the running server can report exactly which commit
-        # it booted from (health + diagnostics) — ends stale-deploy confusion.
-        try:
-            commit = subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
-            ).strip()
-        except Exception:
-            commit = "unknown"
-        build_info = json.dumps({"commit": commit}) + "\n"
+        # Build stamp lets the running server report exactly which source revision
+        # it booted from (health + diagnostics).
         write_entry(zf, "build-info.json", build_info.encode("utf-8"))
 
         write_entry(zf, ".env.example", (ROOT / ".env.example").read_bytes())
@@ -271,15 +391,19 @@ def main() -> None:
         write_entry(zf, "tsconfig.json", RUNTIME_TSCONFIG_JSON.encode("utf-8"))
         write_entry(zf, "README.md", (ROOT / "README.md").read_bytes())
         write_entry(zf, "RULES.md", (ROOT / "RULES.md").read_bytes())
+        write_entry(zf, "THIRD-PARTY-NOTICES.md", THIRD_PARTY_NOTICES.read_bytes())
 
-        # Small operator tools that use the four-source runtime.
+        # Small operator tools that use the active source runtime.
         for helper in ("env-audit.mjs", "source-selftest.mjs"):
             helper_path = ROOT / "scripts" / helper
             if helper_path.is_file():
                 write_entry(zf, f"scripts/{helper}", helper_path.read_bytes())
 
         # index.js is written from the real file: it carries the memory flags.
+        # cluster.js is a distinct ESM launcher and must not be replaced by the
+        # single-process compatibility shim used for legacy entrypoint aliases.
         write_entry(zf, "index.js", ROOT_SHIM.encode("utf-8"))
+        write_entry(zf, "cluster.js", (ROOT / "cluster.js").read_bytes())
         for ep in ROOT_ENTRYPOINTS:
             if ep == "dist/backend/index.js":
                 continue  # part of the compiled build, never overwritten
@@ -291,10 +415,26 @@ def main() -> None:
             write_entry(zf, f"{prefix}/package.json", TS_SHIM_PKG_JSON.encode("utf-8"))
             write_entry(zf, f"{prefix}/index.cjs", TS_SHIM_INDEX_CJS.encode("utf-8"))
 
+        # Source 5 needs AnimeSalt's TLS fingerprint support on a stock Pterodactyl
+        # install. Bundle the pinned JS client and Linux x64 bindings; no npm step.
+        write_wreq_runtime(zf)
+
+        # Optional Rust HLS-rewrite accelerator; absent bindings simply mean the
+        # TypeScript core runs (native/fast-relay/index.js handles both cases).
+        write_fast_relay(zf)
+
         for file_path in sorted(DIST_DIR.rglob("*")):
             if file_path.is_file():
                 rel = file_path.relative_to(ROOT).as_posix()
                 write_entry(zf, rel, file_path.read_bytes())
+
+        # The AniList → AnimeSalt JSON is bundled by tsc; carry its upstream MIT
+        # notice beside the compiled data so deployment archives preserve attribution.
+        write_entry(
+            zf,
+            "dist/backend/sources/animesalt-data/LICENSE.txt",
+            ANIMESALT_MAP_LICENSE.read_bytes(),
+        )
 
     os.replace(tmp_zip, OUT_ZIP)
     print(f"[build-pterodactyl-zip] wrote {OUT_ZIP} ({OUT_ZIP.stat().st_size:,} bytes)")

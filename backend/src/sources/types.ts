@@ -14,16 +14,36 @@ import type { MediaMetadata } from '../tmdb.js';
 /** Operator diagnostics entry collected during a single resolution (never sent to player clients). */
 export interface DiagEntry {
   adapter: string;
+  /** Internal upstream lane key; the diagnostics endpoint hashes provider keys before returning them. */
   lane: string;
   ok: boolean;
   ms: number;
   detail: string;
+  status?: string;
+  reason?: string | null;
+  advertised?: boolean;
+  advertisementIndex?: number;
+  advertisedCount?: number;
+  distinctLaneCount?: number;
+  invalidAdvertisementCount?: number;
+  duplicateAdvertisementCount?: number;
+  duplicateAdvertisements?: number;
+  rawRows?: number;
+  candidateCount?: number;
+  unlabelledRows?: number;
+  multiAudioClaims?: number;
+  duplicateRows?: number;
+  crossLaneDuplicateRows?: number;
+  languages?: string[];
+  rejected?: Record<string, number>;
+  rejectedRows?: number;
 }
 
 export interface SourceQuery {
   type: 'movie' | 'tv';
   tmdbId: string;
   anilistId?: string;
+  /** Episode number for the supplied AniList media ID; separate from TMDB season/episode. */
   anilistEpisode?: number;
   /** When present, adapters append lane-level diagnostics for /api/v1/diagnostics. */
   diag?: DiagEntry[];
@@ -42,12 +62,14 @@ export interface SourceQuery {
   resolveMetaFallback?: () => Promise<{
     title?: string;
     rawTitle?: string;
+    originalTitle?: string;
     episodeName?: string;
     genres?: string[];
     year?: string;
     releaseDate?: string;
     latestDate?: string;
     originalLanguage?: string;
+    seasons?: Array<{ seasonNumber: number; episodeCount: number; tmdbSeasonId?: number }>;
     imdbId?: string | null;
   }>;
   signal?: AbortSignal;
@@ -69,11 +91,15 @@ export interface RawStreamCandidate {
   fingerprint?: string;
   /** Internal lane attribution, populated only during operator diagnostics. */
   diagnosticLane?: string;
+  /** All provider lanes that advertised this same URL; internal only. */
+  diagnosticLanes?: string[];
   /** Upstream-reported or adapter-measured edge latency in milliseconds. */
   latencyMs?: number;
   type: 'hls' | 'dash' | 'mp4';
   url: string;
   headers?: Record<string, string>;
+  /** Retry a manifest with this site Referer only after the upstream returns 403. */
+  fallbackReferer?: string;
   /** Restrict probe, relay and every HLS child to this exact HTTPS origin. */
   restrictedOrigin?: string;
   quality: string;
@@ -87,6 +113,8 @@ export interface RawStreamCandidate {
   audioLang?: string;
   /** Provider-declared language for this single-language row; usable for selection unless manifest evidence contradicts it. */
   claimedAudioLang?: string;
+  /** Provider-declared language list for display only; not evidence of selectable tracks. */
+  claimedAudioLangs?: string[];
   /** Probe bounded MP4 metadata for actual single-track audio language. */
   probeMp4Audio?: boolean;
   /** Provider-declared source mode, not a verified language/manifest track. */
@@ -109,7 +137,17 @@ export interface RawStreamCandidate {
    * measured latency ordering. Carrying it here keeps correctness independent
    * of whether any cache is switched on.
    */
-  measuredThisRequest?: { alive: boolean; rttMs?: number; discoveredAudioLangs?: string[]; durationSec?: number };
+  measuredThisRequest?: {
+    alive: boolean;
+    /** False distinguishes a transient/partial probe from a definitive dead verdict. */
+    confirmedDead?: boolean;
+    rttMs?: number;
+    discoveredAudioLangs?: string[];
+    manifestKind?: 'hls-master' | 'hls-media' | 'dash';
+    manifestAudioRenditions?: number;
+    manifestVideoVariants?: number;
+    durationSec?: number;
+  };
   /** Direct non-manifest external audio files (m4a/mp3/aac) for ExternalAudioSync. */
   audioTracks?: RawTrackRef[];
   /** Subtitle files (VTT / SRT / ASS). */
@@ -137,11 +175,17 @@ export interface RawSourceResult {
   };
 }
 
+export type SourceTrait = 'aggregator' | 'animeEpisode' | 'hardSubtitle' | 'slowManifest' | 'hevcFirst';
+
 export interface SourceAdapter {
   /** Public canonical source id, e.g. 'source-1'. */
   readonly id: string;
   /** Public branded display name, e.g. 'Source 1'. */
   readonly label: string;
+  /** Generic lane behavior that the registry/player may optimize. */
+  readonly traits?: SourceTrait[];
+  /** Longer bounded discovery window for sources that aggregate multiple upstream calls. */
+  readonly discoveryTimeoutMs?: number;
   enabled(): boolean;
   resolve(query: SourceQuery): Promise<RawSourceResult>;
   /**
@@ -174,6 +218,8 @@ export interface UniformStreamOption {
   qualityLabelsUnreliable?: boolean;
   /** Opaque 12-char HMAC digest identifying shared upstream streams without leaking URLs */
   fingerprint?: string;
+  /** Not confirmed reachable by the backend liveness probe; still retained as a fallback. */
+  livenessUnverified?: boolean;
   /** Confirmed anime priority lane with reachable manifest; not proof of full playback. */
   animePriority?: boolean;
   /** Anime lane not confirmed reachable by the liveness probe. */

@@ -17,9 +17,44 @@ chunks loaded on demand — an HLS title never downloads the DASH engine.
 ```
 npm run dev        # vite dev server on 0.0.0.0:5173 (proxies /api -> backend)
 npm run build      # typecheck (Part 1 + Part 2) + embed + lib + backend
-npm start          # zero-dep Node production server on 0.0.0.0:${SERVER_PORT||PORT||8787}
-npm test           # end-to-end security, TMDB, Source 1 & HLS/Range relay test suite
+npm start          # two-worker Node cluster on 0.0.0.0:${SERVER_PORT||PORT||8787}
+node index.js       # single-process fallback / standalone resolver entrypoint
+npm test           # security, sources, player, relay, and cluster regression suite
 ```
+
+### Pterodactyl CPU workers
+
+Set the Pterodactyl **Main File** to `cluster.js` (or use `npm start`). The
+ES-module launcher starts two HTTP workers by default; both use the same
+`SERVER_PORT` allocation (for example, port `3001`) through Node's round-robin
+cluster listener. Set `ELFURA_CLUSTER_WORKERS` to change the count. Crashed
+workers are replaced with a short backoff, and panel stop signals drain the
+workers rather than respawning them. Some Pterodactyl eggs wrap the main file in
+`ts-node --esm` even when it is already JavaScript. The launcher strips inherited
+`ts-node`/`tsx` hooks and opaque runner config arguments before starting compiled
+workers and the resolver, so those children run with plain Node. Starting the
+launcher directly with `node cluster.js` remains the preferred setup. If the egg's
+`ts-node` command fails before `cluster.js` starts, switch the egg command to plain Node.
+
+The primary process owns shared Roxy analytics/settings and rate-limit state,
+so workers do not race on the same JSON files or reset security counters.
+Playback tokens use one shared secret. Configure a stable `ELFURA_SECRET` for
+Roxy login and tokens that survive restarts; if it is absent, cluster mode uses
+a private per-boot key and keeps the Roxy login disabled.
+
+For a single-server install, source discovery runs inside the HTTP workers by
+default; `node cluster.js` does **not** start a separate resolver process or
+require another port. Each worker keeps its own source health/cache state. If
+you deliberately want an extra shared resolver process on the same host, set
+`ELFURA_CLUSTER_SHARED_RESOLVER=1`. If that optional child fails its startup
+health check, the cluster falls back to in-process resolution unless
+`ELFURA_RESOLVER_ALLOW_LOCAL=0` explicitly requests strict mode. In strict mode,
+a missing or unusable resolver URL also refuses local discovery. For a separately
+hosted resolver, configure `ELFURA_RESOLVER_URL` on the media server and run
+`node index.js --resolver` on the private resolver host. The legacy
+single-process `node index.js` also resolves locally by default;
+`ELFURA_RESOLVER_AUTOSTART=1` opts into an extra resolver child there. This app
+serves ordinary HTTP (no WebSocket routes).
 
 ### Public landing site
 
@@ -66,7 +101,8 @@ Key parameters (full list: `Elfura.schemaDocs()`):
 | Param | Type | Example | Purpose |
 |---|---|---|---|
 | `tmdb` | id | `94605` | TMDB ID used by the standard playback sources |
-| `anilist` | id | `16498` | Optional anime identity retained for episode mapping; all active source adapters resolve from TMDB |
+| `anilist` | id | `16498` | Optional explicit AniList identity for Source 5; otherwise a unique TMDB-to-AniList crosswalk is required |
+| `anilistEpisode` | int | `7` | Episode number for the supplied AniList ID, kept separate from TMDB season/episode; Source 5 uses the AniList ID/episode pair for its route (falls back to the TMDB episode only if omitted). |
 | `mediaType` | enum | `tv` | `movie` or `tv` (also accepts `?type=movie\|tv` or `/embed/tv/:id/:s/:e`) |
 | `season` / `episode` | int | `s=1&e=1` | 1-based season & episode for `tv` playback |
 | `source` | id | `source-1` | pin a preferred uniform source adapter |
@@ -184,6 +220,20 @@ code-split and fetched only when needed.
         allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
 ```
 
+For anime playback, the iframe route's `season` and `episode` remain TMDB
+values, used to look up that exact episode's metadata and title. Keep the AniList
+identity and episode separate: `anilist` is the AniList media ID and
+`anilistEpisode` is that media's episode number. Send both in the same request
+when they differ from TMDB. For example,
+`/embed/tv/95479/2/1?anilist=145064&anilistEpisode=7` looks up TMDB S2E1 for
+metadata/title verification and uses AniList ID `145064`, episode `7` for the
+Source 5 AnimeSalt route. AniList has no season field: TMDB season/episode are
+not interpreted as an AniList season/episode. Explicit AniList ID and episode
+values are kept separate; if `anilistEpisode` is omitted, Source 5 currently
+falls back to the TMDB episode number. If `anilist` is omitted, the backend
+requires a unique TMDB-to-AniList identity; unresolved or ambiguous mappings
+fail closed rather than guessing a route.
+
 Versioned envelope, origin-locked in both directions:
 
 ```js
@@ -217,16 +267,17 @@ place. A host can update its episode highlight or URL without reloading it:
     const msg = event.data;
     if (!msg || msg.__elfura !== 1 || msg.v !== 1 ||
         msg.kind !== 'event' || msg.name !== 'episodeChange') return;
-    const { tmdbId, season, episode, previous } = msg.data;
-    console.log('Now selected:', tmdbId, season, episode, 'previous:', previous);
+    const { tmdbId, season, episode, anilistId, anilistEpisode, previous } = msg.data;
+    console.log('Now selected:', tmdbId, season, episode, anilistId, anilistEpisode, 'previous:', previous);
     // Update your episode selector or use history.replaceState here.
   });
 </script>
 ```
 
-The payload is `{ mediaType: 'tv', tmdbId: '1399', season: 1, episode: 2,
-previous: { season: 1, episode: 1 } }`. It contains no playback tokens or
-stream URLs. `origin` in the iframe URL must be the **host page's** exact
+The payload includes `{ mediaType: 'tv', tmdbId: '1399', season: 1,
+episode: 2, previous: { season: 1, episode: 1 } }`; when provided, it also
+includes `anilistId` and the separate `anilistEpisode` value for that item.
+It contains no playback tokens or stream URLs. `origin` in the iframe URL must be the **host page's** exact
 origin; omit it only when the host's origin is reliably available in the
 referrer. Keep `postMessage` enabled. The SDK alternative is
 `createHostClient(iframe, playerOrigin).on('episodeChange', callback)`.
@@ -240,16 +291,18 @@ Elfura maintains a strict separation between **Part 1 (`src/`)** and **Part 2 (`
 - **Clean TMDB Embed URLs:**
   - Movie: `/embed/movie/:tmdbId` or `/embed?tmdb=:tmdbId&type=movie`
   - TV Episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`
-  - TV/anime episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`; optional AniList fields only preserve caller-provided episode identity/offsets.
+  - TV/anime episode: `/embed/tv/:tmdbId/:season/:episode` or `/embed?tmdb=:tmdbId&type=tv&s=1&e=1`. The path's `season` and `episode` remain TMDB values; optionally add `anilist=<id>` and the independent `anilistEpisode=<episode number for that AniList media>`.
 - **Single Uniform Endpoint (`GET/POST /api/v1/playback`):** Resolves TMDB metadata (from your self-hosted `TMDB_API_BASE`) + modular `SourceAdapter` streams into one uniform schema with zero upstream provider names or raw CDN URLs exposed, wrapped in an **AES-256-GCM Sealed Playback Envelope** (`X-Elfura-Envelope: 1`) so DevTools Network Preview and copied cURL commands only see ciphertext.
 - **Smart Hybrid Stream Relay (`GET /api/v1/stream?t=<ticket>`, `RELAY_MODE=hybrid`):** Encrypts upstream URLs and required `Referer`/`Origin` headers inside AES-256-GCM tickets, always relays manifests/subtitles/keys and header-locked or source-identifying streams in memory with zero disk writes, and offloads verified anonymous CORS-safe HTTPS video segments directly to edge CDNs (keeping Cloudflare Proxy & 2 GB RAM Pterodactyl containers safe at scale, with automatic `&p=1` backend-tunnel failover if a viewer's ISP blocks an external CDN).
-- **Pterodactyl Ready (`elfura-pterodactyl.zip`):** Upload `elfura-pterodactyl.zip` to `/home/container` in Pterodactyl's **Files** tab and click **Unarchive** (flat-root archive — extracts directly into `/home/container` with pre-built `dist/` and zero heavy `node_modules`). Edit `.env` (or Startup variables) with `ELFURA_SECRET`, `TMDB_API_BASE`, and `ALLOWED_ORIGINS`, then click **Start**.
+- **Pterodactyl Ready (`elfura-pterodactyl.zip`):** [Download the deployment ZIP](https://github.com/themithology/Elfura/blob/arena/46d1e7b8-elfura/elfura-pterodactyl.zip?raw=1), upload it to `/home/container` in Pterodactyl's **Files** tab, and click **Unarchive** (flat-root archive — extracts directly into `/home/container` with pre-built `dist/` and the bundled Source 5 TLS runtime; no npm install step is needed on standard Linux x64 Pterodactyl). Edit `.env` (or Startup variables) with `ELFURA_SECRET`, `TMDB_API_BASE`, and `ALLOWED_ORIGINS`, then click **Start**.
 
-  **Startup file: set it to `index.js`.** The zip ships `index.js`, `server.js`, `app.js`, `main.js`, `bot.js`, `start.js` and `src/index.js` — all identical plain JavaScript, so whichever name your egg expects exists. Do **not** point the startup command at a TypeScript toolchain.
+  **Optional Dumb Broker (discovery only):** To enable it, set `BROKER_URL=https://middlegay.lovable.app` and `FETCH_KEY=<server-side key supplied by the broker operator>` in Pterodactyl's Startup variables or `/home/container/.env`. Set both variables together; an incomplete configuration fails closed for broker-eligible discovery requests. Leave both unset to keep native discovery behavior. Keep `FETCH_KEY` server-side only: never put it in player/browser code, commit it, or add it to the ZIP. The broker is limited to eligible source resolver/catalogue requests; TMDB, liveness checks, playback streams, and `/api/v1/stream` media relay remain direct. For a separate resolver deployment, set these variables on the resolver process.
 
-  If your egg hard-codes `ts-node --esm index.ts`, change it to `node index.js`. TypeScript files are deliberately not shipped: this project's runtime output is already compiled into `dist/`, and a `.ts` entrypoint makes the host install a compiler it never needs. Some `ts-node` 10.x builds also crash on Node 22 with `Cannot find module './--max-old-space-size=384'` inside `imaginaryUncacheableRequireResolveScript`, which reads as a boot loop in the panel console.
+  **Startup file: set it to `cluster.js`** to use two workers on the same Pterodactyl allocation. The zip also ships `index.js`, `server.js`, `app.js`, `main.js`, `bot.js`, `start.js` and `src/index.js` as plain-JavaScript single-process compatibility entrypoints. Do **not** point the startup command at a TypeScript toolchain.
 
-  If you cannot change the startup command, `node index.js` still works when launched through `ts-node`/`tsx` — the entrypoint detects a TypeScript runner, ignores its injected flags, and serves the compiled build. It just needs the runner installed.
+  If your egg hard-codes `ts-node --esm index.ts`, change it to `node cluster.js`. TypeScript files are deliberately not shipped: this project's runtime output is already compiled into `dist/`, and a `.ts` entrypoint makes the host install a compiler it never needs. Some `ts-node` 10.x builds also crash on Node 22 with `Cannot find module './--max-old-space-size=384'` inside `imaginaryUncacheableRequireResolveScript`, which reads as a boot loop in the panel console.
+
+  If you need the legacy single-process behavior, `node index.js` still works when launched through `ts-node`/`tsx` — the entrypoint detects a TypeScript runner, ignores its injected flags, and serves the compiled build. It just needs the runner installed.
 
 ### Deployment layouts: one server or two
 
@@ -257,18 +310,22 @@ The project is **one build** that runs in **two roles**. You deploy the same
 `elfura-pterodactyl.zip` either once or twice depending on how much isolation you
 want. There is no separate resolver package to download.
 
-| Role | Command | Does | Never does |
+| Role | Command | Does | Notes |
 | --- | --- | --- | --- |
-| **Media server** | `node index.js` | Serves embeds, the player, video relay, catalogue, control panel; mints and checks stream tickets | Scrapes providers (when a resolver is configured) |
-| **Resolver** | `node index.js --resolver` | Scrapes providers, keeps per-source health, answers `/resolver/api/*` | Serves video, serves embeds, exposes a player |
+| **Media server (clustered)** | `node cluster.js` | Two HTTP workers serve embeds, player, relay, catalogue and resolve sources locally by default | No resolver child or extra port by default; primary shares admin state and rate limits |
+| **Media server (single process)** | `node index.js` | Serves the site and resolves sources in-process | One-process option |
+| **Resolver (optional)** | `node index.js --resolver` | Scrapes providers, keeps per-source health, answers `/resolver/api/*` | Only for an explicitly enabled same-host child or a private two-server layout |
 
-They share `ELFURA_SECRET` so a stream ticket minted by the resolver opens in the
-media server. The player, the relay and the ticket format are identical in every
-layout below — that is the point of the seam.
+When a separate resolver is deliberately enabled, it shares `ELFURA_SECRET` with
+the media server so minted stream tickets open there. The player, relay and ticket
+format stay the same in every layout — that is the point of the seam.
 
-#### Layout A — one server (simplest, and fine)
+#### Layout A — one server (default)
 
-One Pterodactyl server. One startup command. Everything in one process.
+One Pterodactyl server runs the website, player, relay and source adapters. Use
+`node index.js` for one process or `node cluster.js` for two HTTP workers; both
+resolve sources locally by default. No separate resolver process, resolver URL,
+or extra port is required.
 
 ```ini
 # .env / Startup variables
@@ -277,25 +334,14 @@ TMDB_API_BASE=https://your-tmdb.example
 ALLOWED_ORIGINS=https://your-site.example
 ```
 
-Do nothing else. Resolution happens in-process. Per-source health and the kill
-switch work exactly the same. **This is a supported deployment, not a degraded
-one.**
+Do nothing else. Per-source health and the kill switch work the same. **This is
+a supported deployment, not a degraded one.**
 
-If you later want the scraping isolated but still only own one server, add:
-
-```ini
-ELFURA_RESOLVER_AUTOSTART=1
-```
-
-The media server starts the resolver itself on `SERVER_PORT + 3`, bound to
-`127.0.0.1` only, and supervises it. You still have **one** Pterodactyl server;
-you now have two processes inside it. If the resolver dies, video keeps serving
-and the dashboard tells you.
-
-> RAM: two Node processes in a 500 MB container is tight. Each is capped at
-> 384 MB old-space, so they cannot both peak, but if you see restarts after
-> enabling this, that is the first thing to check. If in doubt, stay on Layout A
-> without autostart, or move to Layout B.
+If you later choose to isolate source discovery on the same host, explicitly opt
+in: set `ELFURA_CLUSTER_SHARED_RESOLVER=1` with `node cluster.js`, or
+`ELFURA_RESOLVER_AUTOSTART=1` with `node index.js`. That starts a private child
+on `SERVER_PORT + 3`, bound to loopback. It is optional; leave it off for the
+normal one-server setup.
 
 #### Layout B — two servers (full isolation)
 
@@ -310,13 +356,19 @@ for exactly that reason (see the guard below).
 ```ini
 ELFURA_SECRET=<the SAME long random string as server 2>
 ELFURA_RESOLVER_URL=http://<resolver-private-ip>:8793
+ELFURA_RESOLVER_ALLOW_LOCAL=0
 TMDB_API_BASE=https://your-tmdb.example
 ALLOWED_ORIGINS=https://your-site.example
 SERVER_PORT=8790
 ```
 
 Started with `node index.js`. This box is the only one that should be publicly
-reachable. It holds no provider logic.
+reachable. With the resolver URL configured, it serves media and delegates all
+source discovery. `ELFURA_RESOLVER_ALLOW_LOCAL=0` makes a bad resolver
+configuration fail closed; if all configured resolver nodes are unavailable,
+playback reports backend offline instead of scraping locally. For higher request
+volume, the streaming node can balance across up to four resolver URLs; see the
+[resolver pool guide](./deploy/UBUNTU-RESOLVER.md).
 
 **Server 2 — resolver (nothing public, ever)**
 
@@ -381,13 +433,16 @@ it is there deliberately, not by accident.
 
 | Variable | Meaning |
 | --- | --- |
-| `ELFURA_RESOLVER_AUTOSTART` | `1` starts a resolver from the media server (Layout A+). Ignored if `ELFURA_RESOLVER_URL` is set. |
-| `ELFURA_RESOLVER_URL` | Base URL of the resolver (Layout B). Unset means "resolve in this process". Must be a private address. |
+| `ELFURA_CLUSTER_SHARED_RESOLVER` | Set to `1` to opt `node cluster.js` into a same-host resolver child. Unset/`0` means local resolution in the HTTP workers. |
+| `ELFURA_RESOLVER_AUTOSTART` | Set to `1` to opt legacy `node index.js` into a same-host resolver child. Ignored if `ELFURA_RESOLVER_URL` is set. |
+| `ELFURA_RESOLVER_URL` | Base URL of an explicitly separate resolver (Layout B). Unset means local resolution. Must be a private address. |
 | `ELFURA_RESOLVER_LISTEN` | Address the resolver binds. Default `127.0.0.1`. Set to the private IP in Layout B. |
 | `ELFURA_RESOLVER_PORT` | Resolver port. Default `SERVER_PORT + 3`. |
 | `ELFURA_RESOLVER_TOKEN` | Resolver API token. Falls back to `ELFURA_SECRET`, so usually nothing to set. |
+| `ELFURA_RESOLVER_ALLOW_LOCAL` | `0` is strict mode: local source discovery is refused if the resolver URL is missing or unusable. A valid remote URL always stays remote; pool requests can fail over among configured resolver nodes, then report backend offline—never local scraping. With no URL, the default (unset/`1`) remains single-server local resolution. |
 | `ELFURA_RESOLVER_ALLOW_PUBLIC` | `1` permits a public resolver URL. Off by default, on purpose. |
 | `ELFURA_RESOLVER_VERBOSE` | `1` makes the resolver log its port and source count (off by default so a shared panel console stays quiet). |
+| `BROKER_URL` + `FETCH_KEY` | Optional Lovable Dumb Broker for source-adapter discovery only. Set both on the resolver process; the key is sent in `x-key` over HTTPS and must never reach browser code. |
 
 What the split guarantees, and what the suite pins:
 
@@ -418,8 +473,10 @@ Analytics are kept for 72 hours and pruned automatically. The clear button delet
 
 ### Active source manifest
 
-Only four adapters are registered for production traffic: `source-1` (Citadel/RiveStream), `source-2` (Greybox), `source-3` (Nxsha), and `source-4` (Vidly). Research modules and historical source IDs are not part of the runtime bundle.
+Six adapters are registered in the production manifest: `source-1` (Citadel/RiveStream), `source-2` (NAMA MultiMovies), `source-3` (Nxsha), `source-4` (Vidly), `source-5` (qualified Japanese-anime episodes), and `source-6` (R2 manifest lane, used with permission granted to TheOGPirateBot websites as represented by the operator; see [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)). Source 2 is integrated with NAMA attribution and passed the sampled live movie/TV identity and full-relay media-byte gates in [GitHub Actions run 46722059704](https://github.com/themithology/Elfura/actions/runs/46722059704): Inception (TMDB 27205) and Dead End Job S1E1 (TMDB 289517). This is evidence for those real cases, not a promise that every title or upstream lane is available; registration or candidate discovery alone does not establish qualification. Source 2 follows the enabled-by-default adapter convention and can be switched off with `ELFURA_MULTIMOVIES_ENABLED=0`. Source 3–5 keep their existing IDs; Source 6 follows the same convention and can be switched off with `ELFURA_VIDSYNC_R2_ENABLED=0`. Public playback output contains only generic source IDs/labels and sealed relay tickets; provider names and upstream URLs remain server-side. The retired historical Source 28 ID is not reused. See [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) for the upstream attribution and permission scope; no open-source license is claimed.
 
-The source website check and health panel are scoped to the same four approved adapters. Source discovery uses Node's native networking; there is no configurable outbound proxy pool, Worker discovery relay, or DNS rescue layer. The separate `/api/v1/stream` relay remains the playback path for protected manifests and media.
+The source website check and operator health panel are scoped to the same six adapters. Sources 1, 3, 4, and 6 use Node networking by default. Source 2 uses direct IPv4-public-only HTTPS egress with bounded redirects, request count, concurrency, timeout, and response size; it deliberately does not use the optional broker because its provider performs nested requests across discovered hosts. Source 5 uses `wreq-js@3.2.0` for the catalogue page's TLS fingerprint; the Pterodactyl ZIP bundles the JS runtime and Linux x64 GNU/musl bindings so this works without an npm-install step on those targets. The dependency remains optional for other platforms; if it is absent, Source 5 falls back to Node fetch and may not pass the upstream challenge. An optional Lovable Dumb Broker is available for other source-adapter catalogue/discovery requests when both `BROKER_URL` and `FETCH_KEY` are set on the resolver (or the local resolving process). It is off by default; partial or invalid configuration fails closed for broker-eligible requests. The key is sent only as `x-key` over HTTPS and must remain server-side. Requests that explicitly require `redirect: manual` or `redirect: error` stay direct because Dumb Broker follows redirects. TMDB credentials, media-URL liveness checks, browser traffic, and `/api/v1/stream` remain direct; no global fetch interceptor or proxy pool is installed.
+
+Source 5 uses TMDB ID/season/episode to fetch and verify metadata for the exact TMDB episode, while the AniList ID/episode pair independently selects the AnimeSalt route. AniList has no season field: a supplied AniList ID identifies the relevant media entry, and `anilistEpisode` is its episode number. These values are kept distinct and used together in one playback request; when `anilistEpisode` is omitted, Source 5 currently falls back to the TMDB episode number. Movies, uncertain identity, unsafe player frames, unsafe manifest URLs, and missing or ambiguous route mappings fail closed rather than guessing. These inputs do not add or prioritize a source. The latest live qualification ([run 46465160631](https://github.com/themithology/Elfura/actions/runs/46465160631)) exercised selected episodes through the adapter, relay and Chromium; that does not guarantee every episode or hosting network. The separate approved-source baseline (run [46458538168](https://github.com/themithology/Elfura/actions/runs/46458538168)) still had some source-option byte-recognition caveats; Source 5 does not claim to fix those.
 
 Website attribution and banning use the browser's `Referer` origin on embed requests. This is best-effort, not authentication: referrers can be absent or spoofed, direct API users are not covered, and already-playing streams are not immediately disconnected. Missing referrers appear as unknown. Use proper authenticated, origin-bound integration credentials and network policy if strong access control is required.

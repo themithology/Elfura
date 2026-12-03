@@ -16,6 +16,15 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 
 process.env.NODE_ENV = 'test';
+// This is a rate-limit contract, not a provider availability check. Keep the
+// local playback request deterministic and guarantee it cannot contact sources.
+for (const flag of [
+  'ELFURA_CITADEL_ENABLED',
+  'ELFURA_NXSHA_ENABLED',
+  'ELFURA_VIDLY_ENABLED',
+  'ELFURA_ANIMESALT_ENABLED',
+  'ELFURA_VIDSYNC_R2_ENABLED',
+]) process.env[flag] = '0';
 const { createBackendServer } = await import('../../dist/backend/index.js');
 const { loadBackendConfig } = await import('../../dist/backend/config.js');
 

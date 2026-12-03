@@ -38,7 +38,9 @@ try {
     const registry=new SourceRegistry(cfg);
     // Use only approved public IDs in the browser-facing fixture payloads;
     // adapters return deterministic fake media and are not live provider checks.
-    registry.adapters=[fixture(i,'source-1'),fixture(i,'source-2'),fixture(i,'source-3'),fixture(i,'source-4',4500)];
+    // Source 1 and 3 answer immediately; Source 2 takes 900 ms but should still
+    // join the enlarged first wave. Source 4 remains deliberately late.
+    registry.adapters=[fixture(i,'source-1'),fixture(i,'source-2',900),fixture(i,'source-3'),fixture(i,'source-4',4500)];
     nodes.push(await listen(createResolverServer({cfg,registry,token:secret,log:()=>{}}).server));
   }
   [process.env.ELFURA_RESOLVER_URL,process.env.ELFURA_RESOLVER_BACKUP_URL,process.env.ELFURA_RESOLVER_THIRD_URL]=nodes;
@@ -47,6 +49,9 @@ try {
   async function get(q){const res=await oldFetch(`${base}/api/v1/playback?type=movie&tmdb=12345&nonce=viewer-a${q}`,{headers:{origin:base,'user-agent':'Mozilla/5.0'}});assert.equal(res.status,200,await res.clone().text());return res.json();}
   const first=await get('');
   assert(first.sources.some(s=>s.sourceId==='source-1'));
+  assert(first.sources.some(s=>s.sourceId==='source-2'),
+    'Source 2 should join the first response when Source 1/3 finish first but Source 2 completes inside the enlarged join window');
+  assert(first.sources.some(s=>s.sourceId==='source-3'));
   assert(!first.sources.some(s=>s.sourceId==='source-4'),'slow fixture should miss the first response');
   assert(first.pendingSources.includes('source-4'));
   // The real player's per-source recovery overlaps the original slow adapter.

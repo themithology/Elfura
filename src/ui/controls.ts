@@ -28,7 +28,7 @@
 import type { ElfuraPlayer, EpisodeItemInfo, SeasonSummaryInfo, TitleMediaInfo } from '../core/player';
 import type { SubtitleStyle } from '../subs/style';
 import { FONT_CHOICES, opacityToTransparency, transparencyToOpacity } from '../subs/style';
-import { canonLang, languageLabel, type AudioTrack } from '../core/audio';
+import { canonLang, languageLabel, sourceLanguageLabel, type AudioTrack } from '../core/audio';
 import { SubtitleRenderer } from '../subs/renderer';
 import { mountDvdBounce, type DvdBounce } from './dvd-bounce';
 import { solarIcon } from './solar-icons';
@@ -250,6 +250,7 @@ export class PlayerUI {
   private loadingQuote!: HTMLElement;
   private loadingQuoteAuthor!: HTMLElement;
   private loadingQuoteTimer = 0;
+  private loadingProgressTimer = 0;
   private loadingDeadlineTimer = 0;
   private loadingHardStopTimer = 0;
   private slowLoadingActive = false;
@@ -684,33 +685,33 @@ export class PlayerUI {
     this.panel.append(panelHead, this.panelBody);
     shell.append(this.panelBackdrop, this.panel);
 
-    /* 11. Startup artwork + useful progress and a real terminal unavailable state. */
+    /* 11. Startup artwork, delayed progress feedback, and a terminal unavailable state. */
     this.loadingScreen = el('div', 'elf-loading-screen');
     this.loadingScreen.dataset.visible = 'false';
+    this.loadingScreen.dataset.progress = 'false';
     this.loadingScreen.setAttribute('role', 'status');
-    // Nothing is written on this screen, so the accessible name carries it.
     this.loadingScreen.setAttribute('aria-label', 'Loading');
     this.loadingScreen.setAttribute('aria-live', 'polite');
     this.loadingBackdrop = document.createElement('img');
     this.loadingBackdrop.className = 'elf-state-backdrop';
     this.loadingBackdrop.alt = '';
     this.loadingBackdrop.decoding = 'async';
-    // Start screen art is the first thing a viewer sees: give it the bandwidth.
-    this.loadingBackdrop.fetchPriority = 'high';
+    // The startup art is decoration. At high priority on a slow pipe it was
+    // out-competing the manifest and first media fragment for the whole
+    // connection — playback then never beat the startup watchdog. Let the
+    // stream win the race; the art still lands a moment later.
+    this.loadingBackdrop.fetchPriority = 'low';
     this.loadingBackdrop.addEventListener('load', () => {
       this.loadingBackdrop.dataset.ready = 'true';
     });
     const loadingShade = el('div', 'elf-state-shade');
-    // The startup screen is artwork only: the title's backdrop with its logo
-    // bouncing across it like a DVD screensaver. No status line, no quotes, no
-    // progress rule — nothing to read while you wait.
+    // Keep the first moments calm, then reveal status if source discovery is
+    // taking long enough to look stuck in a third-party embed.
     const loadingDvdLayer = el('div', 'elf-loading-dvd');
     loadingDvdLayer.setAttribute('aria-hidden', 'true');
     this.loadingDvdLayer = loadingDvdLayer;
-    this.loadingScreen.append(this.loadingBackdrop, loadingShade, loadingDvdLayer);
-    // Kept for state logic, never attached: nothing on the loading screen is
-    // text any more.
-    this.loadingStatus = el('div', 'elf-loading-status', 'Finding the best available source…');
+    this.loadingStatus = el('div', 'elf-loading-status', 'Finding available sources…');
+    this.loadingScreen.append(this.loadingBackdrop, loadingShade, loadingDvdLayer, this.loadingStatus);
     this.loadingQuote = el('blockquote', 'elf-loading-quote');
     this.loadingQuoteAuthor = el('figcaption', 'elf-loading-quote-author');
 
@@ -848,7 +849,14 @@ export class PlayerUI {
     const backdrop = dm.backdrop;
     for (const img of [this.loadingBackdrop, this.unavailableBackdrop]) {
       if (backdrop) {
-        if (img.getAttribute('src') !== backdrop) img.src = backdrop;
+        // A w1280 TMDB backdrop is 300–900 KB. On slow pipes the loading
+        // screen pulls the small variant so it never starves the stream; the
+        // "taking longer" screen (shown when playback is already struggling)
+        // keeps the full art.
+        const src = img === this.loadingBackdrop
+          ? backdrop.replace('/t/p/w1280/', '/t/p/w780/')
+          : backdrop;
+        if (img.getAttribute('src') !== src) img.src = src;
         img.hidden = false;
       } else {
         img.removeAttribute('src');
@@ -890,8 +898,14 @@ export class PlayerUI {
     this.player.shell.dataset.unavailable = 'false';
     this.loadingScreen.dataset.visible = 'true';
     this.unavailableScreen.dataset.visible = 'false';
+    clearTimeout(this.loadingProgressTimer);
     clearTimeout(this.loadingDeadlineTimer);
     clearTimeout(this.loadingHardStopTimer);
+    this.loadingScreen.dataset.progress = 'false';
+    this.loadingStatus.textContent = 'Finding available sources…';
+    this.loadingProgressTimer = window.setTimeout(() => {
+      if (this.loadingActive) this.loadingScreen.dataset.progress = 'true';
+    }, 5000);
     // Give mobile startup and the first media segment time to arrive before
     // warning. The slow-connect notice is intentionally later than a brief
     // source/manifest delay; playback continues if it eventually succeeds.
@@ -911,9 +925,22 @@ export class PlayerUI {
       this.unavailableScreen.dataset.visible = 'true';
     }, 20_000);
     // Bound genuine no-progress cases without calling a slow stream dead early.
-    this.loadingHardStopTimer = window.setTimeout(() => {
-      if (this.loadingActive || this.slowLoadingActive) this.player.cancelStartup();
-    }, 45000);
+    // A wall-clock cancel here used to murder attempts that were alive but
+    // slow — a failover chain cycles lanes every 10-25 s, so at 45 s it is
+    // routinely mid-switch and the viewer's next source never gets its turn.
+    // Only a wedged attempt (nothing moving for a long time) earns the kill;
+    // a live one keeps the "Taking longer than expected" notice up instead.
+    const armHardStop = (): void => {
+      this.loadingHardStopTimer = window.setTimeout(() => {
+        if (!this.loadingActive && !this.slowLoadingActive) return;
+        if (this.player.startupAttemptAlive()) {
+          armHardStop();
+          return;
+        }
+        this.player.cancelStartup();
+      }, 15_000);
+    };
+    this.loadingHardStopTimer = window.setTimeout(armHardStop, 45_000);
     this.loadingStatus.textContent = 'Finding the best available source…';
     this.syncStateArtwork(this.resolveDisplayMedia());
     this.startDvdBounce();
@@ -986,6 +1013,7 @@ export class PlayerUI {
     this.stopDvdBounce();
     this.loadingQuoteSession++;
     clearInterval(this.loadingQuoteTimer);
+    clearTimeout(this.loadingProgressTimer);
     clearTimeout(this.loadingDeadlineTimer);
     if (!keepHardStop) { clearTimeout(this.loadingHardStopTimer); this.loadingHardStopTimer = 0; this.slowLoadingActive = false; }
     this.loadingDeadlineTimer = 0;
@@ -993,6 +1021,7 @@ export class PlayerUI {
     this.loadingQuoteAbort?.abort();
     this.loadingQuoteAbort = null;
     this.player.shell.dataset.initialLoading = 'false';
+    this.loadingScreen.dataset.progress = 'false';
     this.loadingScreen.dataset.visible = 'false';
   }
 
@@ -1419,6 +1448,7 @@ export class PlayerUI {
       this.renderSegments();
     });
     bus.on('sources', () => {
+      if (this.loadingActive) this.loadingStatus.textContent = 'Source found. Preparing playback…';
       this.hasStartedPlayback = false;
       this.hideRatingIntro();
       shell.dataset.pauseScreen = 'false';
@@ -2648,13 +2678,7 @@ export class PlayerUI {
     const st = this.player.getState();
     for (const s of this.player.getSources()) {
       const qualityBadge = s.quality && s.quality !== 'auto' && !s.label.toUpperCase().includes(s.quality.toUpperCase()) ? s.quality.toUpperCase() : '';
-      const langCode =
-        s.audioLang && canonLang(s.audioLang) !== 'und'
-          ? s.audioLang
-          : s.claimedAudioLang && canonLang(s.claimedAudioLang) !== 'und'
-            ? s.claimedAudioLang
-            : '';
-      const audioBadge = langCode ? languageLabel(langCode) : 'Unknown';
+      const audioBadge = sourceLanguageLabel(s);
       const languageSuffix = audioBadge && !s.label.toLowerCase().includes(audioBadge.toLowerCase()) ? audioBadge : '';
       // Only the active engine knows which manifest representations the
       // current browser can actually select. Do not promise a ladder for an

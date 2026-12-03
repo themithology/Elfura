@@ -71,20 +71,41 @@ function decodeBody(source: http.IncomingMessage, headers: Headers): Readable {
 }
 
 /** A small Node HTTP/HTTPS transport used only for validated media URLs. */
-function requestRestricted(url: URL, init: RequestInit): Promise<Response> {
+function requestRestricted(url: URL, init: RequestInit, allowBody = false): Promise<Response> {
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? https : http;
     const headers = new Headers(init.headers);
+    for (const name of [
+      'connection', 'content-length', 'host', 'keep-alive', 'proxy-connection',
+      'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade',
+    ]) headers.delete(name);
     if (!headers.has('accept-encoding')) headers.set('accept-encoding', 'gzip, deflate, br');
-    const requestHeaders: Record<string, string> = {};
-    headers.forEach((value, name) => { requestHeaders[name] = value; });
 
     const method = (init.method || 'GET').toUpperCase();
-    const body = init.body;
-    if (body !== null && body !== undefined) {
-      reject(new TypeError('restricted media requests do not accept a request body'));
-      return;
+    const rawBody = init.body;
+    let requestBody: Buffer | undefined;
+    if (rawBody !== null && rawBody !== undefined) {
+      if (!allowBody) {
+        reject(new TypeError('restricted media requests do not accept a request body'));
+        return;
+      }
+      if (typeof rawBody === 'string') requestBody = Buffer.from(rawBody, 'utf8');
+      else if (Buffer.isBuffer(rawBody)) requestBody = rawBody;
+      else if (rawBody instanceof Uint8Array) {
+        requestBody = Buffer.from(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
+      } else if (rawBody instanceof ArrayBuffer) requestBody = Buffer.from(rawBody);
+      else {
+        reject(new TypeError('public upstream requests accept only bounded text or byte bodies'));
+        return;
+      }
+      if (requestBody.byteLength > 128 * 1024) {
+        reject(new TypeError('public upstream request body exceeded 128 KiB'));
+        return;
+      }
+      headers.set('content-length', String(requestBody.byteLength));
     }
+    const requestHeaders: Record<string, string> = {};
+    headers.forEach((value, name) => { requestHeaders[name] = value; });
 
     const request = transport.request({
       protocol: url.protocol,
@@ -115,7 +136,7 @@ function requestRestricted(url: URL, init: RequestInit): Promise<Response> {
       resolve(response);
     });
     request.once('error', reject);
-    request.end();
+    request.end(requestBody);
   });
 }
 
@@ -168,4 +189,101 @@ export async function restrictedFetchWithRedirects(
     current = next.href;
   }
   throw new Error('media redirect limit');
+}
+
+export interface PublicUpstreamFetchOptions {
+  /** Explicit transport injection is for deterministic tests; production uses the direct guarded socket. */
+  fetchImpl?: typeof fetch;
+  maxRedirects?: number;
+  onRequest?: (url: string, method: string) => void | Promise<void>;
+  /** Optional observer called after each upstream hop returns its HTTP status. */
+  onResponse?: (url: string, method: string, status: number) => void | Promise<void>;
+}
+
+const PUBLIC_UPSTREAM_REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const FORBIDDEN_PUBLIC_UPSTREAM_HEADERS = [
+  'authorization', 'cookie', 'host', 'content-length', 'transfer-encoding',
+  'connection', 'keep-alive', 'te', 'trailer', 'upgrade',
+  'proxy-authorization', 'proxy-connection', 'proxy-authenticate',
+  'x-api-key', 'x-playback-token', 'x-forwarded-for', 'x-real-ip', 'forwarded',
+];
+const SENSITIVE_REDIRECT_HEADERS = [
+  ...FORBIDDEN_PUBLIC_UPSTREAM_HEADERS,
+  'referer', 'origin',
+];
+
+/**
+ * Public HTTPS control-plane request with request-body support. Unlike the media
+ * relay transport, this accepts only bounded UTF-8/byte POST bodies. Each URL and
+ * redirect hop is revalidated and connected through the IPv4 public-address guard.
+ */
+export async function publicUpstreamFetchWithRedirects(
+  raw: string | URL,
+  init: RequestInit = {},
+  options: PublicUpstreamFetchOptions = {},
+): Promise<Response> {
+  let current = new URL(String(raw));
+  let method = (init.method || 'GET').toUpperCase();
+  let headers = new Headers(init.headers);
+  for (const name of FORBIDDEN_PUBLIC_UPSTREAM_HEADERS) headers.delete(name);
+  let body = init.body;
+  const maxRedirects = Number.isSafeInteger(options.maxRedirects)
+    ? Math.max(0, Math.min(3, Number(options.maxRedirects)))
+    : 3;
+  if (!['GET', 'POST', 'HEAD'].includes(method)) throw new TypeError('public upstream method is not allowed');
+  if (body !== null && body !== undefined) {
+    let bytes: number;
+    if (typeof body === 'string') bytes = Buffer.byteLength(body, 'utf8');
+    else if (body instanceof Uint8Array) bytes = body.byteLength;
+    else if (body instanceof ArrayBuffer) bytes = body.byteLength;
+    else throw new TypeError('public upstream requests accept only text or byte bodies');
+    if (bytes > 128 * 1024) throw new TypeError('public upstream request body exceeded 128 KiB');
+    if (method === 'GET' || method === 'HEAD') throw new TypeError('GET and HEAD public upstream requests cannot carry a body');
+  }
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    if (!isPublicMediaUrl(current.href)) throw new Error('blocked public upstream target');
+    await options.onRequest?.(current.href, method);
+    const requestInit: RequestInit = {
+      ...init,
+      method,
+      headers,
+      body: body === undefined || body === null ? undefined : body,
+      redirect: 'manual',
+    };
+    const response = options.fetchImpl
+      ? await options.fetchImpl(current.href, requestInit)
+      : await requestRestricted(current, requestInit, true);
+    await options.onResponse?.(current.href, method, response.status);
+    if (!PUBLIC_UPSTREAM_REDIRECTS.has(response.status)) {
+      if (!response.url) {
+        try { Object.defineProperty(response, 'url', { value: current.href, configurable: true }); } catch { /* optional metadata */ }
+      }
+      return response;
+    }
+
+    const location = response.headers.get('location');
+    await response.body?.cancel().catch(() => {});
+    if (!location || hop === maxRedirects) throw new Error('public upstream redirect limit');
+    const next = new URL(location, current);
+    if (!isPublicMediaUrl(next.href)) throw new Error('blocked public upstream redirect');
+    const switchesToGet = response.status === 303 ||
+      ((response.status === 301 || response.status === 302) && method === 'POST');
+    if (next.origin !== current.origin) {
+      if (body !== undefined && body !== null && !switchesToGet) {
+        throw new Error('cross-origin public upstream body redirect rejected');
+      }
+      headers = new Headers(headers);
+      for (const name of SENSITIVE_REDIRECT_HEADERS) headers.delete(name);
+    }
+    if (switchesToGet && method !== 'HEAD') {
+      method = 'GET';
+      body = undefined;
+      headers = new Headers(headers);
+      headers.delete('content-type');
+      headers.delete('content-length');
+    }
+    current = next;
+  }
+  throw new Error('public upstream redirect limit');
 }

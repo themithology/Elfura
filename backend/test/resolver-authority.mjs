@@ -10,19 +10,26 @@
  * anywhere said so.
  *
  * The states must stay distinguishable:
- *   no URL        -> 'local'     (single-container install; scraping is correct)
- *   URL usable    -> 'remote'    (split engaged)
- *   URL unusable  -> 'degraded'  (local resolving continues LOUDLY)
- *   strict opt-in -> 'refusing'  (503; only when ELFURA_RESOLVER_ALLOW_LOCAL=0)
+ *   no URL + default mode -> 'local'    (single-container install)
+ *   URL usable            -> 'remote'   (split engaged; remote-only on failures)
+ *   URL unusable + default -> 'degraded' (compatibility fallback, reported loudly)
+ *   strict mode            -> 'refusing' (503 if URL is absent or unusable)
  *
- * The middle one is a reversal, deliberately recorded here. An earlier version
- * made an unusable URL refuse to resolve at all, on the theory that a silent
- * fallback hides a broken split. It did hide it - and it also turned an operator's
- * typo into a 503 for every viewer on the site. Hiding a problem must never cost
- * a visitor an episode: the split is a performance feature, playback is the
- * product.
+ * Single-container installs keep local discovery by default for compatibility.
+ * Split streaming nodes set ELFURA_RESOLVER_ALLOW_LOCAL=0 so a missing/malformed
+ * URL, or a failed remote pool, cannot turn the media process into a scraper.
  */
 import assert from 'node:assert/strict';
+
+// This tests resolver routing and status codes only; no provider should be
+// contacted by its local playback request.
+for (const flag of [
+  'ELFURA_CITADEL_ENABLED',
+  'ELFURA_NXSHA_ENABLED',
+  'ELFURA_VIDLY_ENABLED',
+  'ELFURA_ANIMESALT_ENABLED',
+  'ELFURA_VIDSYNC_R2_ENABLED',
+]) process.env[flag] = '0';
 
 const { resolverConfig, resolverFallbackReason, resolverIntended } = await import(
   '../../dist/backend/playback-resolver.js'
@@ -120,7 +127,7 @@ const withEnv = (values) => {
   assert.notEqual(
     playback.status,
     503,
-    'THE RULE: a broken resolver configuration must never cost a viewer a stream',
+    'default compatibility mode may use local discovery after a rejected URL; strict split deployments opt out explicitly',
   );
   assert.ok(
     bundle.resolver.localBecause.length > 0,
@@ -131,7 +138,7 @@ const withEnv = (values) => {
   done();
 }
 
-/* ── and the explicit opt-out still allows a single-process install ───────── */
+/* ── strict mode refuses an unusable resolver URL ────────────────────────── */
 
 {
   const { createBackendServer } = await import('../../dist/backend/index.js');
@@ -152,4 +159,21 @@ const withEnv = (values) => {
   done();
 }
 
-console.log('✓ resolver authority: broken split still plays (degraded); strict mode is opt-in only');
+/* ── strict mode also refuses a missing URL, and diagnostics must say so ──── */
+
+{
+  const { createBackendServer } = await import('../../dist/backend/index.js');
+  const done = withEnv({ ELFURA_RESOLVER_ALLOW_LOCAL: '0' });
+  const { server } = createBackendServer({ host: '127.0.0.1', port: 0, requireToken: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  const bundle = await (await fetch(`http://127.0.0.1:${port}/api/v1/diagnose-bundle`)).json();
+  assert.equal(bundle.resolver.mode, 'refusing', 'strict mode with no URL must not be diagnosed as local');
+  assert.match(bundle.resolver.reachDetail, /local source discovery is disabled/);
+  const playback = await fetch(`http://127.0.0.1:${port}/api/v1/playback?type=tv&tmdb=1399&season=1&episode=1`);
+  assert.equal(playback.status, 503, 'strict mode with no URL must fail closed instead of scraping');
+  server.close();
+  done();
+}
+
+console.log('✓ resolver authority: broken split behavior is explicit; strict mode refuses missing or unusable URLs');

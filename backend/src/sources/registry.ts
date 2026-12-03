@@ -19,21 +19,26 @@ import { normalizeLang } from './lang.js';
 import { candidateEvidence, cachedCandidateEvidence, cachedCandidateEvidenceAgeMs, diagnoseCandidatePlayback, verifyAndFilterCandidatesDetailed } from './liveness.js';
 import { durationFits, durationToleranceSec } from './duration.js';
 import { installNetTap, summarizeNet, tapRequests } from './net-tap.js';
+import { createResolverDiscoveryFetch } from './dumb-broker.js';
 import { selectPlaybackCandidates, MAX_LISTED_SOURCES, MAX_SEPARATE_DUBS } from './selection.js';
 // Raised for a 4 GB container (was 256). One row is a resolved title's
 // candidates; 1024 of those is the difference between every viewer in a
 // spike re-resolving the same episode and the first one paying for it.
 const MAX_ADAPTER_CACHE_ENTRIES = 1024;
 const ADAPTER_CACHE_TTL_MS = 4 * 60_000;
-/** Tiny collection grace; slow sources are returned by the existing late-wave path. */
+/** Small collection grace; slow sources are returned by the existing late-wave path. */
 const EARLY_GRACE_MS = 150;
-/** First playable resolution does not wait for every source to finish. */
-const MIN_JOIN_MS = 350;
+/** Give concurrent adapters 1.5 s to join the first playable wave before returning it.
+ * Pinned by committed acceptance tests: a source answering at ~1.2 s must be in
+ * the first response, not relegated to the late wave. */
+const MIN_JOIN_MS = 1_500;
+/** Total trait-gated first-wave window for a quick AnimeSalt result to join a fallback. */
+const ANIME_FIRST_WAVE_JOIN_MS = 1_800;
 /** Floor for one probe window; an inconclusive lane stays available as fallback. */
 const PROBE_MIN_WINDOW_MS = 1000;
 /** Upper bound for the first answer when no adapter has produced candidates yet. */
 const ADAPTER_RACE_MS = 1800;
-/** Window for a focused single-source recovery call. */
+/** Minimum fallback window for a focused single-source recovery call. */
 const SINGLE_SOURCE_BUDGET_MS = 6500;
 /** End-to-end budget for one playback resolve (operator tunable, 3 s floor). */
 /** Diagnostics only: the environment variable that can switch each source off. */
@@ -41,13 +46,34 @@ const resolveBudgetMs = () => {
     const raw = Number(process.env.ELFURA_RESOLVE_BUDGET_MS || 5000);
     return Number.isFinite(raw) ? Math.max(3000, Math.min(20_000, raw)) : 5000;
 };
+/** Operator-tunable probe budget for the shared verification batch. Defaults are
+ * deliberately small: every lane costs at least one upstream fetch (plus up to two
+ * child-playlist fetches for HLS masters) per resolve, and unverified lanes are
+ * still listed behind verified ones by the coverage pass — probing fewer lanes
+ * trades verified-first ordering for CPU, never for coverage. Raise
+ * ELFURA_VERIFY_BREADTH on beefier boxes. */
+const probeBudgetEnv = (name: string, fallback: number, min: number, max: number): number => {
+    const raw = Number(process.env[name]);
+    return Number.isFinite(raw) && raw > 0 ? Math.max(min, Math.min(max, Math.floor(raw))) : fallback;
+};
 /**
  * Candidate target for the shared verification batch. Work is spread across
- * the four approved adapters so a prolific language/server lane cannot starve
- * another source; liveness budgets, rather than a provider-specific cap, bound
- * the total work.
+ * the approved adapters in proportion to how many lanes each one advertised,
+ * so a prolific language/server lane cannot starve another source.
+ * Liveness budgets, rather than a provider-specific cap, bound the total work.
  */
-const VERIFY_BREADTH_TARGET = 84;
+const VERIFY_BREADTH_TARGET = probeBudgetEnv('ELFURA_VERIFY_BREADTH', 36, 4, 150);
+/** Never let a small-share source go entirely unprobed. */
+const MIN_ADAPTER_PROBES = probeBudgetEnv('ELFURA_MIN_ADAPTER_PROBES', 3, 1, 8);
+/** No single source may consume the whole probe batch. */
+const MAX_ADAPTER_PROBES = probeBudgetEnv('ELFURA_MAX_ADAPTER_PROBES', 8, 2, 48);
+/** Per-source cap on lanes that were never examined at all this request.
+ * Probed-but-unproven lanes (slow, throttled) are kept as before; this only
+ * bounds lanes nobody looked at, which is where dead junk used to enter. */
+const MAX_UNPROBED_LANES_PER_SOURCE = 6;
+/** Blackout rail: when a source proved nothing this request, keep a few
+ * unexamined lanes so the list never empties — but still bounded. */
+const MAX_BLACKOUT_LANES_PER_SOURCE = 16;
 /**
  * How many extra lanes one adapter may add in the coverage pass, beyond the
  * verified set. Verified lanes are not counted, so this only limits how much a
@@ -60,6 +86,11 @@ const VERIFY_BREADTH_TARGET = 84;
 const MAX_LANES_PER_SOURCE = 200;
 const MAX_WAVE_TITLES = 256;
 const MAX_WAVE_BYTES = 32 * 1024 * 1024;
+/** Late-poll responses are re-sealed HMAC tickets plus a full re-sort and re-serialize of
+ * up to a few hundred lanes, per viewer, every ~1.5-5 s. Memoize them per wave state so a
+ * thousand viewers polling an unchanged wave cost one rebuild, not a thousand. */
+const MAX_LATE_RESPONSE_ENTRIES = 256;
+const LATE_RESPONSE_TTL_MS = 10_000;
 function candidateSingleAudioLang(candidate) {
     const verified = candidate.audioLang;
     if (verified && normalizeLang(verified).code !== 'und')
@@ -82,6 +113,9 @@ export class SourceRegistry {
     /** Short-lived discovery-wave state, independent of optional payload caches. */
     finishedLate = new Map();
     finishedLateBytes = 0;
+    /** Memoized late-wave responses: fingerprint unchanged -> serve the same payload. */
+    lateResponseCache = new Map();
+    lateResponseStats = { hits: 0, misses: 0 };
     /**
      * Why the last resolve came back empty, when it was us and not the title.
      * The resolver reports this so "no streams" never silently means "every
@@ -91,14 +125,22 @@ export class SourceRegistry {
     constructor(cfg) {
         this.cfg = cfg;
         this.health = new SourceHealthStore(process.env.ROXY_DATA_DIR || path.join(process.cwd(), 'data'));
+        for (const source of APPROVED_SOURCES) {
+            if (source.healthVersion)
+                this.health.migrateImplementation(source.id, source.healthVersion);
+        }
         // Record what each adapter actually talked to, so a resolve that yields
         // nothing can explain itself in the console.
         installNetTap();
         // The manifest is the only adapter registry. An adapter that is not in
-        // APPROVED_SOURCES cannot serve traffic. The four-source contract verifies
+        // APPROVED_SOURCES cannot serve traffic. The approved-source contract verifies
         // this exact manifest, adapter parsing, and Vidly's origin-scoped tickets;
         // live media-byte verification runs separately in GitHub Actions.
-        this.adapters = APPROVED_SOURCES.map((source) => source.create());
+        // The optional Dumb Broker is injected only into adapter catalogue requests.
+        // Candidate liveness probes, TMDB credentials, and the playback relay keep
+        // their existing direct transports and security boundaries.
+        const discoveryFetch = createResolverDiscoveryFetch();
+        this.adapters = APPROVED_SOURCES.map((source) => source.create(discoveryFetch));
     }
     /**
      * Which adapters are off, and which environment variable turned each one off.
@@ -131,16 +173,13 @@ export class SourceRegistry {
             .filter((adapter) => adapter.enabled())
             .map(async (adapter) => {
             const started = Date.now();
-            if (params.type === 'movie' && adapter.traits?.includes('animeEpisode')) {
-                return { id: adapter.id, raw: 0, ms: 0, net: '0 req', skipped: 'TV anime only' };
-            }
             const query = {
                 type: params.type,
                 tmdbId: params.tmdbId,
                 season: params.season,
                 episode: params.episode,
                 resolveMetaFallback,
-                signal: AbortSignal.timeout(this.cfg.resolveTimeoutMs),
+                signal: AbortSignal.timeout(Math.max(this.cfg.resolveTimeoutMs, adapter.discoveryTimeoutMs ?? 0)),
             };
             try {
                 const tapped = await tapRequests(() => adapter.resolve(query));
@@ -225,7 +264,7 @@ export class SourceRegistry {
                         const evidence = measured
                             ? {
                                 alive: measured.alive,
-                                confirmedDead: !measured.alive,
+                                confirmedDead: measured.confirmedDead ?? !measured.alive,
                                 rttMs: measured.rttMs,
                                 discoveredAudioLangs: measured.discoveredAudioLangs ?? remembered?.discoveredAudioLangs,
                                 durationSec: measured.durationSec ?? remembered?.durationSec,
@@ -240,7 +279,7 @@ export class SourceRegistry {
                                 .update(candidate.url).digest('hex').slice(0, 12),
                             type: candidate.type,
                             claimedAudio: candidate.claimedAudioLang ?? candidate.audioLang ?? null,
-                            claimedMultiAudio: !!candidate.multiAudio,
+                            claimedMultiAudio: candidate.audioLabel === 'Multi-Audio',
                             manifestMultiAudio: !!evidence?.alive && new Set(evidence.discoveredAudioLangs ?? []).size > 1,
                             manifestStatus: evidence?.alive ? 'reachable' : evidence?.confirmedDead ? 'failed' : 'unknown',
                             claimedQuality: /^[a-z0-9 ._-]{1,32}$/i.test(candidate.quality) ? candidate.quality : 'unknown',
@@ -259,6 +298,9 @@ export class SourceRegistry {
                             } : null,
                         };
                     }),
+                    optionsListed: Math.min(raw.length, 20),
+                    optionsTruncated: raw.length > 20,
+                    optionsTruncationReason: raw.length > 20 ? 'operator-report-sample-limit' : null,
                     types: verified.reduce((acc, c) => {
                         acc[c.type] = (acc[c.type] ?? 0) + 1;
                         return acc;
@@ -324,14 +366,25 @@ export class SourceRegistry {
         for (const list of diagnosticCandidates.values())
             for (const v of list)
                 verifiedByUrl.set(v.url, v);
+        const selectedUrlsBySource = new Map();
+        const selectedUrls = new Set();
+        for (const { adapter, candidate } of selectedEntries) {
+            selectedUrls.add(candidate.url);
+            if (!selectedUrlsBySource.has(adapter.id)) selectedUrlsBySource.set(adapter.id, new Set());
+            selectedUrlsBySource.get(adapter.id).add(candidate.url);
+        }
         const lanes = diag.map(entry => {
-            const candidates = (diagnosticRaw.get(entry.adapter) ?? []).filter(c => c.diagnosticLane === entry.lane);
-            const evidence = candidates.map(c => {
+            const candidates = (diagnosticRaw.get(entry.adapter) ?? []).filter(c =>
+                c.diagnosticLane === entry.lane || c.diagnosticLanes?.includes(entry.lane));
+            const uniqueCandidates = [...new Map(candidates.map(c => [c.url, c])).values()];
+            const retainedUrls = new Set((diagnosticCandidates.get(entry.adapter) ?? []).map(c => c.url));
+            const selectedForSource = selectedUrlsBySource.get(entry.adapter) ?? new Set();
+            const evidence = uniqueCandidates.map(c => {
                 const measured = verifiedByUrl.get(c.url)?.measuredThisRequest;
                 if (measured) {
                     return {
                         alive: measured.alive,
-                        confirmedDead: !measured.alive,
+                        confirmedDead: measured.confirmedDead ?? !measured.alive,
                         discoveredAudioLangs: measured.discoveredAudioLangs,
                     };
                 }
@@ -345,10 +398,32 @@ export class SourceRegistry {
                 }
                 return cachedCandidateEvidence(c);
             });
-            return { ...entry, candidateCount: candidates.length, manifestReachable: evidence.filter(e => e?.alive).length,
-                manifestFailed: evidence.filter(e => e?.confirmedDead).length,
+            const manifestFailed = uniqueCandidates.filter(c => diagnosticProbedDead.has(c.url)).length;
+            const retained = uniqueCandidates.filter(c => retainedUrls.has(c.url));
+            const selectedCount = retained.filter(c => selectedForSource.has(c.url)).length;
+            const duplicateUrlElsewhere = retained.filter(c => !selectedForSource.has(c.url) && selectedUrls.has(c.url)).length;
+            const selectionPolicyExcluded = retained.length - selectedCount - duplicateUrlElsewhere;
+            const { lane: privateLane, ...safeEntry } = entry;
+            const laneLabel = entry.adapter === 'source-3'
+                ? `lane-${crypto.createHmac('sha256', this.cfg.secret).update(privateLane).digest('hex').slice(0, 10)}`
+                : privateLane;
+            return {
+                ...safeEntry,
+                lane: laneLabel,
+                candidateCount: entry.candidateCount ?? uniqueCandidates.length,
+                manifestReachable: evidence.filter(e => e?.alive).length,
+                manifestFailed,
                 manifestUnknown: evidence.filter(e => !e || (!e.alive && !e.confirmedDead)).length,
-                manifestMultiAudio: evidence.filter(e => e?.alive && new Set(e.discoveredAudioLangs ?? []).size > 1).length };
+                manifestMultiAudio: evidence.filter(e => e?.alive && new Set(e.discoveredAudioLangs ?? []).size > 1).length,
+                retainedAfterManifestCheck: retained.length,
+                selectedCandidateCount: selectedCount,
+                exclusions: {
+                    rows: entry.rejected ?? {},
+                    manifestConfirmedDead: manifestFailed,
+                    duplicateUrlRepresentedElsewhere: duplicateUrlElsewhere,
+                    notSelectedByPlaybackPolicy: selectionPolicyExcluded,
+                },
+            };
         });
         return { adapters, lanes, selected, playbackChecks, policy: { maxListedSources: MAX_LISTED_SOURCES, maxSeparateDubs: MAX_SEPARATE_DUBS, multiAudioRequiresManifestLanguages: 2, playbackChecksAreServerSide: true, browserPlaybackChecked: false, note: 'A range read confirms the backend can retrieve a small sample media segment. It does not prove browser playback; proxy delivery is reported as planned, not exercised.' } };
     }
@@ -440,11 +515,9 @@ export class SourceRegistry {
         // meant slow-but-working adapters (a 2.6 s catalogue fetch plus a lane fetch)
         // never appeared in the list at all.
         const singleSource = typeof params.sourceId === 'string' && params.sourceId.length > 0;
-        const deadline = resolveStartedAt +
-            (lateOnly ? 2_200 : params.anilistId ? 7_000 : singleSource ? SINGLE_SOURCE_BUDGET_MS : resolveBudgetMs());
-        // Fairness window for the adapter race (see EARLY_GRACE_MS / MIN_JOIN_MS).
-        const remaining = () => Math.max(0, deadline - Date.now());
-        const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+        const requestedAdapter = singleSource ? this.adapters.find(adapter => adapter.id === params.sourceId) : null;
+        const requestedDiscoveryMs = Number(requestedAdapter?.discoveryTimeoutMs ?? 0);
+        const hasAniListRouteHint = Boolean(params.anilistId || params.anilistEpisode !== undefined);
         // Only an operator switch removes a source here. A source that has failed
         // every time for a week is still asked, because nothing here may decide on
         // its own that a provider is finished — that judgment belongs to the person
@@ -453,6 +526,19 @@ export class SourceRegistry {
             this.health.shouldAttempt(a.id) &&
             (!params.sourceId || a.id === params.sourceId));
         const switchedOff = this.adapters.filter((a) => a.enabled() && !this.health.shouldAttempt(a.id) && (!params.sourceId || a.id === params.sourceId));
+        const singleSourceFloorMs = hasAniListRouteHint ? 7_000 : SINGLE_SOURCE_BUDGET_MS;
+        // A focused recovery request must honor its provider's cold-discovery
+        // window; adapters that declare one get bounded headroom above the ordinary
+        // single-source floor.
+        const singleSourceBudgetMs = Math.max(
+            singleSourceFloorMs,
+            Number.isFinite(requestedDiscoveryMs) ? Math.min(20_000, requestedDiscoveryMs) : 0,
+        );
+        const deadline = resolveStartedAt +
+            (lateOnly ? 2_200 : singleSource ? singleSourceBudgetMs : hasAniListRouteHint ? 7_000 : resolveBudgetMs());
+        // Fairness window for the adapter race (see EARLY_GRACE_MS / MIN_JOIN_MS).
+        const remaining = () => Math.max(0, deadline - Date.now());
+        const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
         this.lastEmptyReason = null;
         if (!activeAdapters.length) {
             // Nothing to try. Reported up so the resolver can say *why* the answer is
@@ -503,8 +589,8 @@ export class SourceRegistry {
         };
         // A lane that aggregates several upstreams before it can answer asks for a
         // longer, bounded discovery signal (see SourceAdapter.discoveryTimeoutMs).
-        // This never extends the first-list or focused-request deadline and never
-        // detaches a caller-supplied cancellation signal inside the adapter.
+        // The shared first-list keeps its own deadline; focused recovery aligns its
+        // deadline with this window. Never detach caller cancellation inside adapters.
         const queryFor = (adapter) => {
             const budget = adapter.discoveryTimeoutMs;
             if (!budget || budget <= this.cfg.resolveTimeoutMs)
@@ -518,6 +604,10 @@ export class SourceRegistry {
         // priority) asks the adapter what it is instead of checking a list of ids.
         const isAnimeLane = (adapter) => adapter.traits?.includes('animeEpisode') === true;
         const priorityIds = new Set(activeAdapters.filter(isAnimeLane).map((adapter) => adapter.id));
+        let animePendingCount = activeAdapters.filter(isAnimeLane).length;
+        let settleAnimeTasks = () => { };
+        const animeTasksSettled = new Promise((resolve) => { settleAnimeTasks = resolve; });
+        if (!animePendingCount) settleAnimeTasks();
         const slots = activeAdapters.map(() => null);
         let doneCount = 0;
         let firstWithCandidatesDone = false;
@@ -525,7 +615,7 @@ export class SourceRegistry {
         let lagTimer = null;
         const cacheKeys = activeAdapters.map((adapter) => `${adapter.id}:${params.type}:${params.tmdbId}:${params.anilistId ?? ''}:${params.anilistEpisode ?? 0}:${params.season ?? 0}:${params.episode ?? 0}`);
         // Segment lookup is deliberately independent of the adapter race. A fast
-        // Source 2 response must not discard Source 1's slower intro/outro metadata.
+        // adapter response must not discard another adapter's slower intro/outro metadata.
         const segmentResults = activeAdapters.map(() => undefined);
         const segmentTasks = activeAdapters.map((adapter, idx) => this.resolveSegmentsWithCache(adapter, cacheKeys[idx], query)
             .then((value) => { segmentResults[idx] = value; }).catch(() => { }));
@@ -539,11 +629,54 @@ export class SourceRegistry {
         this.pruneFinishedLate();
         let wave = this.finishedLate.get(lateKey);
         if (!lateOnly && !wave) {
-            wave = { expiresAt: Date.now() + 60_000, entries: new Map(), retried: new Set(), bytes: 0 };
+            wave = { expiresAt: Date.now() + 60_000, entries: new Map(), retried: new Set(), bytes: 0, revision: 0 };
             this.finishedLate.set(lateKey, wave);
             this.pruneFinishedLate();
         }
         const currentWave = wave;
+        // Revision as of the moment wave entries were read into `slots`. A response
+        // assembled from this state is only valid for that exact revision; if the
+        // wave moves while we are verifying/sealing, do not cache the result.
+        const waveRevisionAtRead = currentWave?.revision ?? 0;
+        // A late poll re-seals every ticket and re-sorts every lane. If the wave
+        // has not moved since it last answered, that work is identical for every
+        // viewer — reuse it instead of melting the CPU during peak traffic.
+        const lateCacheKey = lateOnly && !params.retryMissing
+            ? `${lateKey}|lang=${params.preferredLang ?? ''}|source=${params.sourceId ?? ''}|adapters=${activeAdapters.map((adapter) => adapter.id).join('+')}`
+            : null;
+        if (lateCacheKey) {
+            const revision = waveRevisionAtRead;
+            const cached = this.lateResponseCache.get(lateCacheKey);
+            if (cached && cached.revision === revision && Date.now() < cached.expiresAt) {
+                this.lateResponseCache.delete(lateCacheKey);
+                this.lateResponseCache.set(lateCacheKey, cached);
+                this.lateResponseStats.hits += 1;
+                if (cached.value === null)
+                    this.lastEmptyReason = null;
+                return cached.value;
+            }
+            if (cached)
+                this.lateResponseCache.delete(lateCacheKey);
+        }
+        const rememberLateResponse = (value) => {
+            if (!lateCacheKey)
+                return;
+            // The wave moved while this response was being assembled; caching it
+            // tagged with the new revision would serve stale entries forever.
+            if ((currentWave?.revision ?? 0) !== waveRevisionAtRead)
+                return;
+            if (this.lateResponseCache.size >= MAX_LATE_RESPONSE_ENTRIES) {
+                const oldest = this.lateResponseCache.keys().next().value;
+                if (oldest !== undefined)
+                    this.lateResponseCache.delete(oldest);
+            }
+            this.lateResponseCache.set(lateCacheKey, {
+                revision: waveRevisionAtRead,
+                expiresAt: Date.now() + LATE_RESPONSE_TTL_MS,
+                value,
+            });
+            this.lateResponseStats.misses += 1;
+        };
         if (lateOnly && currentWave) {
             activeAdapters.forEach((adapter, idx) => {
                 const hit = currentWave.entries.get(adapter.id);
@@ -612,6 +745,7 @@ export class SourceRegistry {
             }
             finally {
                 doneCount++;
+                if (isAnimeLane(adapter) && --animePendingCount === 0) settleAnimeTasks();
                 if (doneCount >= activeAdapters.length) {
                     earlyRelease?.();
                 }
@@ -628,11 +762,24 @@ export class SourceRegistry {
         }
         if (lagTimer)
             clearTimeout(lagTimer);
-        // Confirmed Japanese animation prioritizes anime lanes during verification,
-        // but it never extends the first-paint wait for unfinished providers.
         const isPriorityAnime = () => params.type === 'tv' && (params.season ?? 1) === 1 &&
             readyMedia?.originalLanguage === 'ja' &&
             !!readyMedia.genres?.some(g => g.toLowerCase() === 'animation');
+        // Anime-episode lanes may use the same bounded first-wave window when a
+        // fallback already exists. Treat this as a total deadline from resolve
+        // start, not an extra delay stacked on top of the general adapter join.
+        const hasAnimeJoinHint = params.type === 'tv' && (
+            hasAniListRouteHint || (readyMedia?.originalLanguage === 'ja' &&
+                !!readyMedia.genres?.some(g => g.toLowerCase() === 'animation'))
+        );
+        const animeJoinRemainingMs = Math.max(0, ANIME_FIRST_WAVE_JOIN_MS - (Date.now() - resolveStartedAt));
+        if (!lateOnly && hasAnimeJoinHint && animePendingCount > 0 && animeJoinRemainingMs > 0 && remaining() > 0 &&
+            slots.some(slot => (slot?.result?.candidates?.length ?? 0) > 0)) {
+            await Promise.race([
+                animeTasksSettled,
+                wait(Math.min(animeJoinRemainingMs, remaining())),
+            ]);
+        }
         const verifyCurrentSlots = async (probeFloorMs = PROBE_MIN_WINDOW_MS) => {
             const ready = slots.filter((x) => x !== null);
             // Breadth first: probe each adapter's best lanes before any adapter's
@@ -648,8 +795,17 @@ export class SourceRegistry {
             if (isPriorityAnime())
                 ready.sort((a, b) => Number(priorityIds.has(b.adapter.id)) - Number(priorityIds.has(a.adapter.id)));
             const perAdapter = ready.map((entry) => {
+                // A provider's Multi-Audio label is not language evidence and is
+                // never published as a verified mode. It is, however, a useful
+                // probe hint: inspect the manifest early so real track languages
+                // can replace the unknown label before the first response is sealed.
+                const candidates = entry.result.candidates;
+                const isAudioLayoutClaim = (candidate) => candidate.multiAudio === true || candidate.audioLabel === 'Multi-Audio';
+                const probeFirst = candidates.filter(isAudioLayoutClaim);
+                const probeFirstSet = new Set(probeFirst);
                 const byLanguage = new Map();
-                for (const cand of entry.result.candidates) {
+                for (const cand of candidates) {
+                    if (probeFirstSet.has(cand)) continue;
                     const lang = cand.claimedAudioLang ?? cand.audioLang ?? '';
                     const bucket = byLanguage.get(lang);
                     if (bucket)
@@ -658,7 +814,7 @@ export class SourceRegistry {
                         byLanguage.set(lang, [cand]);
                 }
                 if (byLanguage.size < 2)
-                    return entry.result.candidates;
+                    return [...probeFirst, ...candidates.filter(candidate => !probeFirstSet.has(candidate))];
                 const ordered = [];
                 const buckets = [...byLanguage.values()];
                 const maxBucket = Math.max(...buckets.map((bucket) => bucket.length));
@@ -667,25 +823,43 @@ export class SourceRegistry {
                         if (bucket[i])
                             ordered.push(bucket[i]);
                 }
-                return ordered;
+                return [...probeFirst, ...ordered];
             });
-            const breadth = Math.max(2, Math.floor(VERIFY_BREADTH_TARGET / Math.max(1, perAdapter.length)));
+            const totalLaneCount = perAdapter.reduce((sum, list) => sum + list.length, 0);
+            const breadths = perAdapter.map((list) => {
+                const lanes = list.length;
+                if (!lanes)
+                    return 0;
+                const share = totalLaneCount
+                    ? Math.round((VERIFY_BREADTH_TARGET * lanes) / totalLaneCount)
+                    : lanes;
+                const floor = Math.min(lanes, MIN_ADAPTER_PROBES);
+                const ceiling = Math.min(lanes, MAX_ADAPTER_PROBES);
+                return Math.min(ceiling, Math.max(floor, share));
+            });
             const tagged = [];
-            for (let i = 0; i < breadth; i += 1) {
-                for (let adapterIdx = 0; adapterIdx < perAdapter.length; adapterIdx += 1) {
+            for (let adapterIdx = 0; adapterIdx < perAdapter.length; adapterIdx += 1) {
+                for (let i = 0; i < breadths[adapterIdx]; i += 1) {
                     const cand = perAdapter[adapterIdx][i];
                     if (cand)
                         tagged.push({ ...cand, key: `${adapterIdx}::${cand.key}` });
+                }
+            }
+            const priorityProbeUrls = new Set(tagged
+                .filter(candidate => candidate.multiAudio === true || candidate.audioLabel === 'Multi-Audio')
+                .map(candidate => candidate.url));
+            if (isPriorityAnime()) {
+                for (const candidate of tagged) {
+                    const idx = Number(candidate.key.slice(0, candidate.key.indexOf('::')));
+                    if (priorityIds.has(ready[idx].adapter.id)) priorityProbeUrls.add(candidate.url);
                 }
             }
             const { candidates: vFlat, verifiedAliveCount, probedDead } = await verifyAndFilterCandidatesDetailed(tagged,
             // The probe decides whether a title is playable at all, so it gets a
             // real floor even when the response budget is nearly spent. Collapsing
             // this to a few milliseconds turned short budgets into empty lists.
-            AbortSignal.timeout(Math.max(lateOnly ? 900 : probeFloorMs, Math.min(lateOnly ? 1_200 : 1_100, remaining()))), isPriorityAnime() ? new Set(tagged.filter(c => {
-                const idx = Number(c.key.slice(0, c.key.indexOf('::')));
-                return priorityIds.has(ready[idx].adapter.id);
-            }).map(c => c.url)) : undefined);
+            AbortSignal.timeout(Math.max(lateOnly ? 900 : probeFloorMs, Math.min(lateOnly ? 1_200 : 1_100, remaining()))),
+            priorityProbeUrls.size ? priorityProbeUrls : undefined);
             const byIdx = new Map();
             for (const vc of vFlat) {
                 const sep = vc.key.indexOf('::');
@@ -694,6 +868,16 @@ export class SourceRegistry {
                 const list = byIdx.get(aIdx) ?? [];
                 list.push({ ...vc, key: origKey });
                 byIdx.set(aIdx, list);
+            }
+            const aliveByAdapter = new Map();
+            for (const vc of vFlat) {
+                if (!vc.measuredThisRequest?.alive)
+                    continue;
+                const sep = vc.key.indexOf('::');
+                const aIdx = Number(vc.key.slice(0, sep));
+                const adapter = ready[aIdx]?.adapter;
+                if (adapter)
+                    aliveByAdapter.set(adapter.id, (aliveByAdapter.get(adapter.id) ?? 0) + 1);
             }
             return {
                 entries: ready.map((entry, idx) => ({
@@ -705,6 +889,8 @@ export class SourceRegistry {
                 verifiedLive: verifiedAliveCount,
                 vFlat,
                 probedDead,
+                probedUrls: new Set(tagged.map((taggedCandidate) => taggedCandidate.url)),
+                aliveByAdapter,
             };
         };
         // Verify what has arrived; unfinished providers stay in the late wave.
@@ -840,11 +1026,22 @@ export class SourceRegistry {
         // the last rail keeps a total verification blackout from emptying the list.
         {
             const seenUrls = new Set(candidateEntries.map((entry) => entry.candidate.url));
+            const probedUrls = verifiedBatch.probedUrls ?? new Set();
+            const aliveByAdapter = verifiedBatch.aliveByAdapter ?? new Map();
             let appended = 0;
             for (const slot of coverageSlots) {
                 if (!slot)
                     continue;
                 let added = 0;
+                // Lanes nobody examined cost the viewer a dead click. A source
+                // that proved at least one lane this request earns only a small
+                // allowance of unexamined extras — the list must grow by WORKING
+                // lanes. A source that proved nothing earns the larger, still
+                // bounded blackout allowance below.
+                const unprobedLimit = (aliveByAdapter.get(slot.adapter.id) ?? 0) > 0
+                    ? MAX_UNPROBED_LANES_PER_SOURCE
+                    : MAX_BLACKOUT_LANES_PER_SOURCE;
+                let unprobedAdded = 0;
                 for (const cand of slot.result.candidates) {
                     if (added >= MAX_LANES_PER_SOURCE)
                         break;
@@ -863,6 +1060,19 @@ export class SourceRegistry {
                     const aliveHere = measured?.alive || !!evidence?.alive;
                     if (runtimeGuardEnabled && aliveHere && !durationFits(durationHere, expectedRuntimeSec, runtimeToleranceSec))
                         continue;
+                    // A lane nobody examined is not proof of anything. Probed lanes
+                    // (verified, throttled, or merely slow) and remembered lanes are
+                    // kept; a bounded set of unexamined ones rides along so a fresh
+                    // catalogue still gets a chance to appear.
+                    const examined = aliveHere ||
+                        measured !== undefined ||
+                        probedUrls.has(cand.url) ||
+                        !!evidence;
+                    if (!examined) {
+                        if (unprobedAdded >= unprobedLimit)
+                            continue;
+                        unprobedAdded += 1;
+                    }
                     seenUrls.add(cand.url);
                     candidateEntries.push({ adapter: slot.adapter, candidate: cand });
                     added += 1;
@@ -871,7 +1081,7 @@ export class SourceRegistry {
             }
             if (appended) {
                 console.info(`[elfura-resolve] ${params.type}/${params.tmdbId}: listed ${appended} extra lane(s) ` +
-                    `beyond the verified set (per-source cap ${MAX_LANES_PER_SOURCE}, verified first).`);
+                    `behind the verified set (cap ${MAX_LANES_PER_SOURCE} per source; unexamined lanes bounded per source).`);
             }
         }
         // Close the list with wrong-length streams: they are real, they play, and
@@ -902,6 +1112,8 @@ export class SourceRegistry {
             const option = this.sealCandidate(adapter, candidate, seq, counts.get(adapter.id), streamBase);
             const evidence = candidateEvidence(candidate);
             const duration = evidence?.durationSec ?? null;
+            if (!evidence?.alive)
+                option.livenessUnverified = true;
             if (isPriorityAnime() && !evidence?.alive)
                 option.animeUnverified = true;
             if (isPriorityAnime() && priorityIds.has(adapter.id) && evidence?.alive &&
@@ -930,6 +1142,7 @@ export class SourceRegistry {
             })
                 .join(' | ');
             console.warn(`[elfura-resolve] NO STREAMS type=${params.type} tmdb=${params.tmdbId} s=${params.season ?? '-'} e=${params.episode ?? '-'} meta=${media.title ? 'ok' : 'missing'} ms=${Date.now() - resolveStartedAt} :: ${detail}`);
+            rememberLateResponse(null);
             return null;
         }
         // OpenSubtitles is the only separate subtitle fallback in the active
@@ -980,7 +1193,7 @@ export class SourceRegistry {
             return o.audioVariant === preferred ? 0 : 1;
         };
         if (!params.preferredLang) {
-            uniformOptions.sort((a, b) => Number(!!a.animeUnverified) - Number(!!b.animeUnverified) ||
+            uniformOptions.sort((a, b) => Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
                 Number(!!b.animePriority) - Number(!!a.animePriority) ||
                 Number(!!b.multiAudio) - Number(!!a.multiAudio) ||
                 qualityTierOf(a) - qualityTierOf(b) ||
@@ -1035,8 +1248,12 @@ export class SourceRegistry {
                 // is how a 400MB stream became primary over a 1376MB one in the same
                 // language. A stream with no measurement sorts below a measured one.
                 const sizeDesc = (opt) => typeof opt.measuredBytes === 'number' && opt.measuredBytes > 0 ? opt.measuredBytes : -1;
-                uniformOptions.sort((a, b) => scoreOpt(a) - scoreOpt(b) ||
-                    Number(!!a.animeUnverified) - Number(!!b.animeUnverified) ||
+                // Confidence must precede language preference: provider labels and a
+                // readable HLS master (including Source 5) can expose Hindi before a
+                // stream is known to work. Keep unknown candidates as fallbacks, but
+                // never let an unverified claim displace a stream verified this request.
+                uniformOptions.sort((a, b) => Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
+                    scoreOpt(a) - scoreOpt(b) ||
                     Number(!!b.animePriority) - Number(!!a.animePriority) ||
                     animeVariantTier(a, prefCode) - animeVariantTier(b, prefCode) ||
                     sizeDesc(b) - sizeDesc(a) ||
@@ -1085,7 +1302,7 @@ export class SourceRegistry {
                 languageFallback = { requested, reason: 'nothing-played' };
             }
         }
-        return {
+        const response = {
             ok: true as const,
             media,
             primary: uniformOptions[0],
@@ -1101,6 +1318,8 @@ export class SourceRegistry {
                 .map((adapter) => adapter.id),
             ...(mergedSegments ? { segments: mergedSegments } : {}),
         };
+        rememberLateResponse(response);
+        return response;
     }
     /** Merge partial provider callbacks without losing already returned lanes. */
     recordWaveResult(key, wave, adapter, result) {
@@ -1112,7 +1331,11 @@ export class SourceRegistry {
         const candidates = new Map((old?.candidates ?? []).map(c => [c.url, c]));
         for (const candidate of result.candidates)
             candidates.set(candidate.url, candidate);
-        const merged = { ...old, ...result, candidates: [...candidates.values()].slice(0, MAX_LANES_PER_SOURCE) };
+            const mergedCandidates = [...candidates.values()];
+        const retainedCandidates = adapter.id === 'source-3'
+            ? mergedCandidates
+            : mergedCandidates.slice(0, MAX_LANES_PER_SOURCE);
+        const merged = { ...old, ...result, candidates: retainedCandidates };
         // Account for retained payloads as well as title count; enormous provider
         // responses must not pin the heap during a burst of distinct titles.
         let bytes;
@@ -1126,6 +1349,7 @@ export class SourceRegistry {
         wave.bytes += delta;
         this.finishedLateBytes += delta;
         wave.entries.set(adapter.id, { adapter, result: merged, bytes });
+        wave.revision = (wave.revision ?? 0) + 1;
         this.pruneFinishedLate();
     }
     pruneFinishedLate() {
@@ -1145,6 +1369,10 @@ export class SourceRegistry {
                 break;
             remove(oldest[0], oldest[1]);
         }
+    }
+    /** Peak-load diagnostics: how often late-wave polls avoided rebuilding tickets. */
+    lateResponseCacheSnapshot() {
+        return { ...this.lateResponseStats, size: this.lateResponseCache.size };
     }
     sealCandidate(adapter, cand, seq, labelCounts, streamBase) {
         // Build strictly anonymized display label using ONLY adapter.label + audio/quality traits
@@ -1187,9 +1415,11 @@ export class SourceRegistry {
                 k: 'a',
             }))}`,
         }));
-        // Only the new anime lane opts into source-specific, episode-aligned
-        // subtitles. Keep the existing subtitle policy for every other adapter.
-        const subtitles = adapter.traits?.includes('animeEpisode') ? (cand.subtitles ?? []).map((track) => ({
+        // Source-specific, episode-aligned subtitles are opt-in per adapter:
+        // the anime lane via its trait, and the R2 manifest lane by id. Keep the
+        // existing subtitle policy for every other adapter.
+        const sealsSubtitles = adapter.traits?.includes('animeEpisode') === true || adapter.id === 'source-6';
+        const subtitles = sealsSubtitles ? (cand.subtitles ?? []).map((track) => ({
             lang: track.lang,
             label: track.label,
             ...(track.format ? { format: track.format } : {}),
@@ -1212,6 +1442,7 @@ export class SourceRegistry {
             url: `${streamBase}?t=${encodeURIComponent(sealStreamTicket(this.cfg.secret, {
                 u: cand.url,
                 ...(cand.headers && Object.keys(cand.headers).length ? { h: cand.headers } : {}),
+                ...(cand.type === 'hls' && cand.fallbackReferer ? { rf: cand.fallbackReferer } : {}),
                 // The relay uses this marker to rewrite root manifests and to
                 // apply byte ranges / segment transforms correctly. Without `m`,
                 // query-shaped or octet-stream HLS URLs were passed through as
@@ -1239,6 +1470,7 @@ export class SourceRegistry {
                 : {}),
             ...(cand.audioLang ? { audioLang: cand.audioLang } : {}),
             ...(cand.claimedAudioLang && (!cand.audioLang || normalizeLang(cand.audioLang).code === 'und') ? { claimedAudioLang: cand.claimedAudioLang } : {}),
+            ...(cand.claimedAudioLangs?.length ? { claimedAudioLangs: [...new Set(cand.claimedAudioLangs)] } : {}),
             ...(adapter.traits?.length ? { traits: [...adapter.traits] } : {}),
             ...(cand.audioVariant ? { audioVariant: cand.audioVariant } : {}),
             ...(cand.availableAudioLangs?.length ? { availableAudioLangs: cand.availableAudioLangs } : {}),

@@ -7,7 +7,7 @@ import {chromium} from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 const id=process.env.AUDIT_SOURCE;
 const index=Number(process.env.AUDIT_INDEX??'0');
-if(!['source-1','source-2','source-3','source-4'].includes(id)||!Number.isInteger(index)||index<0||index>3)throw Error('unknown audit configuration');
+if(!['source-1','source-3','source-4','source-5','source-6'].includes(id)||!Number.isInteger(index)||index<0||index>3)throw Error('unknown audit configuration');
 const samples=[
  {label:'Fight Club',type:'movie',id:'550',title:'Fight Club',year:'1999',runtime:139},
  {label:'Dune Part Two',type:'movie',id:'693134',title:'Dune: Part Two',year:'2024',runtime:166},
@@ -51,14 +51,21 @@ try {
  await page.addInitScript(()=>{window.__auditHlsErrors=[];let last=null;const timer=setInterval(()=>{const h=window.__elfura?.player?.hls;if(h&&h!==last){last=h;h.on('hlsError',(_event,d)=>window.__auditHlsErrors.push({type:d.type,details:d.details,fatal:d.fatal}));}if(window.__auditHlsErrors.length>30)clearInterval(timer)},25);});
  const deadline=(p,ms)=>Promise.race([p,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error('audit-deadline')),ms);t.unref();})]);
  const rows=[];
- const selectedSamples=process.env.AUDIT_SHORT==='1'?samples.filter(s=>['Fight Club','Game of Thrones E1','Naruto E1'].includes(s.label)):samples;
+ const selectedSamples=id==='source-5'
+  ?(process.env.AUDIT_SHORT==='1'?samples.filter(s=>s.label==='Naruto E1'):samples.filter(s=>s.label.startsWith('Naruto')))
+  :id==='source-6'
+  ?samples.filter(s=>['Dune Part Two','Game of Thrones E1'].includes(s.label))
+  :(process.env.AUDIT_SHORT==='1'
+    ?samples.filter(s=>['Fight Club','Game of Thrones E1','Naruto E1'].includes(s.label))
+    :samples);
  for(const s of selectedSamples){
   const row={source:id,sample:s.label,index};let step='resolve';counts={};playlists=[];
   try{
    const result=await deadline(registry.resolvePlayback({type:s.type,tmdbId:s.id,season:s.season,episode:s.episode,sourceId:id}),25000);
    row.options=result?.sources?.length??0;if(row.options<=index)throw Error('no candidate');
    const opt=result.sources[index];row.type=opt.type;row.option={audioLang:opt.audioLang??null,multiAudio:!!opt.multiAudio,quality:opt.quality??null};
-   await page.route('**/api/v1/playback**',route=>route.fulfill({json:{...result,primary:opt,sources:[opt],sourceGroups:[],pendingSources:[]}}));
+   const playableRows=[opt];
+   await page.route('**/api/v1/playback**',route=>route.fulfill({json:{...result,primary:opt,sources:playableRows,sourceGroups:[],pendingSources:[]}}));
    const path=s.type==='movie'?`movie/${s.id}`:`tv/${s.id}/${s.season}/${s.episode}`;
    await page.goto(`${base}/embed/${path}?autoplay=1`,{waitUntil:'domcontentloaded',timeout:15000});
    step='frames';
@@ -78,7 +85,7 @@ try {
    const pixels=await page.evaluate(()=>{const v=window.__elfura.player.video,c=document.createElement('canvas');c.width=64;c.height=36;const x=c.getContext('2d');x.drawImage(v,0,0,64,36);return [...x.getImageData(0,0,64,36).data]});
    row.frameHash=createHash('sha256').update(Buffer.from(pixels)).digest('hex').slice(0,12);row.ok=true;
   }catch(e){row.ok=false;row.step=step;row.error=e.name==='TimeoutError'||e.message==='audit-deadline'?'timeout':e.message==='no candidate'?'no-candidate':e.message==='unexpected-duration'?'unexpected-duration':/browser has been closed|page, context or browser has been closed/i.test(e.message)?'browser-closed':e.name;
-   if(step==='frames')row.state=await deadline(page.evaluate(()=>{const p=window.__elfura?.player,v=p?.video,h=p?.hls;return {time:v?.currentTime??0,width:v?.videoWidth??0,height:v?.videoHeight??0,ready:v?.readyState??0,network:v?.networkState??null,error:v?.error?.code??null,paused:v?.paused??null,srcType:v?.currentSrc?.startsWith('blob:')?'blob':v?.currentSrc?'other':'none',engine:p?.engineKind??null,hasHls:!!h,levels:h?.levels?.length??0,hlsState:h?.streamController?.state??null,sourceSelected:!!p?.currentSource,sourceCount:p?.sources?.length??0,loadSeq:p?.engineLoadSeq??0};}),3000).catch(()=>null);
+   if(step==='frames')row.state=await deadline(page.evaluate(()=>{const p=window.__elfura?.player,v=p?.video,h=p?.hls,c=p?.currentSource;return {time:v?.currentTime??0,width:v?.videoWidth??0,height:v?.videoHeight??0,ready:v?.readyState??0,network:v?.networkState??null,error:v?.error?.code??null,paused:v?.paused??null,srcType:v?.currentSrc?.startsWith('blob:')?'blob':v?.currentSrc?'other':'none',engine:p?.engineKind??null,hasHls:!!h,levels:h?.levels?.length??0,hlsState:h?.streamController?.state??null,sourceSelected:!!c,currentSource:c?{id:c.id,sourceId:c.sourceId,type:c.type,quality:c.quality}:null,failedSources:p?.failedSourceIds?.size??null,sourceCount:p?.sources?.length??0,loadSeq:p?.engineLoadSeq??0};}),3000).catch(()=>null);
   }
   finally{await deadline(page.unroute('**/api/v1/playback**'),4000).catch(()=>{});}
   row.relayCounts=counts;row.playlists=playlists;row.hlsErrors=await page.evaluate(()=>window.__auditHlsErrors??[]).catch(()=>[]);rows.push(row);console.log('browser-sample '+JSON.stringify(row));
@@ -88,5 +95,4 @@ try {
   console.log('::notice title=Episode frame comparison::'+JSON.stringify({source:id,name,distinct:!!e1?.frameHash&&!!e2?.frameHash&&e1.frameHash!==e2.frameHash}));
  }
  console.log('::notice title=Browser sample summary::'+JSON.stringify({source:id,total:rows.length,passed:rows.filter(r=>r.ok).length,nonSilent:rows.filter(r=>r.audioRms>0.0001).length,rows}));
-
 }finally{await browser?.close();await new Promise(r=>server.close(r));globalThis.fetch=orig;}

@@ -1,0 +1,46 @@
+name: source2 bypass research
+on:
+  workflow_dispatch:
+  push:
+    paths: [scripts/source2-bypass-research.mjs, .github/workflows/source2-bypass.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: nexus
+          - mode: vidrift
+          - mode: cineverse
+          - mode: gdmirror
+          - mode: vidoutflow
+          - mode: vidriftsession
+          - mode: vidriftflow
+            filter: tv/289517
+          - mode: hubcloud
+            filter: tv/289517
+          - mode: hubcloud
+            filter: watch
+          - mode: playdrive
+          - mode: browser-gdmirror
+          - mode: insertunit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Install browser for ${{ matrix.mode }}
+        if: matrix.mode == 'browser-gdmirror'
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Probe ${{ matrix.mode }}
+        if: matrix.mode != 'browser-gdmirror'
+        run: node scripts/source2-bypass-research.mjs ${{ matrix.mode }} ${{ matrix.filter }}
+      - name: Probe browser-gdmirror
+        if: matrix.mode == 'browser-gdmirror'
+        run: node backend/test/gd-mirror-research.mjs

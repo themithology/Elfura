@@ -1,0 +1,219 @@
+name: live title audit
+
+# Real-network audit for any title. Three independent views of "why won't it play":
+#   1. source-selftest  - every adapter asked directly, candidates + timings
+#   2. live-sources     - real media bytes fetched through the real relay, per source
+#   3. production-playback-audit (browser) - what the live embed actually does today
+# Never prints tokens, raw media URLs, or provider headers.
+on:
+  workflow_dispatch:
+    inputs:
+      search:
+        description: 'TMDB search query'
+        default: 'Ramayana'
+        required: true
+      type:
+        description: 'movie or tv'
+        default: 'movie'
+        required: true
+      year:
+        description: 'release year filter'
+        default: '2026'
+      tmdb:
+        description: 'explicit TMDB id (skips search)'
+        default: ''
+      season:
+        description: 'season (tv only)'
+        default: '1'
+      episode:
+        description: 'episode (tv only)'
+        default: '1'
+  push:
+    paths:
+      - '.github/workflows/live-title-audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+
+      - name: Resolve TMDB id
+        id: tmdb
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          SEARCH: ${{ github.event.inputs.search || 'Ramayana' }}
+          YEAR: ${{ github.event.inputs.year || '2026' }}
+          TYPE: ${{ github.event.inputs.type || 'movie' }}
+          EXPLICIT: ${{ github.event.inputs.tmdb || '' }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import fs from 'node:fs';
+          const explicit = String(process.env.EXPLICIT || '').trim();
+          const fail = (msg) => { console.log(`::error::${msg}`); process.exit(1); };
+          if (explicit) {
+            if (!/^\d{1,12}$/.test(explicit)) fail('tmdb input must be numeric');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${explicit}\n`);
+            console.log(`[tmdb] using explicit id ${explicit}`);
+            process.exit(0);
+          }
+          const key = process.env.TMDB_API_KEY;
+          const kind = process.env.TYPE === 'tv' ? 'tv' : 'movie';
+          const year = String(process.env.YEAR || '').trim();
+          const pickFromResults = (results) => {
+            const wanted = String(process.env.SEARCH).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 3);
+            const scored = results.map(r => {
+              const name = String(r.title ?? r.name ?? r.label ?? '').toLowerCase();
+              const score = wanted.filter(w => name.includes(w)).length;
+              const date = r.release_date ?? r.first_air_date ?? r.when ?? '';
+              return { r, score, yearMatch: year ? String(date).startsWith(year) : true };
+            });
+            scored.sort((a, b) => Number(b.yearMatch) - Number(a.yearMatch) || b.score - a.score);
+            return scored[0]?.r;
+          };
+          let pick;
+          if (key) {
+            const url = new URL(`https://api.themoviedb.org/3/search/${kind}`);
+            url.searchParams.set('query', process.env.SEARCH);
+            url.searchParams.set('api_key', key);
+            url.searchParams.set('include_adult', 'true');
+            if (year) url.searchParams.set(kind === 'tv' ? 'first_air_date_year' : 'year', year);
+            try {
+              const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+              const text = await res.text();
+              console.log(`[tmdb] HTTP ${res.status}, ${text.length} bytes`);
+              const data = JSON.parse(text);
+              if (data?.status_message) console.log(`[tmdb] api message: ${data.status_message}`);
+              const results = Array.isArray(data?.results) ? data.results : [];
+              for (const r of results.slice(0, 10)) {
+                const name = r.title ?? r.name ?? '?';
+                const when = (r.release_date ?? r.first_air_date ?? '????').slice(0, 4);
+                console.log(`[tmdb] candidate ${r.id} | ${when} | ${name} | popularity=${r.popularity}`);
+              }
+              pick = pickFromResults(results);
+            } catch (err) {
+              console.log(`::warning::TMDB search failed: ${err?.name ?? 'error'}; trying Wikidata`);
+            }
+          } else {
+            console.log('[tmdb] TMDB_API_KEY is empty; falling back to Wikidata (no key needed)');
+          }
+          if (!pick) {
+            // Keyless fallback: Wikipedia search -> Wikidata entity -> TMDb id (P4947 movies / P4983 tv).
+            const property = kind === 'tv' ? 'P4983' : 'P4947';
+            const api = (host, params) => {
+              const u = new URL(`https://${host}/w/api.php`);
+              for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
+              return u;
+            };
+            const wikiFetch = async (host, params) => {
+              const u = api(host, params);
+              const res = await fetch(u, { headers: { 'User-Agent': 'elfura-live-audit/1.0' }, signal: AbortSignal.timeout(15000) });
+              const text = await res.text();
+              console.log(`[wikipedia] ${u.hostname}${u.pathname} HTTP ${res.status}, ${text.length} bytes`);
+              return JSON.parse(text);
+            };
+            try {
+              const search = await wikiFetch('en.wikipedia.org', { action: 'query', list: 'search', srsearch: process.env.SEARCH, srlimit: '5', format: 'json' });
+              const hits = (search?.query?.search ?? []).map(h => h.title);
+              console.log(`[wikipedia] search hits: ${hits.join(' | ') || '(none)'}`);
+              const pages = hits.length ? await wikiFetch('en.wikipedia.org', { action: 'query', prop: 'pageprops', titles: hits.join('|'), format: 'json' }) : null;
+              const qids = Object.values(pages?.query?.pages ?? {}).map(p => p?.pageprops?.wikibase_item).filter(Boolean);
+              for (const qid of qids) {
+                const res = await fetch(`https://www.wikidata.org/wiki/Special:EntityData/${qid}.json`, { headers: { 'User-Agent': 'elfura-live-audit/1.0' }, signal: AbortSignal.timeout(15000) });
+                console.log(`[wikidata] ${qid} HTTP ${res.status}`);
+                const entity = (await res.json())?.entities?.[qid];
+                const tmdbId = Number(entity?.claims?.[property]?.[0]?.mainsnak?.datavalue?.value);
+                const labels = entity?.labels ?? {};
+                const label = labels.en?.value ?? qid;
+                const inception = entity?.claims?.P577?.[0]?.mainsnak?.datavalue?.value?.time ?? '';
+                console.log(`[wikidata] ${qid} | ${label} | inception=${inception.slice(1, 5) || '?'} | tmdb=${Number.isFinite(tmdbId) ? tmdbId : 'none'}`);
+                if (Number.isFinite(tmdbId)) {
+                  pick = { id: tmdbId, title: label, release_date: inception.replace(/^\+/, '') };
+                  if (!year || inception.includes(year)) break;
+                }
+              }
+            } catch (err) {
+              console.log(`::warning::wikipedia/wikidata fallback failed: ${err?.name ?? 'error'}`);
+            }
+          }
+          if (!pick) fail('no match; pass tmdb=<id> explicitly');
+          console.log(`[tmdb] selected ${pick.id} (${pick.title ?? pick.name})`);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `id=${pick.id}\n`);
+          EOF
+
+      - name: Self-test every adapter (candidates + timings)
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          ELFURA_SECRET: ci-live-audit-secret
+          ELFURA_SELF_TEST: '0'
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          ELFURA_RESOLVE_BUDGET_MS: '20000'
+          RESOLVE_TIMEOUT_MS: '20000'
+          TMDB_TIMEOUT_MS: '8000'
+        run: node scripts/source-selftest.mjs "${{ github.event.inputs.type || 'movie' }}" "${{ steps.tmdb.outputs.id }}" "${{ github.event.inputs.season || '1' }}" "${{ github.event.inputs.episode || '1' }}"
+
+      - name: Live relay-byte audit (all sources through the real relay)
+        continue-on-error: true
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: live-audit-only-not-a-production-secret
+          RELAY_MODE: hybrid
+          ELFURA_RESOLVE_BUDGET_MS: '25000'
+          RESOLVE_TIMEOUT_MS: '22000'
+          TMDB_TIMEOUT_MS: '8000'
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          AUDIT_TYPE: ${{ github.event.inputs.type || 'movie' }}
+          AUDIT_TMDB: ${{ steps.tmdb.outputs.id }}
+          AUDIT_TITLE: ${{ github.event.inputs.search || 'Ramayana' }}
+          AUDIT_SEASON: ${{ github.event.inputs.season || '1' }}
+          AUDIT_EPISODE: ${{ github.event.inputs.episode || '1' }}
+          AUDIT_SOURCES: source-1,source-2,source-3,source-4,combined
+          AUDIT_MAX_RESOLVE_MS: '30000'
+          AUDIT_REQUIRE_MULTI_LANG: '0'
+          AUDIT_REQUIRE_ALL_OPTIONS: '0'
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/live-audit-report.md
+        run: node backend/test/live-sources.mjs
+
+      - name: Upload live audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-title-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/live-audit-report.md
+          if-no-files-found: ignore
+
+      - name: Production health probe (which build is actually deployed)
+        run: |
+          for host in theogpiratebot.online embed.theogpiratebot.online; do
+            out=$(curl -sS -m 12 "https://$host/api/v1/health" 2>&1 || true)
+            echo "[health] $host -> $out"
+            echo "::notice title=ProdHealth::$host -> $(printf '%s' "$out" | head -c 500)"
+          done
+
+      - name: Install browser probe deps
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+
+      - name: Production embed probe (what viewers see right now)
+        continue-on-error: true
+        env:
+          TEST_PATH: ${{ (github.event.inputs.type || 'tv') == 'movie' && format('movie/{0}', steps.tmdb.outputs.id) || format('tv/{0}/{1}/{2}', steps.tmdb.outputs.id, github.event.inputs.season || '1', github.event.inputs.episode || '1') }}
+        run: node backend/test/production-playback-audit.mjs
+
+# Retrigger: embed probe instrumentation (12480d2).
+
+# Retrigger: per-poll failure flush (errs@N lines).
+
+# Retrigger: MSE caps + engine-failure codes for the stuck-startup case.
+
+# Retrigger: audio-rendition 404 must not hide the Multi-Audio lane.

@@ -22,6 +22,7 @@
 import type Hls from 'hls.js';
 import type { MediaPlayerClass, MediaInfo } from 'dashjs';
 import { dashHevcDefinitelyUnsupported } from './dash-codecs';
+import { hlsCodecSetIsHevcOnly, hlsHevcCodecMimeTypes, hlsHevcDefinitelyUnsupported } from './hls-codecs';
 import { playbackTimeouts } from './playback-timing';
 
 type HlsCtor = typeof Hls;
@@ -46,6 +47,7 @@ import {
   matchScore,
   providerVariantLanguage,
   savePreferredAudio,
+  trackLanguage,
   type AudioTrack,
 } from './audio';
 import { EventBus, PostMessageBridge, type CommandName, type EventName } from './events';
@@ -100,6 +102,8 @@ export interface SourceOption {
   qualityLabelsUnreliable?: boolean;
   fingerprint?: string;
   latencyHintMs?: number;
+  /** Backend has not confirmed this candidate reachable; it remains a fallback. */
+  livenessUnverified?: boolean;
   /** Backend-confirmed anime lane, with reachable manifest. */
   animePriority?: boolean;
   /** Anime lane not confirmed reachable by the liveness probe. */
@@ -111,6 +115,8 @@ export interface SourceOption {
    * contradictory measured language still wins.
    */
   claimedAudioLang?: string;
+  /** Provider-declared language list for display only; not evidence of selectable tracks. */
+  claimedAudioLangs?: string[];
   /**
    * Whole-stream size measured by the backend, in bytes. Present when the
    * backend reached a real segment; absent means nobody measured this stream,
@@ -231,6 +237,43 @@ interface DashExtras {
   extend?(name: string, factory: () => unknown, override?: boolean): void;
 }
 
+/**
+ * Static HLS engine config. `startHintSec` resumes at the saved position so a
+ * source/language re-attach buffers around the resume point instead of second 0
+ * (which the UI then discards on the restore seek — double buffering). -1 keeps
+ * hls.js's default (live edge / playlist start for VOD).
+ */
+export function hlsEngineConfig(
+  timeouts: { manifest: number; level: number; fragment: number },
+  startHintSec?: number,
+): {
+  enableWorker: boolean;
+  capLevelToPlayerSize: boolean;
+  abrEwmaDefaultEstimate: number;
+  backBufferLength: number;
+  maxBufferLength: number;
+  maxMaxBufferLength: number;
+  startFragPrefetch: boolean;
+  startPosition: number;
+  manifestLoadingTimeOut: number;
+  levelLoadingTimeOut: number;
+  fragLoadingTimeOut: number;
+} {
+  return {
+    enableWorker: true,
+    capLevelToPlayerSize: true,
+    abrEwmaDefaultEstimate: 1_200_000,
+    backBufferLength: 60,
+    maxBufferLength: 18,
+    maxMaxBufferLength: 45,
+    startFragPrefetch: true,
+    startPosition: startHintSec && Number.isFinite(startHintSec) ? startHintSec : -1,
+    manifestLoadingTimeOut: timeouts.manifest,
+    levelLoadingTimeOut: timeouts.level,
+    fragLoadingTimeOut: timeouts.fragment,
+  };
+}
+
 export class ElfuraPlayer {
   readonly sessionId = Math.random().toString(36).slice(2, 10);
   readonly bus = new EventBus();
@@ -248,7 +291,7 @@ export class ElfuraPlayer {
 
   private sources: SourceOption[] = [];
   // Generic source groups supplied by the backend; fallback supports older servers.
-  private sourceGroups: string[] = ['source-1', 'source-2', 'source-3', 'source-4'];
+  private sourceGroups: string[] = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
   private pendingSourceGroups: string[] = [];
   private lateHydrationToken = 0;
   private currentSource: SourceOption | null = null;
@@ -294,6 +337,19 @@ export class ElfuraPlayer {
 
   private fatalCount = 0;
   private engineLoadSeq = 0;
+  /** Set when a language search dead-ends (nothing verified, and restoring a
+   * fallback does not prove the requested language either). Without this,
+   * every lane death re-ran the full language gauntlet — sequential engine
+   * probes, 4-12 s each — which is the "keeps switching like all of them are
+   * failing" churn when lanes merely answer slowly. Plain (language-ranked)
+   * failover takes over for the rest of the episode. Cleared by a user
+   * gesture (setSource) or a verified language selection. */
+  private languageSearchDeadended = false;
+  /** Wall-clock of the last sign of life from the startup attempt: engine load,
+   * probe or language search. The startup deadline uses this to tell a wedged
+   * attempt (nothing has happened for a long time) from a healthy failover
+   * chain (lanes are loading one after another, 10-25 s each). */
+  private attemptPulseAt = 0;
   private initialAudioApplied = false;
   private desiredAudioLang: string | null = null;
   private audioSearchSeq = 0;
@@ -311,7 +367,7 @@ export class ElfuraPlayer {
   private resolveAbort: AbortController | null = null;
   private exhaustedRecoveryAttempted = false;
   private exhaustedRecoveryInFlight = false;
-  private hevcSupportedCache: boolean | null = null;
+  private codecSupportCache = new Map<string, boolean>();
   private destroyed = false;
 
   constructor(options: ElfuraPlayerOptions = {}, search = window.location.search) {
@@ -435,6 +491,18 @@ export class ElfuraPlayer {
     if (!silent) this.emit('error', { code: 'all-sources-failed', message: 'Playback did not start in time' });
   }
 
+  /** True while the current startup attempt still shows signs of life.
+   * A healthy attempt cycles through engine lanes every 10-25 s (startup
+   * watchdog, language probes), so a recent attempt pulse, an in-flight
+   * probe/search or a recovery sweep means the deadline must not cancel it —
+   * only a genuinely wedged attempt earns the hard stop. */
+  startupAttemptAlive(): boolean {
+    if (this.video.readyState >= 2) return true;
+    if (this.activeProbe) return true;
+    if (this.exhaustedRecoveryInFlight) return true;
+    return Date.now() - this.attemptPulseAt <= 25_000;
+  }
+
   /**
    * Mint a fresh playback token for this document.
    *
@@ -509,6 +577,7 @@ export class ElfuraPlayer {
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
     this.manualSourceGroup = opt.sourceId;
+    this.languageSearchDeadended = false;
     const optionAudioLang = sourceSingleAudioLang(opt);
     if (canonLang(optionAudioLang) !== 'und') {
       this.desiredAudioLang = canonLang(optionAudioLang);
@@ -542,8 +611,14 @@ export class ElfuraPlayer {
   private recordDiscoveredAudioLangs(opt: SourceOption, langs: string[]): void {
     if (!langs.length) return;
     const fp = opt.fingerprint;
-    for (const s of this.sources) {
-      if (s.id !== opt.id && (!fp || s.fingerprint !== fp)) continue;
+    // `primary` and `sources[]` are separately decoded JSON objects. Keep the
+    // active object and its list entry in sync or mergeNativeAudio can still
+    // treat a just-discovered multi-audio stream as a single-language source.
+    const targets = new Set<SourceOption>([opt]);
+    for (const source of this.sources) {
+      if (source.id === opt.id || (fp && source.fingerprint === fp)) targets.add(source);
+    }
+    for (const s of targets) {
       if (langs.length > 1 || s.multiAudio) {
         const merged = [...(s.availableAudioLangs ?? [])];
         for (const code of langs) {
@@ -590,11 +665,13 @@ export class ElfuraPlayer {
           (s.claimedAudioLang && matchScore(lang, s.claimedAudioLang) >= 0) ||
           (s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0) ||
           (s.audioTracks ?? []).some((a) => matchScore(lang, a.lang) >= 0);
-        // Keep Multi-Audio streams whose internal tracks haven't been ruled out right in Tier 0
-        // so fast Multi-Audio servers rank by true speed alongside direct language servers!
-        if (hasConfirmedMatch || s.multiAudio) return 0;
-        return 2;
+        const unverified = Boolean(s.livenessUnverified || s.animeUnverified);
+        // Keep confidence ahead of language labels: matching unknown lanes remain
+        // selectable, but behind confirmed lanes (including a known-language fallback).
+        if (hasConfirmedMatch || s.multiAudio) return unverified ? 4 : 0;
+        return unverified ? 6 : 2;
       }
+      if (s.livenessUnverified || s.animeUnverified) return 4;
       if (s.multiAudio || s.animePriority) return 0;
       const c = canonLang(sourceSingleAudioLang(s));
       if (c === 'und' || c === 'en') return 0;
@@ -604,7 +681,8 @@ export class ElfuraPlayer {
     this.sources.sort((a, b) => {
       const tDiff = tierFor(a) - tierFor(b);
       if (tDiff !== 0) return tDiff;
-      const unverifiedDiff = Number(Boolean(a.animeUnverified)) - Number(Boolean(b.animeUnverified));
+      const unverifiedDiff = Number(Boolean(a.livenessUnverified || a.animeUnverified)) -
+        Number(Boolean(b.livenessUnverified || b.animeUnverified));
       if (unverifiedDiff !== 0) return unverifiedDiff;
       const animeDiff = Number(Boolean(b.animePriority)) - Number(Boolean(a.animePriority));
       if (animeDiff !== 0) return animeDiff;
@@ -634,9 +712,11 @@ export class ElfuraPlayer {
           (s.claimedAudioLang && matchScore(lang, s.claimedAudioLang) >= 0) ||
           (s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0) ||
           (s.audioTracks ?? []).some((a) => matchScore(lang, a.lang) >= 0);
-        if (hasConfirmedMatch || s.multiAudio) return 0;
-        return 2;
+        const unverified = Boolean(s.livenessUnverified || s.animeUnverified);
+        if (hasConfirmedMatch || s.multiAudio) return unverified ? 4 : 0;
+        return unverified ? 6 : 2;
       }
+      if (s.livenessUnverified || s.animeUnverified) return 4;
       if (s.multiAudio || s.animePriority) return 0;
       const c = canonLang(sourceSingleAudioLang(s));
       if (c === 'und' || c === 'en') return 0;
@@ -645,7 +725,8 @@ export class ElfuraPlayer {
     this.sources.sort((a, b) => {
       const tDiff = tierFor(a) - tierFor(b);
       if (tDiff !== 0) return tDiff;
-      const unverifiedDiff = Number(Boolean(a.animeUnverified)) - Number(Boolean(b.animeUnverified));
+      const unverifiedDiff = Number(Boolean(a.livenessUnverified || a.animeUnverified)) -
+        Number(Boolean(b.livenessUnverified || b.animeUnverified));
       if (unverifiedDiff !== 0) return unverifiedDiff;
       const animeDiff = Number(Boolean(b.animePriority)) - Number(Boolean(a.animePriority));
       if (animeDiff !== 0) return animeDiff;
@@ -659,10 +740,29 @@ export class ElfuraPlayer {
     });
   }
 
+  /** Find a language-matching option safe to open without another probe. */
+  private findLivenessVerifiedLanguageMatch(preferredLang: string): SourceOption | null {
+    return this.sources.find(s =>
+      !s.livenessUnverified && !s.animeUnverified &&
+      ((s.audioLang && matchScore(preferredLang, s.audioLang) >= 0) ||
+        (s.claimedAudioLang && matchScore(preferredLang, s.claimedAudioLang) >= 0) ||
+        (s.availableAudioLangs ?? []).some(lang => matchScore(preferredLang, lang) >= 0) ||
+        (s.audioTracks ?? []).some(track => matchScore(preferredLang, track.lang) >= 0)),
+    ) ?? null;
+  }
+
   /** Merge later verified evidence for the same provider and fingerprint. */
   private mergeSourceEvidence(existing: SourceOption, candidate: SourceOption): boolean {
     if (existing.sourceId !== candidate.sourceId) return false;
     let changed = false;
+    if (existing.livenessUnverified && !candidate.livenessUnverified) {
+      delete existing.livenessUnverified;
+      changed = true;
+    }
+    if (existing.animeUnverified && !candidate.animeUnverified) {
+      delete existing.animeUnverified;
+      changed = true;
+    }
     if (candidate.animePriority && !existing.animePriority) {
       existing.animePriority = true;
       delete existing.animeUnverified;
@@ -672,11 +772,29 @@ export class ElfuraPlayer {
       existing.multiAudio = true;
       existing.availableAudioLangs = candidate.availableAudioLangs;
       existing.audioLang = undefined;
+      existing.claimedAudioLang = undefined;
+      existing.claimedAudioLangs = undefined;
       existing.label = candidate.label;
       changed = true;
+    } else if (existing.multiAudio && candidate.multiAudio) {
+      // Already flagged multiAudio: the first wave often cannot measure the
+      // track list yet and the second wave carries it. Adopt the UNION of the
+      // measured lists — a same-length swap must not drop the new evidence
+      // either — because this is how the player learns the lane speaks Hindi.
+      const previous = existing.availableAudioLangs ?? [];
+      const union = [...new Set([...previous, ...(candidate.availableAudioLangs ?? [])])];
+      if (union.length !== previous.length) {
+        existing.availableAudioLangs = union;
+        changed = true;
+      }
+      if ((candidate.audioTracks?.length ?? 0) > (existing.audioTracks?.length ?? 0)) {
+        existing.audioTracks = candidate.audioTracks;
+        changed = true;
+      }
     } else if (!existing.multiAudio && canonLang(sourceSingleAudioLang(existing)) === 'und' && candidate.audioLang && candidate.audioLang !== 'und') {
       existing.audioLang = candidate.audioLang;
       existing.availableAudioLangs = candidate.availableAudioLangs;
+      existing.claimedAudioLangs = undefined;
       existing.label = candidate.label;
       changed = true;
     }
@@ -694,7 +812,11 @@ export class ElfuraPlayer {
   private scheduleLateSourceHydration(resolveOption: (opt: SourceOption) => SourceOption, partialUpdates = false, allowFallback = true): void {
     const token = ++this.lateHydrationToken;
     const cfg = this.input.config;
-    const delays = partialUpdates ? [1_200, 2_600, 5_000, 4_500, 5_000] : [1_200, 2_600, 5_000];
+    // Poll soon and often: providers are fast, so a source that finished discovery
+    // a moment after the first response must reach the picker within a second —
+    // not at +1.2 s and then not again until +2.6 s. The server memoizes unchanged
+    // waves (10 s TTL, revision-tagged), so denser polls are mostly cache hits.
+    const delays = partialUpdates ? [700, 1_200, 1_600, 2_200, 3_200, 5_000, 7_000, 9_000] : [800, 1_600, 3_000];
     let lastFailed = false;
     const run = async (attempt: number): Promise<void> => {
       if (token !== this.lateHydrationToken || this.destroyed) return;
@@ -710,7 +832,7 @@ export class ElfuraPlayer {
         url.searchParams.set('type', mediaType);
         url.searchParams.set('tmdb', String(cfg.tmdb));
         if (cfg.anilist) url.searchParams.set('anilist', String(cfg.anilist));
-        if (cfg.anilist && cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
+        if (cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
         if (mediaType === 'tv') {
           url.searchParams.set('s', String(cfg.season ?? 1));
           url.searchParams.set('e', String(cfg.episode ?? 1));
@@ -728,7 +850,7 @@ export class ElfuraPlayer {
         if (cfg.pltoken && cfg.nonce && typeof globalThis.crypto?.subtle?.decrypt === 'function') {
           headers['X-Elfura-Envelope'] = '1';
         }
-        const res = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(fallback ? 15_000 : 10_000) });
+        const res = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(fallback ? 20_000 : 10_000) });
         // An early late-join can legitimately be empty (404), or a resolver can
         // be temporarily unavailable. Keep the bounded retries instead of
         // permanently dropping slower sources after the first miss.
@@ -743,12 +865,36 @@ export class ElfuraPlayer {
         const ids = new Set(this.sources.map((source) => source.id));
         const fingerprints = new Set(this.sources.map((source) => source.fingerprint).filter(Boolean));
         let added = 0;
+        // Evidence merges (same fingerprint, richer metadata) refresh UI lists,
+        // but they must never blindly re-fire the language auto-switch: every
+        // poll re-announces known fingerprints, so treating merges as "new" used
+        // to restart the Hindi probe cycle on every late poll — tearing down the
+        // playing engine and resurfacing the failure toast, forever. A merge may
+        // only re-fire the switch when it is what MADE the lane carry the
+        // requested language for the first time (e.g. the second wave measured
+        // availableAudioLangs on a lane that used to be an unverified multi).
+        let pushed = 0;
+        const pushedOptions: SourceOption[] = [];
+        let languageEvidenceArrived = false;
+        const wantedLang = this.desiredAudioLang;
+        const carriesWanted = (s: SourceOption): boolean =>
+          (!!wantedLang && (
+            (s.audioLang && matchScore(wantedLang, s.audioLang) >= 0) ||
+            (s.claimedAudioLang && matchScore(wantedLang, s.claimedAudioLang) >= 0) ||
+            (s.availableAudioLangs ?? []).some(lang => matchScore(wantedLang, lang) >= 0) ||
+            (s.audioTracks ?? []).some(track => matchScore(wantedLang, track.lang) >= 0)));
         for (const candidate of payload.sources ?? []) {
           if (!candidate?.url) continue;
           if (candidate.fingerprint && this.failedFingerprints.has(candidate.fingerprint)) continue;
           if (candidate.fingerprint && fingerprints.has(candidate.fingerprint)) {
             const existing = this.sources.find(source => source.fingerprint === candidate.fingerprint);
-            if (existing && this.mergeSourceEvidence(existing, candidate)) added += 1;
+            if (existing) {
+              const before = carriesWanted(existing);
+              if (this.mergeSourceEvidence(existing, candidate)) {
+                added += 1;
+                if (!before && carriesWanted(existing)) languageEvidenceArrived = true;
+              }
+            }
             continue;
           }
           if (!candidate.fingerprint && this.failedSourceIds.has(candidate.id)) continue;
@@ -760,6 +906,8 @@ export class ElfuraPlayer {
           if (option.fingerprint) fingerprints.add(option.fingerprint);
           this.sources.push(option);
           added += 1;
+          pushed += 1;
+          pushedOptions.push(option);
         }
         this.pendingSourceGroups = (payload.pendingSources ?? []).filter((id) => typeof id === 'string');
         if (added) {
@@ -772,18 +920,52 @@ export class ElfuraPlayer {
           // surface, and playback must not be disturbed by a list refresh.
           this.sortSourcesForDisplay(this.desiredAudioLang ?? this.currentAudio?.lang ?? null);
           this.emit('sourcesUpdated', this.sources);
-          // Match the existing recovery behavior: only a confirmed language
-          // can satisfy an explicit preference, never a provider SUB/DUB hint.
-          const wanted = this.desiredAudioLang;
-          const currentMatches = !!wanted && (
-            (this.currentAudio?.kind === 'native' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
-            (!!this.currentSource && !this.currentSource.multiAudio &&
-              matchScore(wanted, sourceSingleAudioLang(this.currentSource)) >= 0));
-          if (wanted && wanted !== 'und' && !currentMatches && this.sources.some(s =>
-              (s.audioLang && matchScore(wanted, s.audioLang) >= 0) ||
-              (s.claimedAudioLang && matchScore(wanted, s.claimedAudioLang) >= 0) ||
-              (s.availableAudioLangs ?? []).some(lang => matchScore(wanted, lang) >= 0))) {
-            void this.setAudio(wanted);
+        }
+        // The desired language may only auto-switch when a new carrier candidate
+        // was pushed, or when merged evidence just made a lane carry the
+        // requested language for the first time. Bare re-announcements of known
+        // fingerprints must not re-fire the switch.
+        const wanted = this.desiredAudioLang;
+        if (pushed > 0 || languageEvidenceArrived) {
+          if (wanted && wanted !== 'und') {
+            // Match the existing recovery behavior: only a confirmed language
+            // can satisfy an explicit preference, never a provider SUB/DUB hint.
+            const currentMatches = (
+              (this.currentAudio?.kind === 'native' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
+              (this.currentAudio?.kind === 'external' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
+              (!!this.currentSource && !this.currentSource.multiAudio &&
+                matchScore(wanted, sourceSingleAudioLang(this.currentSource)) >= 0));
+            if (!currentMatches && this.sources.some(s =>
+                carriesWanted(s) ||
+                // A multi-audio lane is always a language carrier candidate; the
+                // engine probe verifies it before the switch is announced.
+                s.multiAudio)) {
+              void this.setAudio(wanted);
+            }
+          }
+        }
+        // A lane that arrives late can be exactly what an exhausted startup was
+        // waiting for. When nothing is currently playable — playback never began,
+        // or every lane failed and recovery found nothing — an arrival must be
+        // played, not merely appended to the picker. A live attempt or a manual
+        // pick is never displaced by a background poll.
+        if (pushedOptions.length && !this.destroyed) {
+          const active = this.currentSource;
+          const nothingPlaying = !!this.video && this.video.readyState < 2 &&
+            (!active || this.isCandidateFailed(active)) &&
+            !this.manualSourceGroup &&
+            !this.activeProbe &&
+            !this.exhaustedRecoveryInFlight;
+          if (nothingPlaying) {
+            const next = [...pushedOptions]
+              .filter(option => !this.isCandidateFailed(option))
+              .sort((a, b) =>
+                Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
+                Number(!!b.multiAudio) - Number(!!a.multiAudio))[0];
+            if (next) {
+              this.attemptPulseAt = Date.now();
+              void this.activateSourceOption(next, false);
+            }
           }
         }
         if (fallback) {
@@ -948,40 +1130,58 @@ export class ElfuraPlayer {
     }
   }
 
-  private supportsHevc(): boolean {
-    if (this.hevcSupportedCache !== null) return this.hevcSupportedCache;
+  /**
+   * Probe the engine that will actually play the stream. hls.js/dash.js use
+   * MediaSource; `canPlayType` is only authoritative for native playback and
+   * must not override an MSE rejection (which caused hls.js to reject hvc1).
+   * Unknown capability stays eligible.
+   */
+  private supportsMimeType(mime: string, engine: 'mse' | 'native' = 'mse'): boolean {
     try {
-      const ms = (globalThis as unknown as { MediaSource?: { isTypeSupported?: (t: string) => boolean } }).MediaSource;
-      if (ms && typeof ms.isTypeSupported === 'function') {
-        const ok =
-          ms.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
-          ms.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"') ||
-          Boolean(this.video.canPlayType?.('video/mp4; codecs="hvc1.1.6.L93.B0"'));
-        this.hevcSupportedCache = ok;
-        return ok;
+      if (engine === 'native') {
+        return typeof this.video.canPlayType === 'function'
+          ? Boolean(this.video.canPlayType(mime))
+          : true;
       }
-      if (typeof this.video.canPlayType === 'function') {
-        const nativeHls = this.video.canPlayType('application/vnd.apple.mpegurl');
-        if (nativeHls) {
-          const ok = Boolean(this.video.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"'));
-          this.hevcSupportedCache = ok;
-          return ok;
-        }
-      }
+      const globals = globalThis as unknown as {
+        MediaSource?: { isTypeSupported?: (t: string) => boolean };
+        ManagedMediaSource?: { isTypeSupported?: (t: string) => boolean };
+        WebKitMediaSource?: { isTypeSupported?: (t: string) => boolean };
+      };
+      // hls.js prefers standard MSE, then ManagedMediaSource when standard MSE
+      // is absent, then WebKitMediaSource. Match that same capability surface.
+      const ms = globals.MediaSource ?? globals.ManagedMediaSource ?? globals.WebKitMediaSource;
+      if (ms && typeof ms.isTypeSupported === 'function') return ms.isTypeSupported(mime);
     } catch {
-      /* ignore capability probe failure */
+      /* capability APIs can be absent or throw; preserve the candidate */
+      return true;
     }
-    this.hevcSupportedCache = true;
     return true;
   }
 
+  private supportsHlsMimeType(mime: string): boolean {
+    const Hls = this.HlsClass;
+    const nativeHlsOnly = Hls && !Hls.isSupported() &&
+      typeof this.video.canPlayType === 'function' &&
+      Boolean(this.video.canPlayType('application/vnd.apple.mpegurl'));
+    return this.supportsMimeType(mime, nativeHlsOnly ? 'native' : 'mse');
+  }
+
+  private supportsHevc(codecSet: string): boolean {
+    const key = codecSet.trim().toLowerCase();
+    if (!key) return true;
+    const cached = this.codecSupportCache.get(key);
+    if (cached !== undefined) return cached;
+    const mimes = hlsHevcCodecMimeTypes(codecSet);
+    const supported = !mimes || mimes.every(mime => this.supportsMimeType(mime, 'mse'));
+    this.codecSupportCache.set(key, supported);
+    return supported;
+  }
+
   private dashHasDefinitelyUnsupportedHevc(manifest: string): boolean {
-    if (this.supportsHevc()) return false;
-    const ms = (globalThis as unknown as { MediaSource?: { isTypeSupported?: (t: string) => boolean } }).MediaSource;
-    if (!ms || typeof ms.isTypeSupported !== 'function' || typeof this.video.canPlayType !== 'function') return false;
-    return dashHevcDefinitelyUnsupported(manifest, mime =>
-      ms.isTypeSupported!(mime) || Boolean(this.video.canPlayType(mime)),
-    );
+    // Test exact advertised codecs against MSE; `canPlayType` is unrelated to
+    // the SourceBuffers that dash.js creates.
+    return dashHevcDefinitelyUnsupported(manifest, mime => this.supportsMimeType(mime, 'mse'));
   }
 
   /** 0 = multi-quality ABR ladder, 1 = known single quality, 2 = unknown quality. */
@@ -1079,12 +1279,9 @@ export class ElfuraPlayer {
       const lines = text.split(/\r?\n/);
       const streamInfLines = lines.filter((l) => /^#EXT-X-STREAM-INF\b/i.test(l.trim()));
 
-      // Reject HEVC-only streams before attaching hls.js when the device/browser MSE lacks HEVC hardware decode
-      if (
-        streamInfLines.length > 0 &&
-        streamInfLines.every((l) => /\bCODECS="[^"]*\b(?:hvc1|hev1)\b/i.test(l)) &&
-        !this.supportsHevc()
-      ) {
+      // Check the exact advertised profile and audio/video codec set. A generic
+      // HEVC profile may probe true while this stream's profile is unsupported.
+      if (hlsHevcDefinitelyUnsupported(text, mime => this.supportsHlsMimeType(mime))) {
         return { ok: false, loadFailed: true, rttMs: rtt };
       }
 
@@ -1331,6 +1528,7 @@ export class ElfuraPlayer {
     this.resolveAbort?.abort();
     const controller = new AbortController();
     this.resolveAbort = controller;
+    this.languageSearchDeadended = false;
     const generation = ++this.resolveGeneration;
     const fetchForRecovery = globalThis.fetch.bind(globalThis);
     const isCurrent = () => !this.destroyed && this.resolveGeneration === generation && !controller.signal.aborted;
@@ -1381,7 +1579,7 @@ export class ElfuraPlayer {
       apiUrl.searchParams.set('type', cfg.mediaType || (cfg.anilist ? 'tv' : 'movie'));
       apiUrl.searchParams.set('tmdb', String(cfg.tmdb));
       if (cfg.anilist) apiUrl.searchParams.set('anilist', String(cfg.anilist));
-      if (cfg.anilist && cfg.anilistEpisode !== undefined) apiUrl.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
+      if (cfg.anilistEpisode !== undefined) apiUrl.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
       if ((cfg.mediaType || (cfg.anilist ? 'tv' : 'movie')) === 'tv') {
         apiUrl.searchParams.set('s', String(cfg.season ?? 1));
         apiUrl.searchParams.set('e', String(cfg.episode ?? 1));
@@ -1399,7 +1597,7 @@ export class ElfuraPlayer {
         headers['X-Elfura-Envelope'] = '1';
       }
 
-      let res = await fetch(apiUrl.toString(), { headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) });
+      let res = await fetch(apiUrl.toString(), { headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]) });
       if (!isCurrent()) return;
 
       // An embedded player carries a token minted when the DOCUMENT was served.
@@ -1418,7 +1616,7 @@ export class ElfuraPlayer {
           if (canOpenEnvelope) retryHeaders['X-Elfura-Envelope'] = '1';
           res = await fetch(apiUrl.toString(), {
             headers: retryHeaders,
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
           });
           if (!isCurrent()) return;
         }
@@ -1479,7 +1677,7 @@ export class ElfuraPlayer {
       if (Array.isArray(data.sourceGroups)) {
         this.sourceGroups = [...new Set(data.sourceGroups.filter((id): id is string => typeof id === 'string' && /^source-[1-9]\d{0,3}$/.test(id)))].slice(0, 32);
       } else {
-        this.sourceGroups = ['source-1', 'source-2', 'source-3', 'source-4'];
+        this.sourceGroups = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
       }
       if (data.media) {
         const previousMedia = this.mediaInfo;
@@ -1679,12 +1877,10 @@ export class ElfuraPlayer {
         // and DASH select the desired rendition when their tracks arrive.
         this.initialAudioApplied = true;
         this.desiredAudioLang = canonLang(effectiveBootLang);
-        const matches = (s: SourceOption) =>
-          (s.audioLang && matchScore(effectiveBootLang, s.audioLang) >= 0) ||
-          (s.claimedAudioLang && matchScore(effectiveBootLang, s.claimedAudioLang) >= 0) ||
-          (s.availableAudioLangs ?? []).some((lang) => matchScore(effectiveBootLang, lang) >= 0) ||
-          (s.audioTracks ?? []).some((track) => matchScore(effectiveBootLang, track.lang) >= 0);
-        const languageMatch = this.sources.find(matches) ?? null;
+        // A language claim on an unverified lane is not enough to displace the
+        // backend's confirmed fallback. It stays available for the bounded
+        // setAudio probe below rather than being opened blindly here.
+        const languageMatch = this.findLivenessVerifiedLanguageMatch(effectiveBootLang);
         const initial = languageMatch ?? data.primary ?? this.sources[0];
         await this.activateSourceOption(initial, false);
         // An explicit/stored language request may have no row-level label in the
@@ -1725,7 +1921,10 @@ export class ElfuraPlayer {
 
     const engineHint = opt.type === 'mp4' ? 'native' : opt.type;
     const loadSeq = this.engineLoadSeq + 1;
-    await this.load(opt.url, engineHint);
+    // Starting the new engine at the saved position avoids buffering from
+    // second 0 and then discarding that buffer on the seek — the difference
+    // between an abrupt reload and a seamless resume.
+    await this.load(opt.url, engineHint, prevTime > 0.5 ? prevTime : undefined);
     if (this.destroyed || episodeGeneration !== this.episodeGeneration || loadSeq !== this.engineLoadSeq) return;
 
     if (prevTime > 0.5) {
@@ -1750,7 +1949,8 @@ export class ElfuraPlayer {
     });
   }
 
-  async load(url: string, typeHint?: string): Promise<void> {
+  async load(url: string, typeHint?: string, startHintSec?: number): Promise<void> {
+    this.attemptPulseAt = Date.now();
     const kind = (typeHint ?? this.input.config.type ?? 'auto') as string;
     const mappedKind = kind === 'mp4' ? 'native' : kind;
     const engine: EngineKind =
@@ -1775,11 +1975,12 @@ export class ElfuraPlayer {
 
     this.armStartupWatchdog(this.currentSource?.id);
     const onEngineError = () => {
-      if (!this.destroyed && loadSeq === this.engineLoadSeq) this.handleFatal('engine-load', url, true);
+      if (!this.destroyed && loadSeq === this.engineLoadSeq) this.handleFatal('engine-load', true);
     };
-    if (engine === 'hls') void this.loadHls(url, loadSeq).catch(onEngineError);
-    else if (engine === 'dash') void this.loadDash(url, loadSeq).catch(onEngineError);
-    else this.loadNative(url);
+    const startHint = Number.isFinite(startHintSec) && (startHintSec as number) > 0 ? (startHintSec as number) : undefined;
+    if (engine === 'hls') void this.loadHls(url, loadSeq, startHint).catch(onEngineError);
+    else if (engine === 'dash') void this.loadDash(url, loadSeq, startHint).catch(onEngineError);
+    else this.loadNative(url, loadSeq, startHint);
 
     this.applyInitialPrefs();
   }
@@ -1819,10 +2020,10 @@ export class ElfuraPlayer {
 
   private dashAudioLang(track: MediaInfo | null | undefined): string {
     if (!track) return 'und';
-    const declared = canonLang(track.lang);
+    const declared = trackLanguage(track.lang);
     if (declared !== 'und') return declared;
     for (const label of track.labels ?? []) {
-      const fromLabel = canonLang(String(label.text ?? ''));
+      const fromLabel = trackLanguage(undefined, String(label.text ?? ''));
       if (fromLabel !== 'und') return fromLabel;
     }
     return 'und';
@@ -2056,12 +2257,42 @@ export class ElfuraPlayer {
    * restoring playback and displaying:
    *   `Sorry, we searched all sources yet didn't find it in "<Language>"`
    */
-  private async searchRawSourcesForLanguage(
+  /** In-flight de-dup: at boot the explicit language probe can be triggered
+   * twice (once from applyInitialAudio inside load(), once from the boot
+   * flow) and late polls can overlap it too. Join the running search for the
+   * same language instead of stacking a second engine-teardown storm. */
+  private audioSearchInflight?: Map<string, Promise<boolean>>;
+
+  private searchRawSourcesForLanguage(
+    targetLang: string,
+    displayLabel: string,
+    excludeIds = new Set<string>(),
+  ): Promise<boolean> {
+    const inflight = this.audioSearchInflight ??= new Map();
+    const running = inflight.get(targetLang);
+    if (running) return running;
+    let tracked!: Promise<boolean>;
+    tracked = (async () => {
+      try {
+        return await this.searchRawSourcesForLanguageImpl(targetLang, displayLabel, excludeIds);
+      } finally {
+        if (inflight.get(targetLang) === tracked) {
+          inflight.delete(targetLang);
+        }
+      }
+    })();
+    inflight.set(targetLang, tracked);
+    return tracked;
+  }
+
+  private async searchRawSourcesForLanguageImpl(
     targetLang: string,
     displayLabel: string,
     excludeIds = new Set<string>(),
   ): Promise<boolean> {
     const seq = ++this.audioSearchSeq;
+    this.attemptPulseAt = Date.now();
+    this.languageSearchDeadended = false;
     const prevWorkingSource =
       this.currentSource && !this.isCandidateFailed(this.currentSource) && !excludeIds.has(this.currentSource.id)
         ? this.currentSource
@@ -2109,6 +2340,7 @@ export class ElfuraPlayer {
 
     const finalizeChosenCandidate = (cand: SourceOption): boolean => {
       this.shell.dataset.buffering = 'false';
+      this.languageSearchDeadended = false;
       if (this.manualSourceGroup && cand.sourceId !== this.manualSourceGroup) this.manualSourceGroup = null;
       if (targetLang && targetLang !== 'und' && !providerVariantLanguage(cand)) {
         this.recordDiscoveredAudioLangs(cand, [targetLang]);
@@ -2168,6 +2400,10 @@ export class ElfuraPlayer {
 
     const rejectedFingerprints = new Set<string>();
     const triedEngineIds = new Set<string>();
+    // Every lane this search attached (i.e. whose engine was torn down to
+    // verify the language) must be reloaded if it ends up as the fallback —
+    // otherwise the <video> element is left on a dead engine with no src event.
+    const attachedViaProbe = new Set<string>();
 
     // Phase A: race each manually selected provider family first, then allow
     // cross-provider fallback. Within either tier the fastest candidates win.
@@ -2197,6 +2433,7 @@ export class ElfuraPlayer {
         if (!wave.length) continue;
 
         const { winners, failed, rejected } = await this.raceCandidatesBatch(wave, targetLang);
+        this.attemptPulseAt = Date.now();
         if (this.destroyed || this.audioSearchSeq !== seq) return false;
 
         for (const failedOption of failed) this.markCandidateFailed(failedOption);
@@ -2213,7 +2450,8 @@ export class ElfuraPlayer {
             if (fp && rejectedFingerprints.has(fp)) continue;
 
             triedEngineIds.add(winner.id);
-            const attachRes = await this.probeRawCandidateForLanguage(winner, targetLang, seq);
+            attachedViaProbe.add(winner.id);
+            const attachRes = await this.probeRawCandidateForLanguage(winner, targetLang, seq, savedTime > 0.5 ? savedTime : undefined);
             if (this.destroyed || this.audioSearchSeq !== seq) return false;
             if (attachRes.ok) {
               if (finalizeChosenCandidate(winner)) return true;
@@ -2238,7 +2476,8 @@ export class ElfuraPlayer {
           if (candidate.fingerprint && rejectedFingerprints.has(candidate.fingerprint)) continue;
 
           triedEngineIds.add(candidate.id);
-          const result = await this.probeRawCandidateForLanguage(candidate, targetLang, seq);
+          attachedViaProbe.add(candidate.id);
+          const result = await this.probeRawCandidateForLanguage(candidate, targetLang, seq, savedTime > 0.5 ? savedTime : undefined);
           if (this.destroyed || this.audioSearchSeq !== seq) return false;
           if (result.ok) {
             if (finalizeChosenCandidate(candidate)) return true;
@@ -2258,7 +2497,8 @@ export class ElfuraPlayer {
       if (triedEngineIds.has(cand.id) || this.isCandidateFailed(cand)) continue;
       if (cand.fingerprint && rejectedFingerprints.has(cand.fingerprint)) continue;
 
-      const probeResult = await this.probeRawCandidateForLanguage(cand, targetLang, seq);
+      attachedViaProbe.add(cand.id);
+      const probeResult = await this.probeRawCandidateForLanguage(cand, targetLang, seq, savedTime > 0.5 ? savedTime : undefined);
       if (this.destroyed || this.audioSearchSeq !== seq) return false;
 
       if (probeResult.ok) {
@@ -2279,6 +2519,10 @@ export class ElfuraPlayer {
     // still reflects the fallback stream, while a later manual server pick or
     // late source discovery can retry this language instead of forgetting it.
     this.activeProbe = null;
+    // This episode of searching found nothing for the requested language.
+    // Re-running the full gauntlet on every subsequent lane failure is the
+    // "switching forever" churn; failover takes the plain language-ranked path.
+    this.languageSearchDeadended = true;
 
     const cleanName = displayLabel || languageLabel(targetLang);
     const unavailableMessage = `Sorry, we searched all sources yet didn't find it in "${cleanName}"`;
@@ -2293,7 +2537,15 @@ export class ElfuraPlayer {
       this.recoverExhaustedSources();
     }
 
-    if (fallbackOpt && (this.currentSource?.id !== fallbackOpt.id || (this.currentSource && this.isCandidateFailed(this.currentSource)))) {
+    const fallbackNeedsReload =
+      fallbackOpt &&
+      (fallbackOpt.id !== this.currentSource?.id ||
+        this.isCandidateFailed(this.currentSource!) ||
+        // The probe tore this lane down; it cannot be resumed with a pause/play emit.
+        attachedViaProbe.has(fallbackOpt.id));
+    if (fallbackOpt && fallbackNeedsReload) {
+      // Do not clear the buffering flag here: the engine needs to re-attach,
+      // and the UI flips it off on the real 'playing' event.
       await this.activateSourceOption(fallbackOpt, savedTime > 0.5);
       if (savedTime > 0.5 && wasPlaying) {
         void this.play();
@@ -2318,14 +2570,21 @@ export class ElfuraPlayer {
     opt: SourceOption,
     targetLang: string,
     seq: number,
-  ): Promise<{ ok: boolean; loadFailed?: boolean }> {
+    startHintSec?: number,
+  ): Promise<{ ok: boolean; loadFailed?: boolean; timedOut?: boolean }> {
     return new Promise((resolve) => {
       let settled = false;
+      // Peak-hour lanes can take longer to parse than the original fixed 4.2s
+      // budget. Derive the budget from the lane's own manifest timeout instead
+      // of guessing: slow/hevc lanes get up to 12s, ordinary lanes 7s. A timeout
+      // is reported separately from a real load failure so the lane is not
+      // banished for the whole session over one slow attempt.
+      const probeBudget = Math.min(12_000, Math.max(4_200, playbackTimeouts(opt.traits).manifest + 1_500));
       const timer = window.setTimeout(() => {
-        finish({ ok: false, loadFailed: true });
-      }, 4200);
+        finish({ ok: false, loadFailed: false, timedOut: true });
+      }, probeBudget);
 
-      const finish = (res: { ok: boolean; loadFailed?: boolean }) => {
+      const finish = (res: { ok: boolean; loadFailed?: boolean; timedOut?: boolean }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -2345,7 +2604,7 @@ export class ElfuraPlayer {
       cfg.subsrc = opt.subtitles?.map((s) => ({ lang: s.lang, label: s.label, url: s.url })) ?? [];
 
       const engineHint = opt.type === 'mp4' ? 'native' : opt.type;
-      void this.load(opt.url, engineHint);
+      void this.load(opt.url, engineHint, startHintSec);
     });
   }
 
@@ -2399,11 +2658,15 @@ export class ElfuraPlayer {
       this.qualityLevels.find((l) => l.height === height) ??
       [...this.qualityLevels].sort((a, b) => Math.abs(a.height - height) - Math.abs(b.height - height))[0];
     if (!level) return;
-    if (this.hls) this.hls.currentLevel = level.id;
-    else if (this.dash) {
+    // Manual selection cuts over immediately: the forward buffer is flushed and
+    // re-loaded at the chosen rendition. Fragment-boundary switching (nextLevel /
+    // replace=false) was tried and reverted — on fully buffered VOD no further
+    // fragment is ever requested, so an explicit pick could never take effect
+    // (caught by the DASH browser regression on a 12 s fully-buffered clip).
+    if (this.hls) {
+      this.hls.currentLevel = level.id;
+    } else if (this.dash) {
       this.dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
-      // Replace buffered video as well; otherwise a short title may finish
-      // before a manually selected representation is ever rendered.
       this.dash.setRepresentationForTypeByIndex('video', level.id, true);
     }
     this.qualityMode = String(level.height);
@@ -2688,6 +2951,61 @@ export class ElfuraPlayer {
     this.emit('nextEpisodeReady', next);
   }
 
+  /**
+   * Advance the configured AniList episode number for a target TMDB episode.
+   * TMDB season/episode stays separate in every playback request. Within a
+   * season, the AniList number advances by the same local delta; across seasons,
+   * TMDB episode counts estimate the series-wide position when the same AniList
+   * media ID spans those episodes.
+   */
+  private anilistEpisodeForTarget(targetSeason: number, targetEpisode: number): number | undefined {
+    const cfg = this.input.config;
+    const currentAniListEpisode = Number(cfg.anilistEpisode);
+    if (!Number.isSafeInteger(currentAniListEpisode) || currentAniListEpisode < 1 || currentAniListEpisode > 5000) {
+      return undefined;
+    }
+
+    const currentSeason = Math.max(1, Math.floor(Number(cfg.season ?? this.mediaInfo?.season ?? 1)));
+    const currentEpisode = Math.max(1, Math.floor(Number(cfg.episode ?? this.mediaInfo?.episode ?? 1)));
+    const season = Math.max(1, Math.floor(Number(targetSeason) || 1));
+    const episode = Math.max(1, Math.floor(Number(targetEpisode) || 1));
+    let episodeDelta: number;
+
+    if (season === currentSeason) {
+      episodeDelta = episode - currentEpisode;
+    } else {
+      const cachedSeasons = [...this.seasonCatalogCache.values()]
+        .find((catalog) => Array.isArray(catalog.seasons) && catalog.seasons.length > 0)?.seasons;
+      const seasons = this.mediaInfo?.seasons?.length ? this.mediaInfo.seasons : cachedSeasons ?? [];
+      const episodeCounts = new Map<number, number>();
+      for (const item of seasons) {
+        if (
+          Number.isSafeInteger(item.seasonNumber) && item.seasonNumber >= 1 &&
+          Number.isSafeInteger(item.episodeCount) && item.episodeCount >= 0
+        ) {
+          episodeCounts.set(item.seasonNumber, item.episodeCount);
+        }
+      }
+      const seriesEpisodeNumber = (seasonNumber: number, episodeNumber: number): number | null => {
+        if (!episodeCounts.has(seasonNumber)) return null;
+        let absolute = episodeNumber;
+        for (let previousSeason = 1; previousSeason < seasonNumber; previousSeason++) {
+          const count = episodeCounts.get(previousSeason);
+          if (count === undefined) return null;
+          absolute += count;
+        }
+        return absolute;
+      };
+      const currentOrdinal = seriesEpisodeNumber(currentSeason, currentEpisode);
+      const targetOrdinal = seriesEpisodeNumber(season, episode);
+      if (currentOrdinal === null || targetOrdinal === null) return undefined;
+      episodeDelta = targetOrdinal - currentOrdinal;
+    }
+
+    const resolved = currentAniListEpisode + episodeDelta;
+    return Number.isSafeInteger(resolved) && resolved >= 1 && resolved <= 5000 ? resolved : undefined;
+  }
+
   private async prewarmNextEpisode(): Promise<void> {
     const cfg = this.input.config;
     if (!cfg.tmdb || this.destroyed) return;
@@ -2706,12 +3024,10 @@ export class ElfuraPlayer {
       apiUrl.searchParams.set('tmdb', String(cfg.tmdb));
       apiUrl.searchParams.set('s', String(target.season));
       apiUrl.searchParams.set('e', String(target.episode));
-      if (cfg.anilist) {
-        apiUrl.searchParams.set('anilist', String(cfg.anilist));
-        if (cfg.anilistEpisode !== undefined) {
-          const anilistOffset = cfg.anilistEpisode - Number(cfg.episode ?? 1);
-          apiUrl.searchParams.set('anilistEpisode', String(Math.max(1, target.episode + anilistOffset)));
-        }
+      if (cfg.anilist) apiUrl.searchParams.set('anilist', String(cfg.anilist));
+      const targetAniListEpisode = this.anilistEpisodeForTarget(target.season, target.episode);
+      if (targetAniListEpisode !== undefined) {
+        apiUrl.searchParams.set('anilistEpisode', String(targetAniListEpisode));
       }
       if (cfg.source) apiUrl.searchParams.set('source', String(cfg.source));
       const prefLang =
@@ -2797,7 +3113,8 @@ export class ElfuraPlayer {
     // Re-selecting the current episode is not an episode change and must not
     // erase a deliberate resume point or emit a misleading host notification.
     if (cfg.mediaType === 'tv' && previous.season === season && previous.episode === episode) return;
-    const anilistEpisodeOffset = cfg.anilistEpisode === undefined ? null : cfg.anilistEpisode - Number(cfg.episode ?? 1);
+    const hasAniListEpisodeOverride = cfg.anilistEpisode !== undefined;
+    const nextAniListEpisode = this.anilistEpisodeForTarget(season, episode);
     const pre = this.prewarmedNext;
     const generation = ++this.episodeGeneration;
 
@@ -2831,7 +3148,10 @@ export class ElfuraPlayer {
     cfg.mediaType = 'tv';
     cfg.season = season;
     cfg.episode = episode;
-    if (anilistEpisodeOffset !== null) cfg.anilistEpisode = Math.max(1, episode + anilistEpisodeOffset);
+    if (hasAniListEpisodeOverride) {
+      if (nextAniListEpisode !== undefined) cfg.anilistEpisode = nextAniListEpisode;
+      else delete cfg.anilistEpisode;
+    }
     cfg.title = undefined;
     cfg.intro = undefined;
     cfg.outro = undefined;
@@ -2853,6 +3173,7 @@ export class ElfuraPlayer {
         for (const key of ['episode', 'e', 'ep']) if ((isQueryEmbed && key === 'e') || nextUrl.searchParams.has(key)) nextUrl.searchParams.set(key, String(episode));
         // A start offset belongs only to the episode for which it was supplied.
         for (const key of ['t', 'start', 'starttime', 'seek']) nextUrl.searchParams.delete(key);
+        for (const key of ['anilistEpisode', 'anilist_ep', 'anilistepisode']) nextUrl.searchParams.delete(key);
         if (cfg.anilistEpisode !== undefined) nextUrl.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
         window.history.replaceState(null, '', nextUrl);
       }
@@ -2865,6 +3186,8 @@ export class ElfuraPlayer {
       tmdbId: String(cfg.tmdb ?? this.mediaInfo?.tmdbId ?? ''),
       season,
       episode,
+      ...(cfg.anilist ? { anilistId: String(cfg.anilist) } : {}),
+      ...(cfg.anilistEpisode !== undefined ? { anilistEpisode: cfg.anilistEpisode } : {}),
       previous,
     });
 
@@ -3022,12 +3345,24 @@ export class ElfuraPlayer {
         this.armStartupWatchdog(expectedSourceId, true);
         return;
       }
+      // A pulse within this window means bytes moved recently — a slow lane is
+      // not a dead lane. hls.js's own manifest/level/fragment load timeouts
+      // still fire on genuinely wedged fetches, so re-arming here cannot
+      // strand a dead lane forever; it just stops the wall clock from
+      // condemning a stream that is still trickling in.
+      if (Date.now() - this.attemptPulseAt <= 8_000) {
+        this.armStartupWatchdog(expectedSourceId, true);
+        return;
+      }
       this.failover();
     }, playbackTimeouts(this.currentSource?.traits).startup);
   }
 
   private teardownEngine(): void {
     this.clearStartupWatchdog();
+    // Native media uses a property handler (rather than an engine instance), so
+    // explicitly detach it before replacing that resource with another engine.
+    this.video.onerror = null;
     this.hls?.destroy();
     this.hls = null;
     if (this.dash) {
@@ -3098,7 +3433,28 @@ export class ElfuraPlayer {
     );
   }
 
-  private async loadHls(url: string, loadSeq = this.engineLoadSeq): Promise<void> {
+  private async readHlsManifestPrefix(response: Response, limit = 64 * 1024): Promise<string> {
+    const reader = response.body?.getReader();
+    if (!reader) return (await response.text()).slice(0, limit);
+    const decoder = new TextDecoder();
+    let text = '';
+    let bytes = 0;
+    try {
+      while (bytes < limit) {
+        const { done, value } = await reader.read();
+        if (done || !value) break;
+        const chunk = value.subarray(0, Math.min(value.byteLength, limit - bytes));
+        bytes += chunk.byteLength;
+        text += decoder.decode(chunk, { stream: true });
+        if (/#EXT-X-STREAM-INF\b[^\r\n]*\r?\n/i.test(text)) break;
+      }
+      return text + decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+
+  private async loadHls(url: string, loadSeq = this.engineLoadSeq, startHintSec?: number): Promise<void> {
     const cfg = this.input.config;
     const Hls = await getHls();
     if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
@@ -3107,27 +3463,56 @@ export class ElfuraPlayer {
     if (!Hls.isSupported()) {
       if (this.video.canPlayType('application/vnd.apple.mpegurl')) {
         this.engineKind = 'native';
-        this.loadNative(url);
+        this.loadNative(url, loadSeq);
       } else {
-        this.activeProbe?.settle({ ok: false, loadFailed: true });
-        this.emit('error', { code: 'hls-unsupported', message: 'No MSE and no native HLS' });
+        // This stream cannot play in this browser, but another source may use a
+        // supported format. Treat it like a failed lane and keep failover moving.
+        this.handleFatal('hls-unsupported', true);
       }
       return;
     }
 
+    // Any `hevcFirst` lane gets an MSE preflight before
+    // hls.js attaches. This avoids a known hls.js manifestIncompatibleCodecsError
+    // loop on browsers whose native canPlayType reports HEVC but whose MSE does not.
+    if (this.currentSource?.traits?.includes('hevcFirst') && this.isBackendOwnedUrl(url)) {
+      try {
+        const headers: Record<string, string> = {};
+        if (cfg.pltoken) headers['X-Playback-Token'] = String(cfg.pltoken);
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(2500)
+          : undefined;
+        const response = await fetch(this.decorate(url), { headers, ...(signal ? { signal } : {}) });
+        if (response.ok) {
+          const prefix = await this.readHlsManifestPrefix(response);
+          if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
+          if (hlsHevcDefinitelyUnsupported(prefix, mime => this.supportsMimeType(mime, 'mse'))) {
+            this.handleFatal('unsupported-video-codec', true);
+            return;
+          }
+        } else {
+          await response.body?.cancel().catch(() => {});
+        }
+      } catch {
+        // A timeout or failed preflight is inconclusive; hls.js still gets a try.
+      }
+      if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
+    }
+
+    // Startup watchdog wording: hls.js's own load-start events and any actual
+    // XHR progress (see xhrSetup) count as signs of life for this attempt.
     const timeouts = playbackTimeouts(this.currentSource?.traits);
     const hls = new Hls({
-      enableWorker: true,
-      capLevelToPlayerSize: true,
-      abrEwmaDefaultEstimate: 1_200_000,
-      backBufferLength: 60,
-      maxBufferLength: 18,
-      maxMaxBufferLength: 45,
-      startFragPrefetch: true,
-      manifestLoadingTimeOut: timeouts.manifest,
-      levelLoadingTimeOut: timeouts.level,
-      fragLoadingTimeOut: timeouts.fragment,
+      ...hlsEngineConfig(timeouts, startHintSec),
       xhrSetup: (xhr, reqUrl) => {
+        // Any byte that actually moves proves the attempt is alive. Without
+        // this, a trickle-speed pipe (slow manifest, 40 KB/s segments) looked
+        // indistinguishable from a wedged attempt: the startup watchdog cut
+        // the lane after 10 s, then the 25 s pulse window elapsed and the
+        // whole attempt was cancelled — the stream "was forgotten" while the
+        // bytes were still arriving.
+        xhr.addEventListener('progress', () => { this.attemptPulseAt = Date.now(); });
+        xhr.addEventListener('loadstart', () => { this.attemptPulseAt = Date.now(); });
         // Only send X-Playback-Token to Elfura's own backend — never trigger CORS preflight
         // or expose session tokens to offloaded external anonymous segment CDNs.
         if (cfg.pltoken && this.isBackendOwnedUrl(reqUrl)) {
@@ -3136,16 +3521,26 @@ export class ElfuraPlayer {
       },
     });
     this.hls = hls;
+    for (const event of [
+      Hls.Events.MANIFEST_LOADING,
+      Hls.Events.LEVEL_LOADING,
+      Hls.Events.AUDIO_TRACK_LOADING,
+      Hls.Events.FRAG_LOADING,
+    ]) {
+      hls.on(event, () => { this.attemptPulseAt = Date.now(); });
+    }
 
     let startupFragErrors = 0;
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
       // Guard against HEVC-only levels on MSE engines without hardware HEVC support
       const hasPlayableCodec =
         data.levels.length === 0 ||
-        this.supportsHevc() ||
-        data.levels.some((l) => !/\b(?:hvc1|hev1)\b/i.test(String(l.videoCodec || l.codecSet || '')));
+        data.levels.some((level) => {
+          const codecSet = String(level.codecSet || level.videoCodec || '').trim();
+          return !hlsCodecSetIsHevcOnly(codecSet) || this.supportsHevc(codecSet);
+        });
       if (!hasPlayableCodec) {
-        this.handleFatal(Hls.ErrorTypes.MEDIA_ERROR, url, true);
+        this.handleFatal(Hls.ErrorTypes.MEDIA_ERROR, true);
         return;
       }
 
@@ -3241,7 +3636,7 @@ export class ElfuraPlayer {
       }));
       if (this.currentSource && mapped.length > 0) {
         const discovered = mapped
-          .map((m) => (canonLang(m.lang) !== 'und' ? canonLang(m.lang) : canonLang(m.label)))
+          .map((m) => trackLanguage(m.lang, m.label))
           .filter((c) => c !== 'und');
         if (discovered.length > 0) {
           this.recordDiscoveredAudioLangs(this.currentSource, discovered);
@@ -3278,7 +3673,7 @@ export class ElfuraPlayer {
       const unrecoverableCodec =
         details === 'bufferAddCodecError' || details === 'manifestIncompatibleCodecsError';
       if (unrecoverableCodec) {
-        this.handleFatal(data.type, url, true);
+        this.handleFatal(data.type, true);
         return;
       }
 
@@ -3289,12 +3684,12 @@ export class ElfuraPlayer {
       ) {
         startupFragErrors++;
         if (startupFragErrors >= 2) {
-          this.handleFatal(data.type, url, true);
+          this.handleFatal(data.type, true);
           return;
         }
       }
       if (!data.fatal) return;
-      this.handleFatal(data.type, url, false);
+      this.handleFatal(data.type, false);
     });
 
     hls.loadSource(this.decorate(url));
@@ -3312,14 +3707,14 @@ export class ElfuraPlayer {
     this.emit('qualityLevels', this.qualityLevels);
   }
 
-  private async loadDash(url: string, loadSeq = this.engineLoadSeq): Promise<void> {
+  private async loadDash(url: string, loadSeq = this.engineLoadSeq, startHintSec?: number): Promise<void> {
     const cfg = this.input.config;
     // HEVC-only DASH can otherwise play as audio with no picture in dash.js.
     // Preserve those streams on capable devices; on others,
     // inspect the manifest before attaching the engine and fall back only when
     // every advertised video representation is definitively HEVC. A timeout or
     // unknown/mixed manifest remains eligible rather than being discarded.
-    if (this.currentSource?.traits?.includes('hevcFirst') && !this.supportsHevc()) {
+    if (this.currentSource?.traits?.includes('hevcFirst')) {
       try {
         const headers: Record<string, string> = {};
         if (cfg.pltoken && this.isBackendOwnedUrl(url)) headers['X-Playback-Token'] = String(cfg.pltoken);
@@ -3327,7 +3722,7 @@ export class ElfuraPlayer {
         if (response.ok) {
           const text = await response.text();
           if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
-          if (this.dashHasDefinitelyUnsupportedHevc(text)) { this.handleFatal('unsupported-video-codec', url, true); return; }
+          if (this.dashHasDefinitelyUnsupportedHevc(text)) { this.handleFatal('unsupported-video-codec', true); return; }
         } else {
           await response.body?.cancel().catch(() => {});
         }
@@ -3338,6 +3733,9 @@ export class ElfuraPlayer {
     this.DashClass = Dash;
     const player = Dash().create();
     this.dash = player;
+    for (const event of ['fragmentLoadingProgress', 'loadingProgress', 'manifestLoadingProgress', 'segmentLoadingProgress']) {
+      try { player.on(event as never, () => { this.attemptPulseAt = Date.now(); }); } catch { /* older dash.js */ }
+    }
     const extras = player as unknown as DashExtras;
     if (cfg.pltoken && extras.extend) {
       extras.extend(
@@ -3362,14 +3760,19 @@ export class ElfuraPlayer {
       if (!this.activeProbe && preferredDashAudio) {
         void this.switchDashAudioTrack(preferredDashAudio, this.audioRequestSeq);
       }
-      this.mergeNativeAudio(
-        dashAudio.map((track: MediaInfo, i: number) => ({
-          id: i,
-          lang: this.dashAudioLang(track),
-          label: track.labels?.length ? String(track.labels[0].text) : undefined,
-          default: i === 0,
-        })),
-      );
+      const mappedDashAudio = dashAudio.map((track: MediaInfo, i: number) => ({
+        id: i,
+        lang: this.dashAudioLang(track),
+        label: track.labels?.length ? String(track.labels[0].text) : undefined,
+        default: i === 0,
+      }));
+      const discoveredDashLangs = [...new Set(mappedDashAudio
+        .map((track) => trackLanguage(track.lang, track.label))
+        .filter((lang) => lang !== 'und'))];
+      if (this.currentSource && discoveredDashLangs.length > 0) {
+        this.recordDiscoveredAudioLangs(this.currentSource, discoveredDashLangs);
+      }
+      this.mergeNativeAudio(mappedDashAudio);
       this.updateDashQualityLevels(player);
       this.applyQualityCap();
 
@@ -3403,24 +3806,58 @@ export class ElfuraPlayer {
     });
 
     player.on(Dash.events.ERROR, (e: { error?: unknown; message?: string }) => {
-      if (this.activeProbe) {
-        this.activeProbe.settle({ ok: false, loadFailed: true });
-        return;
-      }
-      this.emit('error', { code: 'dash-error', message: e.message ?? String(e.error ?? 'unknown') });
-      this.failover();
+      this.handleDashError(player, loadSeq, e);
     });
 
-    player.initialize(this.video, this.decorate(url), false);
+    if (startHintSec && Number.isFinite(startHintSec)) {
+      player.initialize(this.video, this.decorate(url), false, startHintSec);
+    } else {
+      player.initialize(this.video, this.decorate(url), false);
+    }
     void this.handleAutoplay();
   }
 
-  private loadNative(url: string): void {
+  private handleDashError(
+    player: MediaPlayerClass,
+    loadSeq: number,
+    event: { error?: unknown; message?: string },
+  ): void {
+    // Dash.js may finish reporting an old manifest/segment error after failover.
+    // Ignore it unless this exact player instance still owns the active load.
+    if (this.destroyed || this.dash !== player || loadSeq !== this.engineLoadSeq) return;
+    // Timed-text errors do not make the video stream unplayable.
+    if (event?.error === 'cc') return;
+    if (this.activeProbe) {
+      this.activeProbe.settle({ ok: false, loadFailed: true });
+      return;
+    }
+    const error = event?.error;
+    const code = error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? 'unknown')
+      : typeof error === 'string' ? error : 'unknown';
+    this.reportSourceFailure('dash', code);
+    this.failover();
+  }
+
+  private loadNative(url: string, loadSeq = this.engineLoadSeq, startHintSec?: number): void {
+    if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
     const probe = this.activeProbe;
     if (probe && this.currentSource?.id === probe.opt.id) {
       const onLoaded = () => {
         this.video.removeEventListener('loadedmetadata', onLoaded);
-        if (matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0 || probe.opt.multiAudio) {
+        if (this.destroyed || loadSeq !== this.engineLoadSeq || this.activeProbe?.seq !== probe.seq) return;
+        // A bare multiAudio flag is not language evidence: a progressive MP4
+        // exposes no track-selection API, so approving it on the flag alone
+        // announces a language the engine cannot actually deliver. The flag is
+        // usable only when it is corroborated by a language claim list or a
+        // matching sidecar.
+        const singleMatch = matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0;
+        const sidecarMatch = (probe.opt.audioTracks ?? []).some(
+          (track) => matchScore(probe.targetLang, track.lang) >= 0);
+        const claimListMatch = (probe.opt.availableAudioLangs ?? []).some(
+          (lang) => matchScore(probe.targetLang, lang) >= 0);
+        const multiCarries = !!probe.opt.multiAudio && (sidecarMatch || claimListMatch);
+        if (singleMatch || sidecarMatch || multiCarries) {
           probe.settle({ ok: true });
         } else {
           probe.settle({ ok: false, loadFailed: false });
@@ -3428,28 +3865,49 @@ export class ElfuraPlayer {
       };
       this.video.addEventListener('loadedmetadata', onLoaded, { once: true });
     }
-    this.video.src = this.decorate(url);
+    // Belt and braces with the same XHR progress pulse used by hls.js: a
+    // trickling native progressive download still counts as a live attempt.
+    this.video.addEventListener('progress', () => { this.attemptPulseAt = Date.now(); }, { passive: true });
+    // Install the handler before assigning src. Replacing a native source can
+    // dispatch a delayed MEDIA_ERR_ABORTED for the old request.
     this.video.onerror = () => {
+      if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
+      const mediaError = this.video.error;
+      // Source replacement, teardown, and user cancellation are not evidence
+      // that the newly selected stream is broken.
+      if (mediaError?.code === 1) {
+        if (probe && this.activeProbe?.seq === probe.seq) {
+          probe.settle({ ok: false, loadFailed: false });
+        }
+        return;
+      }
       if (this.activeProbe) {
         this.activeProbe.settle({ ok: false, loadFailed: true });
         return;
       }
-      this.emit('error', { code: 'native-error', message: this.video.error?.message ?? 'media error' });
+      this.reportSourceFailure('native', String(mediaError?.code ?? 'unknown'));
       this.failover();
     };
+    this.video.src = this.decorate(url);
+    // Spec: setting currentTime before metadata resolves to a pending seek the
+    // element applies once playable — the browser fetches from an offset
+    // instead of byte 0.
+    if (startHintSec && Number.isFinite(startHintSec) && startHintSec > 0) {
+      try { this.video.currentTime = startHintSec; } catch { /* engine applies the restore seek instead */ }
+    }
     void this.handleAutoplay();
   }
 
+  /**
+   * Media URLs go straight to the engine untouched. The per-viewer `nonce`
+   * used to be appended here, which made every viewer's segment URL unique —
+   * that defeated every edge and shared cache and forced the origin box to
+   * fetch and serve every byte for every viewer. The `/api/v1/stream` relay
+   * authenticates with the sealed ticket alone, so the nonce served nothing
+   * except cache eviction.
+   */
   private decorate(url: string): string {
-    const cfg = this.input.config;
-    if (!cfg.pltoken || !cfg.nonce || !this.isBackendOwnedUrl(url)) return url;
-    try {
-      const u = new URL(url, window.location.href);
-      u.searchParams.set('nonce', String(cfg.nonce));
-      return u.toString();
-    } catch {
-      return url;
-    }
+    return url;
   }
 
   private async handleAutoplay(): Promise<void> {
@@ -3489,7 +3947,7 @@ export class ElfuraPlayer {
     }
   }
 
-  private handleFatal(type: string, url: string, immediateFailover = false): void {
+  private handleFatal(type: string, immediateFailover = false): void {
     if (this.activeProbe) {
       this.activeProbe.settle({ ok: false, loadFailed: true });
       return;
@@ -3506,8 +3964,18 @@ export class ElfuraPlayer {
         return;
       }
     }
-    this.emit('error', { code: 'fatal', type, fatalCount: this.fatalCount, url });
+    // This is fatal to one engine/source, not necessarily to the playback. Keep
+    // per-lane diagnostics in debug mode; terminal failure is reported only after
+    // normal source failover and recovery are exhausted.
+    const engine = this.engineKind === 'dash' || this.engineKind === 'native' ? this.engineKind : 'hls';
+    this.reportSourceFailure(engine, String(type));
     this.failover();
+  }
+
+  private reportSourceFailure(engine: 'hls' | 'dash' | 'native', code: string): void {
+    if (!this.input.config.debug) return;
+    const sourceId = this.currentSource?.sourceId ?? 'direct';
+    console.warn(`[elfura-player] ${engine} lane ${sourceId} failed (code=${code.slice(0, 48)}); trying fallback`);
   }
 
   /** Re-resolve groups once when startup exhausts the early bounded result.
@@ -3516,6 +3984,7 @@ export class ElfuraPlayer {
    */
   private recoverExhaustedSources(): void {
     if (this.exhaustedRecoveryInFlight) return;
+    this.attemptPulseAt = Date.now();
     const cfg = this.input.config;
     const terminal = () => {
       if (this.destroyed) return;
@@ -3539,7 +4008,7 @@ export class ElfuraPlayer {
           url.searchParams.set('type', cfg.mediaType || (cfg.anilist ? 'tv' : 'movie'));
           url.searchParams.set('tmdb', String(cfg.tmdb));
           if (cfg.anilist) url.searchParams.set('anilist', String(cfg.anilist));
-          if (cfg.anilist && cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
+          if (cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
           if ((cfg.mediaType || (cfg.anilist ? 'tv' : 'movie')) === 'tv') { url.searchParams.set('s', String(cfg.season ?? 1)); url.searchParams.set('e', String(cfg.episode ?? 1)); }
           url.searchParams.set('source', group);
           if (this.desiredAudioLang) url.searchParams.set('lang', this.desiredAudioLang);
@@ -3593,7 +4062,10 @@ export class ElfuraPlayer {
     if (this.sources.length > 1) {
       if (this.currentSource) this.markCandidateFailed(this.currentSource);
 
-      if (this.desiredAudioLang) {
+      // A stored language preference must not hijack an explicit server choice:
+      // while the viewer's manual lane (or its provider family) is in play,
+      // die honestly and let the plain chain take the next lane.
+      if (this.desiredAudioLang && !this.languageSearchDeadended && !this.manualSourceGroup) {
         const lang = this.desiredAudioLang;
         void this.searchRawSourcesForLanguage(lang, languageLabel(lang), new Set(this.failedSourceIds));
         return;
@@ -3607,10 +4079,29 @@ export class ElfuraPlayer {
       // just one row. Try its remaining options before crossing to another one.
       const selectedManualGroup = this.currentSource?.sourceId === this.manualSourceGroup
         ? this.manualSourceGroup : null;
+      // Once the language gauntlet dead-ends, plain failover takes over — but
+      // the requested language still leads: lanes most likely to carry it rank
+      // first (multi-audio, then labelled/claimed carriers), so the viewer gets
+      // Hindi where it exists instead of an arbitrary fast lane.
+      const lang = this.desiredAudioLang;
+      const langRank = lang
+        ? (s: SourceOption): number => {
+            if (s.multiAudio) return 0;
+            const single = sourceSingleAudioLang(s);
+            if (single && matchScore(lang, single) >= 0) return 1;
+            if (s.claimedAudioLang && matchScore(lang, s.claimedAudioLang) >= 0) return 2;
+            if ((s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0)) return 3;
+            if ((s.claimedAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0)) return 4;
+            return 5;
+          }
+        : null;
+      const manualRank = (s: SourceOption): number =>
+        selectedManualGroup
+          ? Number(s.sourceId === selectedManualGroup)
+          : Number(s.sourceId === this.currentSource?.sourceId);
       ordered.sort((a, b) =>
-        (selectedManualGroup
-          ? Number(b.sourceId === selectedManualGroup) - Number(a.sourceId === selectedManualGroup)
-          : Number(a.sourceId === this.currentSource?.sourceId) - Number(b.sourceId === this.currentSource?.sourceId)) ||
+        manualRank(b) - manualRank(a) ||
+        (langRank ? langRank(a) - langRank(b) : 0) ||
         (a.latencyHintMs ?? 600) - (b.latencyHintMs ?? 600));
       const next = ordered[0];
       if (selectedManualGroup && next?.sourceId !== selectedManualGroup) this.manualSourceGroup = null;

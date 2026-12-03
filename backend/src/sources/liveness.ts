@@ -19,8 +19,8 @@ import {
 } from '../relay.js';
 import { isSafeUpstreamUrl, matchesRestrictedOrigin } from '../security.js';
 import { restrictedFetchWithRedirects } from '../restricted-fetch.js';
-import { normalizeLang } from './lang.js';
-import { extractMp4SingleAudioLanguage, extractMp4AudioByRanges } from './mp4-audio.js';
+import { extractLanguageCodes, normalizeLang } from './lang.js';
+import { extractMp4AudioLanguages, extractMp4AudioLanguagesByRanges } from './mp4-audio.js';
 import { isImageContentType, sniffMediaBytes } from './media-sniff.js';
 import type { RawStreamCandidate } from './types.js';
 import { PolicyCache } from '../memory-policy.js';
@@ -34,9 +34,17 @@ export function livenessWorkload(): { active: number; waiting: number; limit: nu
 const DEFAULT_PROBE_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
-const MAX_LIVENESS_CACHE = 512;
-const ALIVE_TTL_MS = 150_000;
-const DEAD_TTL_MS = 45_000;
+const MAX_LIVENESS_CACHE = 1024;
+/** Alive observations are reusable much longer than they used to be: a CDN that
+ * answered seconds ago answers for minutes, and every re-probe spends the box's
+ * CPU and egress budget. Operators on big boxes may lower this for fresher
+ * evidence. */
+const envMs = (name: string, fallback: number, min: number, max: number): number => {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 ? Math.max(min, Math.min(max, Math.floor(raw))) : fallback;
+};
+const ALIVE_TTL_MS = envMs('ELFURA_LIVENESS_ALIVE_TTL_MS', 600_000, 30_000, 3_600_000);
+const DEAD_TTL_MS = envMs('ELFURA_LIVENESS_DEAD_TTL_MS', 90_000, 10_000, 600_000);
 const MAX_PROBE_MANIFEST_BYTES = 512 * 1024;
 
 export interface LivenessProbeOutcome {
@@ -115,8 +123,14 @@ interface CachedLivenessEntry extends LivenessProbeOutcome {
 const livenessRamCache = new PolicyCache<CachedLivenessEntry>(MAX_LIVENESS_CACHE);
 const livenessInFlight = new Map<string, Promise<LivenessProbeOutcome>>();
 
-function cacheKeyFor(url: string, headers?: Record<string, string>, restrictedOrigin?: string): string {
-  return `${url}|${JSON.stringify(headers ?? {})}${restrictedOrigin ? `|restricted:${restrictedOrigin}` : ''}`;
+function cacheKeyFor(
+  url: string,
+  headers?: Record<string, string>,
+  restrictedOrigin?: string,
+  fallbackReferer?: string,
+): string {
+  return `${url}|${JSON.stringify(headers ?? {})}${restrictedOrigin ? `|restricted:${restrictedOrigin}` : ''}` +
+    `${fallbackReferer ? `|fallback:${JSON.stringify(fallbackReferer)}` : ''}`;
 }
 
 function getCachedLiveness(key: string): CachedLivenessEntry | null {
@@ -133,7 +147,7 @@ function getCachedLiveness(key: string): CachedLivenessEntry | null {
 
 /** Age of the cached observation; this is not a fresh playback test. */
 export function cachedCandidateEvidenceAgeMs(candidate: RawStreamCandidate): number | null {
-  const hit = getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin));
+  const hit = getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin, candidate.fallbackReferer));
   return hit ? Math.max(0, Date.now() - hit.observedAt) : null;
 }
 
@@ -153,7 +167,7 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
   if (!measured) return remembered;
   return {
     alive: measured.alive,
-    confirmedDead: !measured.alive,
+    confirmedDead: measured.confirmedDead ?? !measured.alive,
     ...(measured.rttMs !== undefined ? { rttMs: measured.rttMs } : {}),
     ...(measured.durationSec !== undefined ? { durationSec: measured.durationSec } : {}),
     ...(measured.discoveredAudioLangs !== undefined
@@ -161,13 +175,27 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
       : remembered?.discoveredAudioLangs !== undefined
         ? { discoveredAudioLangs: remembered.discoveredAudioLangs }
         : {}),
-    ...(remembered?.manifestKind !== undefined ? { manifestKind: remembered.manifestKind } : {}),
+    ...(measured.manifestKind !== undefined
+      ? { manifestKind: measured.manifestKind }
+      : remembered?.manifestKind !== undefined
+        ? { manifestKind: remembered.manifestKind }
+        : {}),
+    ...(measured.manifestAudioRenditions !== undefined
+      ? { manifestAudioRenditions: measured.manifestAudioRenditions }
+      : remembered?.manifestAudioRenditions !== undefined
+        ? { manifestAudioRenditions: remembered.manifestAudioRenditions }
+        : {}),
+    ...(measured.manifestVideoVariants !== undefined
+      ? { manifestVideoVariants: measured.manifestVideoVariants }
+      : remembered?.manifestVideoVariants !== undefined
+        ? { manifestVideoVariants: remembered.manifestVideoVariants }
+        : {}),
     ...(remembered?.qualityLadder !== undefined ? { qualityLadder: remembered.qualityLadder } : {}),
   };
 }
 
 export function cachedCandidateEvidence(candidate: RawStreamCandidate): LivenessProbeOutcome | null {
-  return getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin));
+  return getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin, candidate.fallbackReferer));
 }
 
 function setCachedLiveness(key: string, outcome: LivenessProbeOutcome): void {
@@ -227,7 +255,7 @@ async function readBoundedManifest(res: Response, maxBytes: number): Promise<str
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function extractDashAudioLangs(mpdText: string): string[] {
+export function extractDashAudioLangs(mpdText: string): string[] {
   const out: string[] = [];
   const re = /<AdaptationSet\b[^>]*?(?:contentType|mimeType)="[^"]*audio[^"]*"[^>]*>/gi;
   let m: RegExpExecArray | null;
@@ -236,15 +264,21 @@ function extractDashAudioLangs(mpdText: string): string[] {
     const langAttr = tag.match(/\blang="([^"]+)"/i)?.[1];
     const labelAttr = tag.match(/\blabel="([^"]+)"/i)?.[1];
     if (!langAttr && !labelAttr) continue;
-    const norm = normalizeLang(langAttr || labelAttr, labelAttr);
-    if (norm.code && norm.code !== 'und' && !out.includes(norm.code)) {
-      out.push(norm.code);
-    }
+    const languageCodes = extractLanguageCodes(langAttr);
+    const labelCodes = extractLanguageCodes(labelAttr);
+    const code = languageCodes.length === 1 ? languageCodes[0] : labelCodes.length === 1 ? labelCodes[0] : null;
+    if (code && !out.includes(code)) out.push(code);
   }
   return out;
 }
 
-function pickHlsChildCheckTargets(masterText: string, baseUrl: string): string[] {
+/**
+ * Child playlists worth checking for an HLS master: the first video variant
+ * plus the default (or first) audio rendition. Each target carries its kind so
+ * a dead audio rendition can be told apart from a dead video variant — only
+ * the latter proves the lane itself is gone.
+ */
+function pickHlsChildCheckTargets(masterText: string, baseUrl: string): { kind: 'video' | 'audio'; url: string }[] {
   const lines = masterText.split(/\r?\n/);
   let variantUri = '';
   let defaultAudioUri = '';
@@ -273,13 +307,13 @@ function pickHlsChildCheckTargets(masterText: string, baseUrl: string): string[]
     }
   }
 
-  const targets: string[] = [];
-  for (const raw of [variantUri, defaultAudioUri || firstAudioUri]) {
+  const targets: { kind: 'video' | 'audio'; url: string }[] = [];
+  for (const [raw, kind] of [[variantUri, 'video'], [defaultAudioUri || firstAudioUri, 'audio']] as const) {
     if (!raw) continue;
     try {
       const abs = resolveHlsChildUrl(raw, baseUrl);
-      if (isSafeUpstreamUrl(abs) && !targets.includes(abs)) {
-        targets.push(abs);
+      if (isSafeUpstreamUrl(abs) && !targets.some((entry) => entry.url === abs)) {
+        targets.push({ kind, url: abs });
       }
     } catch {
       /* ignore malformed child ref */
@@ -343,14 +377,14 @@ function awaitProbe(task: Promise<LivenessProbeOutcome>, signal?: AbortSignal): 
 }
 
 async function runSingleProbe(
-  cand: Pick<RawStreamCandidate, 'url' | 'type' | 'headers' | 'probeMp4Audio' | 'restrictedOrigin'>,
+  cand: Pick<RawStreamCandidate, 'url' | 'type' | 'headers' | 'probeMp4Audio' | 'restrictedOrigin' | 'fallbackReferer'>,
   outerSignal?: AbortSignal,
 ): Promise<LivenessProbeOutcome> {
   if (!isSafeUpstreamUrl(cand.url) || (cand.restrictedOrigin && (!matchesRestrictedOrigin(cand.url, cand.restrictedOrigin) || cand.type !== 'hls'))) {
     return { alive: false, confirmedDead: true };
   }
 
-  const key = cacheKeyFor(cand.url, cand.headers, cand.restrictedOrigin);
+  const key = cacheKeyFor(cand.url, cand.headers, cand.restrictedOrigin, cand.fallbackReferer);
   const cached = getCachedLiveness(key);
   if (cached) return cached;
 
@@ -384,14 +418,14 @@ async function runSingleProbe(
         });
         const finalUrl = res.url || cand.url;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
-        let language: string | null = null;
+        let languages: string[] = [];
         if (cand.probeMp4Audio && res.status === 206 && /^bytes 0-/i.test(res.headers.get('content-range') ?? '') && isSafeUpstreamUrl(finalUrl) && !ct.includes('text/html') && !ct.includes('application/json')) {
           const bytes = await readBoundedBytes(res, 64 * 1024);
-          language = extractMp4SingleAudioLanguage(bytes);
+          languages = extractMp4AudioLanguages(bytes);
           const total = Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1] ?? 0);
-          if (!language && total >= bytes.length && Number.isSafeInteger(total) && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
+          if (!languages.length && total >= bytes.length && Number.isSafeInteger(total) && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
             try {
-              language = await extractMp4AudioByRanges(bytes, total, async (offset, length) => {
+              languages = await extractMp4AudioLanguagesByRanges(bytes, total, async (offset, length) => {
                 const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
                 const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
                 if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
@@ -431,27 +465,43 @@ async function runSingleProbe(
           confirmedDead: false,
           rttMs: elapsed(),
           qualityOptions: 1,
-          ...(language ? { discoveredAudioLangs: [language] } : {}),
+          ...(languages.length ? { discoveredAudioLangs: languages } : {}),
         };
         setCachedLiveness(key, ok);
         return ok;
       }
 
-      const manifestHeaders: Record<string, string> = {
+      let manifestHeaders: Record<string, string> = {
         'User-Agent': DEFAULT_PROBE_UA,
         Accept: 'application/vnd.apple.mpegurl, application/x-mpegURL, application/dash+xml, */*;q=0.8',
         ...(cand.headers ?? {}),
       };
-
-      // One request, plus one retry for a temporary refusal. Providers throttle
-      // bursts, and asking twice a moment apart is the difference between "this
-      // source is gone" and "this source did not like that particular request".
-      // A retry only happens for statuses that are explicitly transient, so a
-      // genuinely missing stream still costs exactly one request.
-      const probeInit: RequestInit = { method: 'GET', headers: manifestHeaders, redirect: cand.restrictedOrigin ? 'manual' : 'follow', signal: sig };
-      const probe = () => cand.restrictedOrigin ? restrictedFetchWithRedirects(cand.url, probeInit, cand.restrictedOrigin) : fetch(cand.url, probeInit);
+      const fallbackReferer = cand.restrictedOrigin ? null : safeCandidateFallbackReferer(cand.fallbackReferer);
+      const probe = (requestHeaders: Record<string, string> = manifestHeaders) => {
+        const init: RequestInit = {
+          method: 'GET',
+          headers: requestHeaders,
+          redirect: cand.restrictedOrigin ? 'manual' : 'follow',
+          signal: sig,
+        };
+        return cand.restrictedOrigin
+          ? restrictedFetchWithRedirects(cand.url, init, cand.restrictedOrigin)
+          : fetch(cand.url, init);
+      };
       let res = await probe();
-      if (isTransientHttpStatus(res.status)) {
+      let fallbackAttempted = false;
+      if (res.status === 403 && fallbackReferer && refererHeader(manifestHeaders) !== fallbackReferer) {
+        fallbackAttempted = true;
+        await res.body?.cancel().catch(() => {});
+        const retryHeaders = headersWithReferer(manifestHeaders, fallbackReferer);
+        res = await probe(retryHeaders);
+        if (res.ok) manifestHeaders = retryHeaders;
+      }
+      // A bare request still gets the ordinary transient retry. Once the
+      // provider-site Referer fallback was tried, do not issue a third request
+      // with the original header set; that would not match playback and can
+      // mistake a header-policy refusal for a dead stream.
+      if (!fallbackAttempted && isTransientHttpStatus(res.status)) {
         try {
           await res.body?.cancel();
         } catch {
@@ -502,7 +552,7 @@ async function runSingleProbe(
           return dead;
         }
         if (!/\btype\s*=\s*["']dynamic["']/i.test(bodyText)) {
-          seedManifestRamCache(cand.url, cand.headers, {
+          seedManifestRamCache(cand.url, manifestHeaders, {
             finalUrl,
             kind: 'dash',
             bodyText,
@@ -531,6 +581,9 @@ async function runSingleProbe(
 
       // If this is a media playlist directly (not a master playlist), ensure it actually lists segments
       const isMaster = /#EXT-X-STREAM-INF\b/i.test(bodyText);
+      const hlsLangs = extractManifestAudioLangs(bodyText);
+      const manifestAudioRenditions = (bodyText.match(/^#EXT-X-MEDIA:.*\bTYPE=AUDIO\b/gim) ?? []).length;
+      const manifestVideoVariants = (bodyText.match(/^#EXT-X-STREAM-INF\b/gim) ?? []).length;
       if (!isMaster && !/#EXTINF\b|#EXT-X-MAP\b/i.test(bodyText)) {
         const dead = { alive: false, confirmedDead: true };
         setCachedLiveness(key, dead);
@@ -549,13 +602,15 @@ async function runSingleProbe(
         }
         if (childTargets.length > 0) {
           const childChecks = await Promise.all(
-            childTargets.map((cu) =>
-              verifyChildHlsPlaylist(cu, manifestHeaders, sig, cand.restrictedOrigin).catch(
+            childTargets.map((target) =>
+              verifyChildHlsPlaylist(target.url, manifestHeaders, sig, cand.restrictedOrigin).catch(
                 () => ({ state: 'unknown' as const, bodyText: undefined }),
               ),
             ),
           );
           const childStates = childChecks.map((check) => check.state);
+          const videoDead = childTargets.some((target, index) => target.kind === 'video' && childStates[index] === 'dead');
+          const audioDead = childTargets.some((target, index) => target.kind === 'audio' && childStates[index] === 'dead');
           // The first target is the video variant: its segment list is the
           // stream's real runtime when the playlist is closed.
           const variantBody = childChecks.find((check) => check.state === 'alive' && check.bodyText)?.bodyText;
@@ -564,26 +619,53 @@ async function runSingleProbe(
             if (measured) masterDurationSec = measured;
           }
           if (childStates.includes('dead')) {
-            const dead = { alive: false, confirmedDead: true };
-            setCachedLiveness(key, dead);
-            return dead;
+            // Only a dead video variant proves the lane is gone. A dead audio
+            // rendition does not: the lane can still play, the browser can
+            // fall back to another track, and one bad rendition was making
+            // the source's only Multi-Audio lane disappear from the picker
+            // entirely. Keep it, ranked as unverified.
+            if (videoDead || !audioDead) {
+              const dead = { alive: false, confirmedDead: true };
+              setCachedLiveness(key, dead);
+              return dead;
+            }
+            return {
+              alive: false,
+              confirmedDead: false,
+              rttMs: elapsed(),
+              manifestKind: 'hls-master',
+              manifestAudioRenditions,
+              manifestVideoVariants,
+              ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+              ...(masterDurationSec !== undefined ? { durationSec: masterDurationSec } : {}),
+            };
           }
           if (childStates.includes('unknown')) {
-            // A slow child is not a dead child; do not poison the cache.
-            return { alive: false, confirmedDead: false };
+            // A slow child is not a dead child; do not poison the cache. Keep
+            // independently parsed master-manifest audio metadata on the
+            // unverified candidate: the child probe decides playability, not
+            // whether LANGUAGE/NAME was present in the master we just read.
+            return {
+              alive: false,
+              confirmedDead: false,
+              rttMs: elapsed(),
+              manifestKind: 'hls-master',
+              manifestAudioRenditions,
+              manifestVideoVariants,
+              ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+            };
           }
         }
       }
 
       if (isMaster || /#EXT-X-ENDLIST\b/i.test(bodyText)) {
-        seedManifestRamCache(cand.url, cand.headers, {
+        seedManifestRamCache(cand.url, manifestHeaders, {
           finalUrl,
           kind: 'hls',
           bodyText,
         });
       }
 
-      const hlsLangs = extractManifestAudioLangs(bodyText);
       const hlsLadder = isMaster
         ? extractQualityLadder(bodyText, false)
         : { ladder: [] as number[], options: 1 };
@@ -592,8 +674,8 @@ async function runSingleProbe(
         confirmedDead: false,
         rttMs: elapsed(),
         manifestKind: isMaster ? 'hls-master' : 'hls-media',
-        manifestAudioRenditions: (bodyText.match(/^#EXT-X-MEDIA:.*\bTYPE=AUDIO\b/gim) ?? []).length,
-        manifestVideoVariants: (bodyText.match(/^#EXT-X-STREAM-INF\b/gim) ?? []).length,
+        manifestAudioRenditions,
+        manifestVideoVariants,
         qualityOptions: hlsLadder.options,
         ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
         ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
@@ -653,22 +735,24 @@ export async function verifyAndFilterCandidatesDetailed(
   // Track priority so Multi-Audio streams and lowest-latency primaries ALWAYS probe in Wave 0!
   const uniqueTargets = new Map<
     string,
-    { url: string; type: 'hls' | 'dash' | 'mp4'; headers?: Record<string, string>; probeMp4Audio?: boolean; restrictedOrigin?: string; priority: number }
+    { url: string; type: 'hls' | 'dash' | 'mp4'; headers?: Record<string, string>; probeMp4Audio?: boolean; restrictedOrigin?: string; fallbackReferer?: string; priority: number }
   >();
   for (const c of candidates) {
-    const pKey = cacheKeyFor(c.url, c.headers, c.restrictedOrigin);
-    const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (c.multiAudio ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
+    const pKey = cacheKeyFor(c.url, c.headers, c.restrictedOrigin, c.fallbackReferer);
+    // An explicit provider Multi-Audio claim only raises inspection priority;
+    // the manifest must still prove and name the tracks before playback sees it.
+    const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (c.multiAudio || c.audioLabel === 'Multi-Audio' ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
     const prev = uniqueTargets.get(pKey);
     if (!prev || candPrio < prev.priority) {
-      uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, priority: candPrio });
+      uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: candPrio });
     }
     if (c.standbyUrl && c.standbyUrl !== c.url) {
       const sHeaders = c.standbyHeaders ?? c.headers;
-      const sKey = cacheKeyFor(c.standbyUrl, sHeaders, c.restrictedOrigin);
+      const sKey = cacheKeyFor(c.standbyUrl, sHeaders, c.restrictedOrigin, c.fallbackReferer);
       const standbyPrio = candPrio + 1500;
       const prevS = uniqueTargets.get(sKey);
       if (!prevS || standbyPrio < prevS.priority) {
-        uniqueTargets.set(sKey, { url: c.standbyUrl, type: c.type, headers: sHeaders, restrictedOrigin: c.restrictedOrigin, priority: standbyPrio });
+        uniqueTargets.set(sKey, { url: c.standbyUrl, type: c.type, headers: sHeaders, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: standbyPrio });
       }
     }
   }
@@ -697,7 +781,25 @@ export async function verifyAndFilterCandidatesDetailed(
     base: RawStreamCandidate,
     outcome: LivenessProbeOutcome | undefined,
   ): RawStreamCandidate => {
-    if (!outcome || !outcome.alive) return base;
+    if (!outcome) return base;
+    if (!outcome.alive) {
+      // A readable master can prove its audio layout even when a child request
+      // timed out. Preserve that measurement without promoting the stream to
+      // alive; playback and source ranking still treat it as an unverified lane.
+      if (outcome.confirmedDead || !outcome.manifestKind) return base;
+      return {
+        ...base,
+        measuredThisRequest: {
+          alive: false,
+          confirmedDead: false,
+          ...(outcome.rttMs !== undefined ? { rttMs: outcome.rttMs } : {}),
+          ...(outcome.discoveredAudioLangs !== undefined ? { discoveredAudioLangs: outcome.discoveredAudioLangs } : {}),
+          ...(outcome.manifestKind !== undefined ? { manifestKind: outcome.manifestKind } : {}),
+          ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
+          ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),
+        },
+      };
+    }
     let updated: RawStreamCandidate = { ...base };
 
     if (outcome.discoveredAudioLangs && outcome.discoveredAudioLangs.length > 0) {
@@ -768,17 +870,21 @@ export async function verifyAndFilterCandidatesDetailed(
       ...updated,
       measuredThisRequest: {
         alive: true,
+        confirmedDead: false,
         ...(outcome.rttMs !== undefined ? { rttMs: outcome.rttMs } : {}),
         ...(outcome.discoveredAudioLangs?.length ? { discoveredAudioLangs: outcome.discoveredAudioLangs } : {}),
+        ...(outcome.manifestKind !== undefined ? { manifestKind: outcome.manifestKind } : {}),
+        ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
+        ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),
         ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
       },
     };
   };
 
   const outcomeFor = (cand: RawStreamCandidate) => ({
-    primary: outcomes.get(cacheKeyFor(cand.url, cand.headers, cand.restrictedOrigin)),
+    primary: outcomes.get(cacheKeyFor(cand.url, cand.headers, cand.restrictedOrigin, cand.fallbackReferer)),
     standby: cand.standbyUrl && cand.standbyUrl !== cand.url
-      ? outcomes.get(cacheKeyFor(cand.standbyUrl, cand.standbyHeaders ?? cand.headers, cand.restrictedOrigin))
+      ? outcomes.get(cacheKeyFor(cand.standbyUrl, cand.standbyHeaders ?? cand.headers, cand.restrictedOrigin, cand.fallbackReferer))
       : undefined,
   });
   const kept: RawStreamCandidate[] = [];
@@ -863,68 +969,127 @@ export async function verifyAndFilterCandidatesDetailed(
  * plus up to two audio segments. URLs and response bodies never leave the
  * server. This still cannot prove that a viewer's browser can play the stream.
  */
+function safeCandidateFallbackReferer(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 2048 || /[\r\n]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
+    return `${url.origin}/`;
+  } catch {
+    return null;
+  }
+}
+
+function refererHeader(headers?: Record<string, string>): string | undefined {
+  const entry = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'referer');
+  return entry?.[1];
+}
+
+function headersWithReferer(headers: Record<string, string>, referer: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== 'referer') result[name] = value;
+  }
+  result.Referer = referer;
+  return result;
+}
+
 export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, relayMode: 'hybrid' | 'full' = 'hybrid') {
   type Check = { stage: string; status: string; ms: number; httpStatus?: number; contentType?: string; bytes?: number; error?: string; mediaEncoding?: string };
   const started = Date.now();
   const checks: Check[] = [];
   const languages = new Set<string>();
-  const headers = { 'User-Agent': DEFAULT_PROBE_UA, Accept: '*/*', ...(candidate.headers ?? {}) };
+  let headers: Record<string, string> = { 'User-Agent': DEFAULT_PROBE_UA, Accept: '*/*', ...(candidate.headers ?? {}) };
   // Treat every source-supplied header as potentially credential-bearing; do
   // not forward it across an origin-changing redirect.
   const hasSensitiveHeader = Object.keys(candidate.headers ?? {}).length > 0;
+  // Mirror the relay's Source 3 behavior: only an HLS/DASH root manifest that
+  // returns 403 is retried with the provider's own site Referer. When that
+  // retry succeeds, children inherit the working header just as rewritten
+  // playlist tickets do. Restricted-origin probes intentionally never use it.
+  const fallbackReferer = candidate.restrictedOrigin ? null : safeCandidateFallbackReferer(candidate.fallbackReferer);
+  let refererFallbackUsed = false;
   const wholeRequest = AbortSignal.timeout(9000);
+
+  const fetchTextResponse = async (
+    stage: string,
+    startUrl: string,
+    requestHeaders: Record<string, string>,
+  ): Promise<{ response: Response; url: string } | null> => {
+    const requestStarted = Date.now();
+    let url = startUrl;
+    for (let redirect = 0; redirect <= 3; redirect++) {
+      if ((!isSafeUpstreamUrl(url) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(url, candidate.restrictedOrigin)))) {
+        checks.push({ stage, status: 'blocked-unsafe-url', ms: Date.now() - requestStarted });
+        return null;
+      }
+      const init: RequestInit = { headers: requestHeaders, redirect: 'manual', signal: wholeRequest };
+      const protectRedirectHeaders = hasSensitiveHeader ||
+        (!!fallbackReferer && refererHeader(requestHeaders) === fallbackReferer);
+      const response = candidate.restrictedOrigin
+        ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin)
+        : await fetch(url, init);
+      if (response.status < 300 || response.status >= 400) return { response, url };
+      const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => {});
+      if (!location || redirect === 3) {
+        checks.push({ stage, status: 'redirect-error', httpStatus: response.status, ms: Date.now() - requestStarted });
+        return null;
+      }
+      const nextUrl = new URL(location, url).href;
+      if (protectRedirectHeaders && new URL(nextUrl).origin !== new URL(url).origin) {
+        checks.push({ stage, status: 'blocked-auth-redirect', httpStatus: response.status, ms: Date.now() - requestStarted });
+        return null;
+      }
+      url = nextUrl;
+    }
+    return null;
+  };
 
   const readText = async (stage: string, startUrl: string): Promise<{ text: string; url: string } | null> => {
     const t0 = Date.now();
+    let checkStage = stage;
     try {
-      let url = startUrl;
-      for (let redirect = 0; redirect <= 3; redirect++) {
-        if ((!isSafeUpstreamUrl(url) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(url, candidate.restrictedOrigin)))) {
-          checks.push({ stage, status: 'blocked-unsafe-url', ms: Date.now() - t0 });
-          return null;
+      let fetched = await fetchTextResponse(stage, startUrl, headers);
+      if (!fetched) return null;
+      if (stage === 'manifest' && fetched.response.status === 403 && fallbackReferer &&
+          refererHeader(headers) !== fallbackReferer) {
+        await fetched.response.body?.cancel().catch(() => {});
+        const retryHeaders = headersWithReferer(headers, fallbackReferer);
+        checkStage = 'manifest-fallback';
+        fetched = await fetchTextResponse(checkStage, startUrl, retryHeaders);
+        if (!fetched) return null;
+        if (fetched.response.ok) {
+          headers = retryHeaders;
+          refererFallbackUsed = true;
         }
-        const init: RequestInit = { headers, redirect: 'manual', signal: wholeRequest };
-        const res = candidate.restrictedOrigin ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin) : await fetch(url, init);
-        if (res.status >= 300 && res.status < 400) {
-          const location = res.headers.get('location');
-          await res.body?.cancel().catch(() => {});
-          if (!location || redirect === 3) {
-            checks.push({ stage, status: 'redirect-error', httpStatus: res.status, ms: Date.now() - t0 });
-            return null;
-          }
-          const nextUrl = new URL(location, url).href;
-          if (hasSensitiveHeader && new URL(nextUrl).origin !== new URL(url).origin) {
-            checks.push({ stage, status: 'blocked-auth-redirect', httpStatus: res.status, ms: Date.now() - t0 });
-            return null;
-          }
-          url = nextUrl;
-          continue;
-        }
-        const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-        if (!res.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
-          await res.body?.cancel().catch(() => {});
-          checks.push({ stage, status: 'http-error', httpStatus: res.status, ms: Date.now() - t0,
-            ...(contentType ? { contentType: contentType.slice(0, 80) } : {}) });
-          return null;
-        }
-        const text = await readBoundedManifest(res, MAX_PROBE_MANIFEST_BYTES);
-        const lead = text.trimStart();
-        const isDashManifest = stage === 'manifest' && /<MPD\b/i.test(lead);
-        const isManifest = isDashManifest || (lead.startsWith('#EXTM3U') &&
-          (stage === 'manifest' || /#EXTINF\b|#EXT-X-STREAM-INF\b|#EXT-X-MAP\b/i.test(text)));
-        if (!isManifest) {
-          checks.push({ stage, status: 'invalid-manifest', httpStatus: res.status, ms: Date.now() - t0 });
-          return null;
-        }
-        checks.push({ stage, status: 'ok', httpStatus: res.status, ms: Date.now() - t0 });
-        const finalUrl = res.url || url;
-        if ((!isSafeUpstreamUrl(finalUrl) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(finalUrl, candidate.restrictedOrigin)))) return null;
-        return { text, url: finalUrl };
       }
+
+      const { response: res, url } = fetched;
+      const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!res.ok || contentType.includes('text/html') || contentType.includes('application/json')) {
+        await res.body?.cancel().catch(() => {});
+        checks.push({ stage: checkStage, status: 'http-error', httpStatus: res.status, ms: Date.now() - t0,
+          ...(contentType ? { contentType: contentType.slice(0, 80) } : {}) });
+        return null;
+      }
+      const text = await readBoundedManifest(res, MAX_PROBE_MANIFEST_BYTES);
+      const lead = text.trimStart();
+      const isDashManifest = stage === 'manifest' && /<MPD\b/i.test(lead);
+      const isManifest = isDashManifest || (lead.startsWith('#EXTM3U') &&
+        (stage === 'manifest' || /#EXTINF\b|#EXT-X-STREAM-INF\b|#EXT-X-MAP\b/i.test(text)));
+      if (!isManifest) {
+        checks.push({ stage: checkStage, status: 'invalid-manifest', httpStatus: res.status, ms: Date.now() - t0 });
+        return null;
+      }
+      checks.push({ stage: checkStage, status: 'ok', httpStatus: res.status, ms: Date.now() - t0 });
+      const finalUrl = res.url || url;
+      if ((!isSafeUpstreamUrl(finalUrl) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(finalUrl, candidate.restrictedOrigin)))) return null;
+      return { text, url: finalUrl };
     } catch (err) {
       const error = err instanceof Error ? err.name : 'Error';
       const cause = (err as { cause?: { code?: string } })?.cause?.code;
-      checks.push({ stage, status: error === 'TimeoutError' || error === 'AbortError' ? 'timeout' : 'network-error',
+      checks.push({ stage: checkStage, status: error === 'TimeoutError' || error === 'AbortError' ? 'timeout' : 'network-error',
         ms: Date.now() - t0, error: cause && /^[A-Z0-9_]{1,40}$/.test(cause) ? cause : error.replace(/[^a-zA-Z]/g, '').slice(0, 40) });
     }
     return null;
@@ -1104,8 +1269,13 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
   const firstSegmentUrl = mediaSegments[0]?.url;
   let delivery: Record<string, unknown> = { mode: 'unknown', segmentRelayChecked: false };
   if (firstSegmentUrl) {
-    if (relayMode === 'full' || candidate.restrictedOrigin) {
-      delivery = { mode: 'full', route: 'backend-relay', segmentRelayChecked: false };
+    if (relayMode === 'full' || candidate.restrictedOrigin || refererFallbackUsed) {
+      delivery = {
+        mode: relayMode === 'full' || candidate.restrictedOrigin ? 'full' : 'hybrid',
+        route: 'backend-relay',
+        segmentRelayChecked: false,
+        ...(refererFallbackUsed ? { reason: 'provider-referer-fallback-keeps-child-requests-relayed' } : {}),
+      };
     } else {
       const canDirect = await verifyDirectSegmentOffload(firstSegmentUrl);
       delivery = { mode: 'hybrid', route: canDirect ? 'browser-cdn-offload' : 'backend-relay',
@@ -1123,6 +1293,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
     manifestLanguages,
     delivery,
     failureStage,
+    refererFallbackUsed,
     elapsedMs: Date.now() - started,
     // Always explicit: this is a server-side origin probe, not playback in a browser.
     browserPlaybackChecked: false,

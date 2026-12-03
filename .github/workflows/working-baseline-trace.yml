@@ -13,9 +13,9 @@ jobs:
       matrix:
         include:
           - {type: movie, id: '693134', source: 'auto'}
-          - {type: movie, id: '693134', source: 'source-2'}
+          - {type: movie, id: '693134', source: 'source-4'}
           - {type: tv, id: '93405', source: 'auto'}
-          - {type: tv, id: '93405', source: 'source-2'}
+          - {type: tv, id: '93405', source: 'source-4'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

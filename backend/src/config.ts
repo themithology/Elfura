@@ -6,8 +6,11 @@
  *   - Zero local disk paths / cache directories
  *   - All secrets & upstream base URLs driven by environment variables
  *
- * The production manifest contains four approved sources only —
- *   citadel (RiveStream), greybox (Greybox), nxsha (Nxsha), vidly (Vidly)
+ * The production manifest contains six approved source IDs —
+ *   source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies; sampled live
+ *   movie/TV identity and sealed-relay media-byte gates passed), source-3 (Nxsha),
+ *   source-4 (Vidly), source-5 (qualified anime episodes), and source-6
+ *   (R2 manifest lane). IDs 3–5 remain unchanged.
  * Adapters read their own env via sourceEnv() (backend/src/sources/index.ts),
  * so BackendConfig has NO per-source keys — adding a source never touches here.
  */
@@ -98,6 +101,10 @@ const PLACEHOLDER_SECRET_RE = /^(?:replace-with-|changeme|your-secret|example|<)
 
 /** True when a real (non-placeholder) ELFURA_SECRET is set via env or .env. */
 export function hasConfiguredSecret(): boolean {
+  // cluster.js may create one private shared key for this boot so workers can
+  // verify each other's stateless tickets. It is not an operator credential and
+  // must not enable the Roxy login form.
+  if (process.env.ELFURA_CLUSTER_EPHEMERAL_SECRET === '1') return false;
   const merged = { ...readDotEnvOverlay(), ...process.env };
   return isConfiguredSecret(merged.ELFURA_SECRET);
 }

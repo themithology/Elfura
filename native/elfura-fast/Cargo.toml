@@ -1,0 +1,32 @@
+[package]
+name = "elfura-fast"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Native HLS manifest rewrite core for Elfura (parity-gated against the TypeScript reference)"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[dependencies]
+napi = { version = "2.16", features = ["napi8"] }
+napi-derive = "2.16"
+aes-gcm = "0.10"
+flate2 = "1"
+rand = "0.8"
+base64 = "0.22"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+url = "2"
+regex = "1"
+[workspace]
+
+[build-dependencies]
+napi-build = "2"

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Elfura .env audit for the active four-source runtime.
+ * Elfura .env audit for the active six-source runtime.
  *
  * Usage (inside the Pterodactyl container, next to .env):
  *   node scripts/env-audit.mjs          # report only
@@ -17,12 +17,14 @@ const FILE = process.argv.slice(2).find((a) => !a.startsWith('-')) || '.env';
 
 const SOURCE_FLAGS = {
   ELFURA_CITADEL_ENABLED: 'source-1 (Citadel/RiveStream)',
-  ELFURA_GREYBOX_ENABLED: 'source-2 (Greybox)',
+  ELFURA_MULTIMOVIES_ENABLED: 'source-2 (NAMA MultiMovies)',
   ELFURA_NXSHA_ENABLED: 'source-3 (Nxsha)',
   ELFURA_VIDLY_ENABLED: 'source-4 (Vidly)',
+  ELFURA_ANIMESALT_ENABLED: 'source-5 (AnimeSalt)',
+  ELFURA_VIDSYNC_R2_ENABLED: 'source-6 (R2 manifest lane)',
 };
 
-const RECOMMENDED = `# Elfura backend — current four-source runtime
+const RECOMMENDED = `# Elfura backend — current six-source runtime
 SERVER_PORT=8787
 HOST=0.0.0.0
 NODE_ENV=production
@@ -31,12 +33,17 @@ ALLOWED_ORIGINS=*
 RELAY_MODE=hybrid
 TMDB_API_KEY=
 
-# source-1 (Citadel/RiveStream), source-2 (Greybox), source-3 (Nxsha),
-# and source-4 (Vidly) are enabled by default. Disable only for debugging.
+# source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies), source-3
+# (Nxsha), source-4 (Vidly), source-5 (anime episodes) and source-6 (R2
+# manifest lane) are enabled by default. Disable an adapter only for debugging.
 # ELFURA_CITADEL_ENABLED=0
-# ELFURA_GREYBOX_ENABLED=0
+# ELFURA_MULTIMOVIES_ENABLED=0
 # ELFURA_NXSHA_ENABLED=0
 # ELFURA_VIDLY_ENABLED=0
+# ELFURA_ANIMESALT_ENABLED=0
+# ELFURA_VIDSYNC_R2_ENABLED=0
+# The Pterodactyl ZIP bundles wreq-js@3.2.0 and Linux x64 bindings for Source 5.
+# The runtime package remains optional for other platforms; boot never depends on it.
 `;
 
 if (ARGS.has('--print')) {

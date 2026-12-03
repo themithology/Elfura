@@ -13,6 +13,8 @@ export interface SeasonSummary {
   seasonNumber: number;
   name: string;
   episodeCount: number;
+  /** TMDB's stable internal season ID, used by exact cross-provider crosswalks. */
+  tmdbSeasonId?: number;
 }
 
 export interface EpisodeItem {
@@ -44,6 +46,8 @@ export interface MediaMetadata {
   title: string;
   /** Clean movie or series title without episode suffix, for upstream search queries. */
   rawTitle?: string;
+  /** Original-language title, available as a safe catalogue lookup alias. */
+  originalTitle?: string;
   year: string;
   /** Primary release / first-air date (YYYY-MM-DD) when available. */
   releaseDate?: string;
@@ -119,7 +123,7 @@ function unwrapPayload(raw: unknown): Record<string, unknown> | null {
   return obj;
 }
 
-const DEFAULT_TMDB_FALLBACK_KEY = '47a1a7df542d3d483227f758a7317dff';
+export const DEFAULT_TMDB_FALLBACK_KEY = '47a1a7df542d3d483227f758a7317dff';
 
 interface TmdbEndpoint {
   base: string;
@@ -323,6 +327,10 @@ export async function fetchTmdbMetadata(
       const cleanSeriesOrMovieTitle = String(
         data.title ?? data.name ?? data.original_title ?? data.original_name ?? '',
       ).trim();
+      const originalTitleValue = params.type === 'tv'
+        ? data.original_name ?? data.original_title
+        : data.original_title ?? data.original_name;
+      const originalTitle = typeof originalTitleValue === 'string' ? originalTitleValue.trim() : '';
       let baseTitle = cleanSeriesOrMovieTitle;
       let episodeName = '';
       let overview = String(data.overview ?? '').trim();
@@ -428,6 +436,9 @@ export async function fetchTmdbMetadata(
                     ? s.name.trim()
                     : `Season ${Number(s?.season_number)}`,
                 episodeCount: Math.max(0, Number(s?.episode_count) || 0),
+                ...(Number.isSafeInteger(Number(s?.id)) && Number(s?.id) > 0
+                  ? { tmdbSeasonId: Number(s?.id) }
+                  : {}),
               }))
               .filter((s) => Number.isFinite(s.seasonNumber) && s.seasonNumber >= 1)
               .sort((a, b) => a.seasonNumber - b.seasonNumber)
@@ -442,6 +453,7 @@ export async function fetchTmdbMetadata(
         ...(parsedSeasons.length ? { seasons: parsedSeasons } : {}),
         title: baseTitle,
         ...(cleanSeriesOrMovieTitle ? { rawTitle: cleanSeriesOrMovieTitle } : {}),
+        ...(originalTitle ? { originalTitle } : {}),
         year,
         ...(releaseRaw.length >= 8 ? { releaseDate: releaseRaw.slice(0, 10) } : {}),
         ...(latestDateRaw.length >= 8 ? { latestDate: latestDateRaw.slice(0, 10) } : {}),
@@ -549,6 +561,9 @@ export async function fetchTmdbSeasonEpisodes(
                     ? s.name.trim()
                     : `Season ${Number(s?.season_number)}`,
                 episodeCount: Math.max(0, Number(s?.episode_count) || 0),
+                ...(Number.isSafeInteger(Number(s?.id)) && Number(s?.id) > 0
+                  ? { tmdbSeasonId: Number(s?.id) }
+                  : {}),
               }))
               .filter((s) => Number.isFinite(s.seasonNumber) && s.seasonNumber >= 1)
               .sort((a, b) => a.seasonNumber - b.seasonNumber)

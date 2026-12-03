@@ -11,3 +11,5 @@ dist/
 
 # Private, persistent Roxy analytics and site bans
 data/
+.fast/
+native/fast-relay/*.node

@@ -1,0 +1,131 @@
+name: MultiMovies isolated upstream research
+
+# Isolated upstream research only—not production Source 2 qualification.
+# The production adapter now lives in the approved manifest. This legacy probe
+# clones pinned NAMA code into runner temp and injects a synthetic Source 2 lane
+# to observe upstream behavior; it disables the production lane and cannot
+# qualify it. The runner temporarily switches HLS extraction to return each
+# original URL-based master instead of a generated cross-source data: playlist.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/test/multimovies-research-live.mjs'
+      - 'backend/test/multimovies-research-utils.mjs'
+      - '.github/workflows/multimovies-research-qualification.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: multimovies-isolated-upstream-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  research:
+    name: isolated movie, TV, HLS, and audio research
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Build backend and run isolated research self-test
+        run: |
+          npm run build:backend
+          node backend/test/approved-source-contract.mjs
+          node backend/test/standing-rules.mjs
+          node backend/test/multimovies-research-utils.mjs
+          node backend/test/multimovies-research-live.mjs --self-test
+      - name: Fetch the pinned NAMA revision into ephemeral runner storage
+        env:
+          NAMA_PINNED_COMMIT: 63298475847880dcc675b98e094212173c7b7a45
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/multimovies-nama"
+          git -C "$RUNNER_TEMP/multimovies-nama" init --quiet
+          git -C "$RUNNER_TEMP/multimovies-nama" remote add origin https://github.com/mayurgj/nama.git
+          git -C "$RUNNER_TEMP/multimovies-nama" fetch --quiet --depth 1 origin "$NAMA_PINNED_COMMIT"
+          git -C "$RUNNER_TEMP/multimovies-nama" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/multimovies-nama" rev-parse HEAD)" = "$NAMA_PINNED_COMMIT"
+      - name: Switch the ephemeral provider to per-source URL-HLS mode
+        env:
+          MULTIMOVIES_PROVIDER_PATH: ${{ runner.temp }}/multimovies-nama/providers/multimovies.js
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { readFile, writeFile } from 'node:fs/promises';
+          const providerPath = process.env.MULTIMOVIES_PROVIDER_PATH;
+          let source = await readFile(providerPath, 'utf8');
+          const upstreamMode = 'var PER_RES_MODE = "data";';
+          const researchMode = 'var PER_RES_MODE = "master";';
+          if (source.split(upstreamMode).length !== 2) {
+            throw new Error('pinned provider mode marker changed; refusing an unreviewed patch');
+          }
+          source = source.replace(upstreamMode, researchMode);
+
+          const streamSignature = 'function mmStreamsFromParsed(parsed, ctx) {';
+          if (source.split(streamSignature).length !== 2) {
+            throw new Error('pinned URL playlist builder changed; refusing an unreviewed patch');
+          }
+          source = source.replace(streamSignature, 'function mmStreamsFromParsed(parsed, ctx, sourceUrl) {');
+          const streamStart = source.indexOf('function mmStreamsFromParsed(parsed, ctx, sourceUrl) {');
+          const streamEnd = source.indexOf('// sources:', streamStart);
+          if (streamStart < 0 || streamEnd < 0) throw new Error('could not isolate the pinned URL playlist builder');
+          const streamBody = source.slice(streamStart, streamEnd);
+          const dataPlaylist = 'var url = "data:application/vnd.apple.mpegurl;base64," + namaBase64(fpBuildPlaylist(parsed, v));';
+          if (streamBody.split(dataPlaylist).length !== 2) {
+            throw new Error('pinned data-playlist output changed; refusing an unreviewed patch');
+          }
+          source = source.slice(0, streamStart) +
+            streamBody.replace(dataPlaylist, 'var url = sourceUrl || "data:application/vnd.apple.mpegurl;base64," + namaBase64(fpBuildPlaylist(parsed, v));') +
+            source.slice(streamEnd);
+
+          const hlsMarker = 'function mmHlsStreams(sources, ctx) {';
+          const hlsStart = source.indexOf(hlsMarker);
+          const hlsEnd = source.indexOf('function mmMergeAudio', hlsStart);
+          const listMarker = '    if (!list.length) return [];';
+          const listPosition = source.indexOf(listMarker, hlsStart);
+          if (hlsStart < 0 || hlsEnd < 0 || listPosition < 0 || listPosition > hlsEnd) {
+            throw new Error('could not isolate the pinned HLS source selector');
+          }
+          const urlSourceBranch = [
+            listMarker,
+            '    return [].concat.apply([], list.map(function (item) {',
+            '      var itemCtx = Object.assign({}, ctx);',
+            '      if (!item.parsed.media.some(function (track) { return track.type === "AUDIO"; }) && item.iso) {',
+            '        itemCtx.fallbackAudio = [{ lang: item.iso, name: mmLangName(item.iso) }];',
+            '      }',
+            '      return mmStreamsFromParsed(item.parsed, itemCtx, item.src.url);',
+            '    }));',
+          ].join(String.fromCharCode(10));
+          source = source.slice(0, listPosition) + urlSourceBranch + source.slice(listPosition + listMarker.length);
+          await writeFile(providerPath, source);
+          const patched = await readFile(providerPath, 'utf8');
+          if (!patched.includes(researchMode) ||
+              !patched.includes('function mmStreamsFromParsed(parsed, ctx, sourceUrl) {') ||
+              !patched.includes('mmStreamsFromParsed(item.parsed, itemCtx, item.src.url)')) {
+            throw new Error('runner-temp URL-HLS patch verification failed');
+          }
+          console.log('Applied per-source URL-HLS mode to the runner-temp provider copy only.');
+          NODE
+      - name: Observe two titles through the pinned upstream provider (research only)
+        run: node backend/test/multimovies-research-live.mjs
+        env:
+          MULTIMOVIES_NAMA_CHECKOUT: ${{ runner.temp }}/multimovies-nama
+          MULTIMOVIES_PROVIDER_PATH: ${{ runner.temp }}/multimovies-nama/providers/multimovies.js
+          MULTIMOVIES_NAMA_COMMIT: 63298475847880dcc675b98e094212173c7b7a45
+          MULTIMOVIES_PROVIDER_MODE: per-source-url
+      - name: Preserve sanitized evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: multimovies-isolated-upstream-research-${{ github.run_id }}
+          path: ${{ runner.temp }}/multimovies-isolated-upstream-research-*.json
+          if-no-files-found: warn
+          retention-days: 14

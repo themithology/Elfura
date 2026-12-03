@@ -1,0 +1,233 @@
+name: MovieBox pre-integration qualification
+
+# Research-only gate. The script appends a disposable adapter to one in-memory
+# SourceRegistry so it can exercise Elfura's resolver, relay, and browser player;
+# it never edits or imports MovieBox into the production source manifest. A separate,
+# bounded VidStuck Orion diagnostic is reported without feeding MovieBox qualification gates.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_vidstuck_orion_load:
+        description: Run the fixed 1-to-5-to-10 RPS Orion load test after confirming authorization
+        required: true
+        type: boolean
+        default: false
+  push:
+    paths:
+      - 'backend/test/moviebox-research-live.mjs'
+      - 'backend/test/vidstuck-orion-protocol.mjs'
+      - 'backend/test/vidstuck-orion-protocol.test.mjs'
+      - 'backend/test/vidstuck-orion-rate-limit-simulation.test.mjs'
+      - '.github/workflows/moviebox-research-qualification.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: moviebox-pre-integration-qualification-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  public-web-api-and-media-bytes:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_vidstuck_orion_load != true }}
+    name: guest API, exact title identity, relay, and Chromium gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Build Elfura's backend and player bundle
+        run: npm run build
+      - name: Pin production source IDs and relay safety boundaries
+        run: node backend/test/approved-source-contract.mjs && node backend/test/vidly-restricted-origin.mjs
+      - name: Verify VidStuck Orion protocol and local rate limiting
+        run: node backend/test/vidstuck-orion-protocol.test.mjs && node backend/test/vidstuck-orion-rate-limit-simulation.test.mjs
+      - name: Install the isolated Chromium test client
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Probe MovieBox discovery, bytes, Elfura relay, and browser playback
+        run: node backend/test/moviebox-research-live.mjs
+      - name: Preserve sanitized qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: moviebox-pre-integration-qualification-${{ github.run_id }}
+          path: ${{ runner.temp }}/moviebox-qualification-*.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Surface sanitized evidence in check annotations
+        if: always()
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFile } from 'node:fs/promises';
+          import path from 'node:path';
+          const reportPath = path.join(process.env.RUNNER_TEMP, `moviebox-qualification-${process.env.GITHUB_RUN_ID}.json`);
+          try {
+            const report = JSON.parse(await readFile(reportPath, 'utf8'));
+            const emit = (title, value) => {
+              let message = JSON.stringify(value)
+                .replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+              if (message.length > 3500) {
+                message = JSON.stringify({ truncated: true, detailsAvailableInArtifact: true });
+              }
+              console.log(`::notice title=${title}::${message}`);
+            };
+            emit('MovieBox qualification summary', {
+              kind: report.kind,
+              generatedAt: report.generatedAt,
+              productionManifestIds: report.productionManifestIds,
+              productionManifestUnchanged: report.productionManifestUnchanged,
+              testOnlyAdapterInjected: report.testOnlyAdapterInjected,
+              guestTokenStatus: report.guestTokenStatus,
+              guestTokenIssued: report.guestTokenIssued,
+              mobileVisitorStatus: report.mobileVisitorStatus,
+              mobileVisitorTokenIssued: report.mobileVisitorTokenIssued,
+              mobileVisitorApiCode: report.mobileVisitorApiCode,
+              mobileVisitorApiMessage: report.mobileVisitorApiMessage,
+              mobileApiHostIndex: report.mobileApiHostIndex,
+              mobileVisitorError: report.mobileVisitorError || '',
+              playerDomainStatus: report.playerDomainStatus,
+              playerDomainApiCode: report.playerDomainApiCode,
+              playerDomainApiMessage: report.playerDomainApiMessage,
+              playerDomainUsable: report.playerDomainUsable,
+              vidstuckOrionRequestCount: report.vidstuckOrionRequestCount,
+              vidstuckOrionRateLimitCount: report.vidstuckOrionRateLimitCount,
+              gates: report.gates,
+              relayTrafficCounts: report.relayTrafficCounts,
+              browserTrafficCounts: report.browserTrafficCounts,
+              failure: report.failure || '',
+            });
+            for (const row of report.cases || []) {
+              const episode = row.type === 'tv' ? ` S${row.season}E${row.episode}` : '';
+              emit(`MovieBox ${row.type} ${row.tmdbId}${episode}`, {
+                type: row.type,
+                tmdbId: row.tmdbId,
+                season: row.season,
+                episode: row.episode,
+                expectedTitle: row.expectedTitle,
+                expectedYear: row.expectedYear,
+                tmdbMetadata: row.tmdbMetadata,
+                search: {
+                  status: row.searchStatus,
+                  code: row.searchApiCode,
+                  message: row.searchApiMessage,
+                  error: row.searchError || '',
+                  resultCount: row.searchResultCount,
+                  preview: (row.searchResultPreview || []).slice(0, 6).map((item) => ({
+                    title: String(item.title || '').slice(0, 70), type: item.type, year: item.year,
+                  })),
+                },
+                identity: {
+                  web: row.webIdentityMatch,
+                  mobile: row.mobile?.identityMatch,
+                  selected: row.identityMatch,
+                  source: row.identitySource,
+                },
+                play: {
+                  status: row.playStatus, code: row.playApiCode, message: row.playApiMessage,
+                  candidateCount: row.playCandidateCount,
+                },
+                download: {
+                  status: row.downloadStatus, code: row.downloadApiCode, message: row.downloadApiMessage,
+                  candidateCount: row.downloadCandidateCount,
+                  signed: row.downloadSignedCandidateCount,
+                  signedBt: row.downloadSignedBtCandidateCount,
+                },
+                officialWebPlay: row.officialWebPlay,
+                vidstuckOrion: row.vidstuckOrion,
+                mobile: {
+                  searchStatus: row.mobile?.searchStatus,
+                  resultCount: row.mobile?.searchResultCount,
+                  resultPreview: (row.mobile?.resultPreview || []).slice(0, 4).map((item) => ({
+                    title: String(item.title || '').slice(0, 60), type: item.type, year: item.year,
+                  })),
+                  detailsStatus: row.mobile?.detailsStatus,
+                  playInfoStatus: row.mobile?.playInfoStatus,
+                  resourceStatus: row.mobile?.resourceStatus,
+                  resourcePositionStatuses: row.mobile?.resourcePositionStatuses,
+                  candidateCount: row.mobile?.candidateCount,
+                  signedBtCandidateCount: row.mobile?.signedBtCandidateCount,
+                  error: row.mobile?.error || '',
+                },
+                directProbeCount: (row.directCandidates || []).length,
+                signedBtCandidateCount: row.signedBtCandidateCount,
+                directProbes: (row.directCandidates || []).slice(0, 8).map((candidate) => ({
+                  route: candidate.route,
+                  type: candidate.type,
+                  resolution: candidate.resolution,
+                  pathClass: candidate.pathClass,
+                  signedQueryValid: candidate.signedQueryValid,
+                  signedBtUrl: candidate.signedBtUrl,
+                  status: candidate.status,
+                  rangeStatus: candidate.rangeStatus,
+                  noRangeStatus: candidate.noRangeStatus,
+                  result: candidate.result,
+                  bytes: candidate.bytes,
+                  mediaKind: candidate.mediaKind,
+                  hostFamily: candidate.hostFamily,
+                  mediaBytesAccessible: candidate.mediaBytesAccessible,
+                  manifestValid: candidate.manifestValid,
+                })),
+                resolver: row.resolver,
+                relay: row.relay && {
+                  status: row.relay.status,
+                  kind: row.relay.kind,
+                  sameOrigin: row.relay.sameOrigin,
+                  manifestValid: row.relay.manifestValid,
+                  rewrittenChildren: row.relay.rewrittenChildren,
+                  mediaStatus: row.relay.mediaStatus,
+                  mediaBytes: row.relay.mediaBytes,
+                  mediaBytesAccessible: row.relay.mediaBytesAccessible,
+                },
+                browser: row.browser && {
+                  decoded: row.browser.decoded,
+                  seekReached: row.browser.seekReached,
+                  audioDecoded: row.browser.audioDecoded,
+                  audioRms: row.browser.audioRms,
+                  runtimeWithinTolerance: row.browser.runtimeWithinTolerance,
+                  currentSourceId: row.browser.currentSourceId,
+                  currentSourceIsLocalRelay: row.browser.currentSourceIsLocalRelay,
+                  relayResponses: row.browser.relayResponses,
+                  error: row.browser.error || '',
+                },
+                gates: row.gates,
+                error: row.error || '',
+                elapsedMs: row.elapsedMs,
+              });
+            }
+          } catch (error) {
+            console.log(`::warning title=MovieBox qualification evidence unavailable::${error.name || 'Error'}`);
+          }
+          NODE
+
+  authorized-vidstuck-orion-load:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_vidstuck_orion_load == true }}
+    name: Fixed-cap Orion API ramp
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify Orion protocol and local-only load tests
+        run: |
+          node backend/test/vidstuck-orion-protocol.test.mjs
+          node backend/test/vidstuck-orion-rate-limit-simulation.test.mjs
+          node backend/test/vidstuck-orion-load.test.mjs
+      - name: Run authorized bounded Orion load test
+        env:
+          VIDSTUCK_ORION_LOAD_AUTHORIZED: ${{ inputs.run_vidstuck_orion_load }}
+        run: node backend/test/vidstuck-orion-load.mjs
+      - name: Preserve sanitized load evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vidstuck-orion-load-${{ github.run_id }}
+          path: ${{ runner.temp }}/vidstuck-orion-load-*.json
+          if-no-files-found: warn
+          retention-days: 14

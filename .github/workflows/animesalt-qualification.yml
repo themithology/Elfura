@@ -1,0 +1,90 @@
+name: Source 5 production qualification
+
+# This workflow now exercises the registered production adapter. Every
+# real-origin probe runs on GitHub Actions, never in the agent sandbox.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/src/**'
+      - 'backend/test/animesalt-source-contract.mjs'
+      - 'backend/test/animesalt-live-browser.mjs'
+      - 'backend/test/animesalt-live-coverage.mjs'
+      - 'backend/test/ram-policy.mjs'
+      - 'backend/test/fixture-anime-priority.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/build-pterodactyl-zip.py'
+      - 'scripts/test-pterodactyl-zip.py'
+      - 'src/**'
+      - '.github/workflows/animesalt-qualification.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: build, liveness metadata, and Source 5 safety contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      # The resolver-balance workflow already runs the full npm test suite for
+      # these source changes. Keep this gate focused: these tests pin down the
+      # partial-HLS liveness fix and Source 5 contract without duplicating it.
+      - name: Verify partial HLS evidence stays unverified but retains languages
+        run: node backend/test/ram-policy.mjs && node backend/test/fixture-anime-priority.mjs
+      - name: Verify the registered Source 5 adapter fails closed and seals output
+        run: node backend/test/animesalt-source-contract.mjs
+
+  live-coverage:
+    name: live AnimeSalt title coverage and concurrency research
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Probe 14 anime identities, Hindi-labeled audio, full relay, and bounded load
+        run: node backend/test/animesalt-live-coverage.mjs
+        env:
+          ELFURA_RESOLVE_BUDGET_MS: '20000'
+          RELAY_MODE: full
+          RESOLVE_TIMEOUT_MS: '15000'
+          TMDB_TIMEOUT_MS: '8000'
+          OPENSUBTITLES_ENABLED: '0'
+
+  live-browser:
+    name: live Source 5, relay, multi-audio, and Chromium playback
+    needs: [contract, live-coverage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Install Chromium clients (wreq-js is the pinned optional runtime dependency)
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Test registered Source 5 episodes through the full relay and Chromium
+        run: node backend/test/animesalt-live-browser.mjs
+        env:
+          ELFURA_RESOLVE_BUDGET_MS: '12000'
+          RELAY_MODE: full
+          RESOLVE_TIMEOUT_MS: '10000'
+          TMDB_TIMEOUT_MS: '7000'
+          OPENSUBTITLES_ENABLED: '0'

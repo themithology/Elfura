@@ -84,7 +84,7 @@ rule('.env is published to process.env before anything reads it', () => {
 
 rule('the streaming node never scrapes when a resolver is configured', () => {
   const index = read('backend/src/index.ts');
-  const remoteBranch = index.slice(index.indexOf('if (remote) {'), index.indexOf('} else if (splitIntended'));
+  const remoteBranch = index.slice(index.indexOf('if (remote) {'), index.indexOf('} else if (!allowLocalFallback)'));
   assert.doesNotMatch(
     remoteBranch,
     /createLocalPlaybackResolver/,
@@ -92,6 +92,25 @@ rule('the streaming node never scrapes when a resolver is configured', () => {
   );
   const proxy = read('backend/src/playback-resolver.ts');
   assert.doesNotMatch(proxy, /options\.local\.resolve/, 'the proxy must never delegate to local');
+});
+
+rule('split streaming deployment refuses local source fallback', () => {
+  const streaming = read('deploy/STREAMING.env');
+  assert.ok(streaming.includes('ELFURA_RESOLVER_URL=http://'), 'the streaming role must use the separate resolver');
+  assert.match(streaming, /^ELFURA_RESOLVER_ALLOW_LOCAL=0$/m, 'invalid resolver configuration must not restart local scraping');
+  assert.match(read('.env.example'), /^# ELFURA_RESOLVER_ALLOW_LOCAL=0$/m, 'the deployment example must document fail-closed mode');
+});
+
+rule('Dumb Broker stays opt-in and discovery-only', () => {
+  const broker = read('backend/src/sources/dumb-broker.ts');
+  const registry = read('backend/src/sources/registry.ts');
+  assert.match(broker, /BROKER_URL|Dumb Broker/);
+  assert.match(broker, /'x-key': fetchKey/);
+  assert.doesNotMatch(broker, /globalThis\.fetch\s*=/, 'the broker must not replace global fetch');
+  assert.match(registry, /createResolverDiscoveryFetch/);
+  for (const file of ['backend/src/relay.ts', 'backend/src/restricted-fetch.ts', 'backend/src/sources/liveness.ts', 'backend/src/tmdb.ts']) {
+    assert.doesNotMatch(read(file), /DumbBroker|createResolverDiscoveryFetch|BROKER_URL|FETCH_KEY/, `${file} stays on its existing direct transport`);
+  }
 });
 
 rule('one resolver call, no retry, no health check', () => {
@@ -111,20 +130,31 @@ rule('one resolver call, no retry, no health check', () => {
   assert.doesNotMatch(resolveBody, /options\.remote\.probe\(/, 'no health check inside resolve');
 });
 
-rule('the player aborts before the media node does', () => {
+rule('playback resolution allows 20 seconds while remote resolver calls stay within that limit', () => {
   const player = read('src/core/player.ts');
-  assert.match(player, /AbortSignal\.timeout\(15000\)/, 'the player limit these numbers are tuned against');
+  assert.equal(
+    (player.match(/AbortSignal\.timeout\(20_000\)/g) ?? []).length,
+    2,
+    'initial playback and its token-refresh retry both allow 20 seconds',
+  );
+  assert.match(player, /AbortSignal\.timeout\(fallback \? 20_000 : 10_000\)/, 'full recovery may wait 20 seconds; partial late-wave polls remain bounded');
   const remote = read('backend/src/playback-resolver-remote.ts');
   const m = remote.match(/ELFURA_RESOLVER_TIMEOUT_MS \|\| ([\d_]+)/);
   assert.ok(m, 'the client timeout must be readable');
   const client = Number(m[1].replace(/_/g, ''));
-  assert.ok(client < 15_000, `client patience ${client}ms must be under the player's 15000ms`);
+  assert.ok(client < 20_000, `resolver client patience ${client}ms must stay under the player's 20000ms`);
 });
 
 /* ── other standing decisions ─────────────────────────────────────────────── */
 
-rule('the embed takes no client-facing AniList parameter', () => {
-  assert.doesNotMatch(read('src/embed.ts'), /anilist/i, 'plain /embed/tv/<tmdbId> only');
+rule('AniList episode overrides stay separate from TMDB route episodes', () => {
+  const schema = read('src/core/params.ts');
+  assert.match(schema, /key: 'anilistEpisode'/, 'the iframe URL schema exposes an AniList episode field');
+  assert.match(schema, /supplied AniList media ID.*independent from TMDB season\/episode/, 'the AniList episode is independent of TMDB route values');
+  const player = read('src/core/player.ts');
+  assert.match(player, /searchParams\.set\('anilistEpisode'/, 'playback requests carry the separate number');
+  const source = read('backend/src/sources/animesalt.ts');
+  assert.match(source, /query\.anilistEpisode \?\? episode/, 'Source 5 uses AniList numbering when supplied');
 });
 
 rule('playback tokens stay stateless HMAC', () => {

@@ -7,24 +7,31 @@ import { build } from 'esbuild';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { handleStreamRelay } from '../../dist/backend/relay.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
-import { greyboxCandidates } from '../../dist/backend/sources/greybox.js';
 import { selectPlaybackCandidates } from '../../dist/backend/sources/selection.js';
 import { SourceRegistry } from '../../dist/backend/sources/registry.js';
 import { rewriteHlsManifest } from '../../dist/backend/relay.js';
 
-const rows = greyboxCandidates({ sources: [
-  { url: '/api/media?fixture=hindi', type: 'hls', language: 'hin', quality: '1080p' },
-  { url: '/api/media?fixture=english', type: 'hls', language: 'eng', quality: '1080p' },
-  { url: '/api/media?fixture=telugu', type: 'hls', language: 'tel', quality: '720p' },
-] });
-assert.deepEqual(rows.languages.sort(), ['en', 'hi', 'te']);
-assert.deepEqual(rows.candidates.map(row => row.claimedAudioLang), ['hi', 'en', 'te']);
+// Generic candidate fixtures keep this language-picker contract independent of
+// any one provider's catalogue parser or URL shape.
+const rows = {
+  languages: ['hi', 'en', 'te'],
+  candidates: [
+    { key: 'solo-hindi', url: 'https://media.fixture.example/watch?fixture=hindi', type: 'hls', quality: '1080p', rank: 0, claimedAudioLang: 'hi' },
+    { key: 'solo-english', url: 'https://media.fixture.example/watch?fixture=english', type: 'hls', quality: '1080p', rank: 1, claimedAudioLang: 'en' },
+    { key: 'solo-telugu', url: 'https://media.fixture.example/watch?fixture=telugu', type: 'hls', quality: '720p', rank: 2, claimedAudioLang: 'te' },
+    { key: 'solo-unknown', url: 'https://media.fixture.example/watch?fixture=unlabelled', type: 'hls', quality: '480p', rank: 3 },
+  ],
+};
+assert.deepEqual([...rows.languages].sort(), ['en', 'hi', 'te']);
+assert.deepEqual(rows.candidates.map(row => row.claimedAudioLang), ['hi', 'en', 'te', undefined]);
 assert(rows.candidates.every(row => !row.availableAudioLangs?.length && !row.multiAudio),
   'title-wide languages must not be attached to individual single-language streams');
 
-const adapter = { id: 'source-2', label: 'Greybox', traits: [] };
+const adapter = { id: 'source-3', label: 'Source 3', traits: [] };
 const selected = selectPlaybackCandidates(rows.candidates.map(candidate => ({ adapter, candidate })), 'hi');
 assert.equal(selected[0].candidate.claimedAudioLang, 'hi', 'the requested solo-language row should rank first');
+assert(selected.some(entry => entry.candidate.url === rows.candidates[3].url),
+  'the unlabeled raw stream remains available as an unknown-language fallback');
 const untaggedClaim = { ...rows.candidates[0], audioLang: 'und' };
 assert.equal(selectPlaybackCandidates([{ adapter, candidate: untaggedClaim }], 'hi')[0].candidate.claimedAudioLang, 'hi',
   'an untagged measured language must not erase the row-level claim');
@@ -39,6 +46,13 @@ const ticket = openStreamTicket(cfg.secret, ticketValue);
 assert.equal(ticket?.l, 'hi', 'a standalone provider language claim must reach the manifest rewriter');
 assert.equal(ticket?.lang, undefined, 'the ticket uses the relay schema key `l`');
 assert.equal(ticket?.k, 'm', 'HLS choices must be marked as manifests so the relay rewrites query-shaped playlists');
+
+const unknownOption = registry.sealCandidate(adapter, rows.candidates[3], 2, new Map(), '/api/v1/stream');
+const unknownTicket = openStreamTicket(cfg.secret, new URL(unknownOption.url, 'https://elfura.test').searchParams.get('t'));
+assert.equal(unknownTicket?.u, 'https://media.fixture.example/watch?fixture=unlabelled',
+  'the otherwise-discarded generic row is retained behind the normal stream relay');
+assert.equal(unknownTicket?.k, 'm', 'unlabelled HLS is still treated as a manifest, not passed through raw');
+assert.equal(unknownTicket?.l, undefined, 'the relay does not invent a language for an unlabelled stream');
 
 // Exercise the exact switching path: the provider URL has no `.m3u8` suffix
 // and returns a generic content type. The ticket kind is what lets the relay
@@ -121,7 +135,7 @@ const { ElfuraPlayer } = await import(
 );
 const player = Object.create(ElfuraPlayer.prototype);
 const soloHindi = {
-  ...rows.candidates[0], id: 'solo-hi', sourceId: 'source-2', label: 'Greybox', type: 'hls', audioLang: 'und',
+  ...rows.candidates[0], id: 'solo-hi', sourceId: 'source-3', label: 'Source 3', type: 'hls', audioLang: 'und',
   quality: '1080p', audioTracks: [], subtitles: [], availableAudioLangs: ['hi', 'en'],
 };
 player.sources = [soloHindi];
@@ -207,4 +221,4 @@ try {
   else globalThis.window = previousWindow;
 }
 
-console.log('✓ Solo-language rows remain selectable, correctly labeled and fast; conflicting manifests are still rejected.');
+console.log('✓ Generic solo-language rows stay selectable, unlabeled HLS stays relayed, and conflicting manifest audio is rejected.');

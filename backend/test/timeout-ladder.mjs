@@ -6,7 +6,10 @@
  *
  *   resolver scan budget   5 000 ms
  *   media node patience   30 000 ms   <- 6x the work it was waiting for
- *   player patience       15 000 ms   <- the viewer's actual limit
+ *   player patience       15 000 ms   <- the viewer's previous limit
+ *
+ * The player now allows 20 seconds for playback resolution. The default ladder
+ * remains scan (5.7 s with the rescue extension) < remote client (14 s) < player (20 s).
  *
  * The media node sat waiting for an answer the player had already stopped
  * listening for, and the log filled with "This operation was aborted" for every
@@ -24,8 +27,8 @@ import assert from 'node:assert/strict';
 const { ResolverUnavailableError } = await import('../../dist/backend/playback-resolver-remote.js');
 const { createResilientPlaybackResolver } = await import('../../dist/backend/playback-resolver.js');
 
-const PLAYER_PATIENCE_MS = 15_000; // src/core/player.ts: AbortSignal.timeout(15000)
-const DEFAULT_CLIENT_PATIENCE_MS = 10_000; // playback-resolver-remote.ts default
+const PLAYER_PATIENCE_MS = 20_000; // src/core/player.ts: playback resolution timeout
+const DEFAULT_CLIENT_PATIENCE_MS = 14_000; // playback-resolver-remote.ts default
 const RESCUE_MS = 700; // RESCUE_EXTENSION_MS: one-off extension on an empty scan
 const DEFAULT_SCAN_MS = 5_000;
 
@@ -59,7 +62,7 @@ const failing = {
   setSourceEnabled: async () => false,
 };
 
-const resolver = createResilientPlaybackResolver({ remote: failing, onFallback: () => {} });
+const resolver = createResilientPlaybackResolver({ remote: failing, onFailure: () => {} });
 const started = Date.now();
 let thrown = null;
 try {

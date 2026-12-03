@@ -177,6 +177,70 @@ export function languageLabel(lang: string, explicit?: string): string {
 }
 
 /**
+ * Resolve the language of one manifest track. Engines often report an explicit
+ * `und` language even when the track NAME contains a useful label such as
+ * `1. English Audio`; prefer a real language attribute, then conservatively
+ * recover one unambiguous language name from that label. Mixed labels remain
+ * unknown rather than being guessed as either track.
+ */
+export function trackLanguage(lang?: string | null, label?: string | null): string {
+  const declared = canonLang(lang);
+  if (declared !== 'und') return declared;
+
+  const text = String(label ?? '').normalize('NFKC').trim();
+  if (!text) return 'und';
+  const direct = canonLang(text);
+  if (direct !== 'und') return direct;
+
+  const unnumbered = text.replace(/^\s*\d+\s*[.)\-:]\s*/, '');
+  const candidates = new Set<string>();
+  const add = (candidate: string) => {
+    const code = canonLang(candidate);
+    if (code !== 'und' && code !== 'mul') candidates.add(code);
+  };
+  add(unnumbered);
+  // HLS/DASH names commonly include channel or provider words around a
+  // language ("English Audio", "Hindi 5.1"). Only accept a single distinct
+  // recognized language; "Hindi / English" is ambiguous and stays `und`.
+  for (const token of unnumbered.split(/[^\p{L}\p{N}_-]+/u)) {
+    if (token.length >= 4) add(token);
+  }
+  return candidates.size === 1 ? [...candidates][0] : 'und';
+}
+
+/**
+ * Language badge for a source row. Provider-declared lists are display hints
+ * only; only `availableAudioLangs` is used as a discovered track list by the
+ * player, and the backend keeps unverified claims in `claimedAudioLangs`.
+ */
+export function sourceLanguageLabel(source: {
+  audioLang?: string | null;
+  claimedAudioLang?: string | null;
+  claimedAudioLangs?: readonly string[];
+  availableAudioLangs?: readonly string[];
+  multiAudio?: boolean;
+}): string {
+  const normalizeList = (values: readonly string[] | undefined) => [...new Set(
+    (values ?? []).map(canonLang).filter((lang) => lang !== 'und'),
+  )];
+  const available = normalizeList(source.availableAudioLangs);
+  if (available.length > 1) return available.map((lang) => languageLabel(lang)).join(' + ');
+
+  const single = source.audioLang && canonLang(source.audioLang) !== 'und'
+    ? source.audioLang
+    : source.claimedAudioLang && canonLang(source.claimedAudioLang) !== 'und'
+      ? source.claimedAudioLang
+      : undefined;
+  if (single) return languageLabel(single);
+  if (available.length === 1) return languageLabel(available[0]);
+
+  const claimed = normalizeList(source.claimedAudioLangs);
+  if (claimed.length) return claimed.map((lang) => languageLabel(lang)).join(' + ');
+  if (source.multiAudio) return 'Multi-Audio';
+  return 'Unknown';
+}
+
+/**
  * Rank how well `candidate` satisfies `wanted`. Lower is better. -1 = no match.
  *   0 exact canonical tag  hi-in == hi-in  or  hi == hin
  *   1 primary subtag       hi    == hi-in
@@ -447,7 +511,7 @@ export function buildTrackList(input: {
   };
 
   for (const n of input.native ?? []) {
-    const cLang = canonLang(n.lang || n.label);
+    const cLang = trackLanguage(n.lang, n.label);
     out.push({
       id: `native:${n.id}`,
       kind: 'native',
@@ -461,7 +525,7 @@ export function buildTrackList(input: {
   }
 
   for (const [i, x] of (input.external ?? []).entries()) {
-    const cLang = canonLang(x.lang || x.label);
+    const cLang = trackLanguage(x.lang, x.label);
     if (out.some((t) => t.kind === 'native' && matchScore(cLang, t.lang) === 0)) continue;
     out.push({
       id: `external:${cLang}:${i}`,
@@ -478,7 +542,7 @@ export function buildTrackList(input: {
     // ("Audio"), upgrade its lang/label to the active source's known dub language.
     const activeSourceEntry = discovered.find((d) => d.active);
     if (out.length === 1 && out[0].lang === 'und' && activeSourceEntry) {
-      const activeLang = canonLang(activeSourceEntry.lang || activeSourceEntry.label);
+      const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
       if (activeLang !== 'und') {
         out[0].lang = activeLang;
         out[0].label = languageLabel(activeLang, activeSourceEntry.label);
@@ -486,7 +550,7 @@ export function buildTrackList(input: {
       }
       out[0].default = true;
     } else if (out.length === 0 && activeSourceEntry) {
-      const activeLang = canonLang(activeSourceEntry.lang || activeSourceEntry.label);
+      const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
       out.push({
         id: `source:${activeLang}`,
         kind: 'source',
@@ -499,7 +563,7 @@ export function buildTrackList(input: {
     }
 
     for (const d of discovered) {
-      const cLang = canonLang(d.lang || d.label);
+      const cLang = trackLanguage(d.lang, d.label);
       const alreadyCovered = out.some((t) =>
         cLang === 'und' ? t.lang === 'und' : matchScore(cLang, t.lang) === 0,
       );

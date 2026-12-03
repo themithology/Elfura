@@ -41,10 +41,12 @@ interface SourceState {
 
 interface PersistedShape {
   sources?: Record<string, SourceState>;
+  adapterVersions?: Record<string, string>;
 }
 
 export class SourceHealthStore {
   private readonly states = new Map<string, SourceState>();
+  private readonly adapterVersions = new Map<string, string>();
   private readonly file: string;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private writeFailed = false;
@@ -69,6 +71,9 @@ export class SourceHealthStore {
           lastSuccessAt: Number.isFinite(state.lastSuccessAt) ? Number(state.lastSuccessAt) : undefined,
         });
       }
+      for (const [id, version] of Object.entries(parsed.adapterVersions ?? {})) {
+        if (typeof version === 'string' && version.length <= 100) this.adapterVersions.set(id, version);
+      }
     } catch {
       /* no file yet, or unreadable: start clean; health state is not critical */
     }
@@ -80,6 +85,33 @@ export class SourceHealthStore {
     const fresh: SourceState = { consecutiveFailures: 0, successes: 0 };
     this.states.set(id, fresh);
     return fresh;
+  }
+
+  /**
+   * Register a provider implementation behind a stable public source ID.
+   * Operator switches are keyed by source ID, so a persisted OFF switch from an
+   * old provider would otherwise silently disable its replacement after upgrade.
+   * A real implementation change starts that source with a clean health state;
+   * later operator switches persist normally under the new version.
+   */
+  migrateImplementation(id: string, version: string): boolean {
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id) || !/^[a-z0-9][a-z0-9._-]{0,99}$/i.test(version)) {
+      throw new Error('invalid source implementation identity');
+    }
+    const previous = this.adapterVersions.get(id);
+    if (previous === version) return false;
+    const state = this.states.get(id);
+    if (state) {
+      state.disabled = false;
+      state.consecutiveFailures = 0;
+      state.successes = 0;
+      state.lastError = undefined;
+      state.lastFailureAt = undefined;
+      state.lastSuccessAt = undefined;
+    }
+    this.adapterVersions.set(id, version);
+    this.scheduleSave();
+    return true;
   }
 
   /** Operator intent. This is the hard switch. */
@@ -214,9 +246,11 @@ export class SourceHealthStore {
     try {
       const sources: Record<string, SourceState> = {};
       for (const [id, state] of this.states) sources[id] = state;
+      const adapterVersions: Record<string, string> = {};
+      for (const [id, version] of this.adapterVersions) adapterVersions[id] = version;
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ sources }, null, 0), { mode: 0o600 });
+      const tmp = `${this.file}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ sources, adapterVersions }, null, 0), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
       this.writeFailed = false;
     } catch (error) {

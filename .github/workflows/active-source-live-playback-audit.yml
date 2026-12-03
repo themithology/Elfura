@@ -1,0 +1,39 @@
+name: Active-source live playback and traffic audit
+
+# This is deliberately a browser test against the deployed embed, not a source
+# contract test. The runner is the only place with real provider egress. The
+# ten-viewer burst is sequential per source, so peak load stays bounded at ten.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/test/active-source-live-playback-audit.mjs'
+      - '.github/workflows/active-source-live-playback-audit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: active-source-live-playback-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: production browser audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the headless browser
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Exercise all active sources through production resolution, relay, and player
+        run: node backend/test/active-source-live-playback-audit.mjs
+        env:
+          AUDIT_BASE_URL: https://embed.theogpiratebot.online
+          AUDIT_HIGH_CONCURRENCY: '10'
+          AUDIT_PLAYBACK_SECONDS: '6'
+          AUDIT_PLAYER_TIMEOUT_MS: '20000'
+          AUDIT_FRAME_TIMEOUT_MS: '45000'

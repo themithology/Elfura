@@ -28,11 +28,12 @@ async function node(id, useHttps) {
   };
   const real=createResolverServer({cfg:{},registry,token:secret,log:()=>{}}).server;
   const resolverPort=await listen(real);
-  const state={blocked:false,hang:false,delay:0};
+  const state={blocked:false,overloaded:false,hang:false,delay:0};
   const handler=(req,res)=>{
     if(req.url==='/resolver/api/playback') requestCounts[id-1]++;
     if(state.blocked && req.url !== '/resolver/api/health') {res.writeHead(403,{'content-type':'text/html'});return res.end('Access denied');}
     if(req.url==='/resolver/api/playback') {
+      if(state.overloaded) {res.writeHead(503,{'content-type':'application/json'});return res.end('{"error":"fixture resolver overloaded"}');}
       if(state.hang) { req.resume(); return; }
     }
     const forward=()=>{
@@ -61,6 +62,7 @@ try {
     `ELFURA_SECRET=${secret}`,`ELFURA_RESOLVER_TOKEN=${secret}`,
     `ELFURA_RESOLVER_URL=${a.url}`,`ELFURA_RESOLVER_BACKUP_URL=${b.url}`,`ELFURA_RESOLVER_THIRD_URL=${c.url}`,`ELFURA_RESOLVER_FOURTH_URL=${d.url}`,
     'ELFURA_RESOLVER_ALLOW_PUBLIC=1','ELFURA_RESOLVER_ALLOW_LOCAL=0',
+    'ELFURA_CITADEL_ENABLED=0','ELFURA_NXSHA_ENABLED=0','ELFURA_VIDLY_ENABLED=0','ELFURA_ANIMESALT_ENABLED=0','ELFURA_VIDSYNC_R2_ENABLED=0',
     'REQUIRE_PLAYBACK_TOKEN=0','ALLOWED_ORIGINS=*','ELFURA_SELF_TEST=0',
   ].join('\n')+'\n');
   const dnsHook=path.join(tmp,'test-dns.cjs');
@@ -68,7 +70,7 @@ try {
   const env={...process.env,HOST:'127.0.0.1',PORT:String(port),SERVER_PORT:String(port),NODE_ENV:'test',ELFURA_SUPERVISE:'0',NODE_EXTRA_CA_CERTS:certPath,NODE_OPTIONS:`--require=${dnsHook}`};
   // The test must actually load these values from the installed .env, not a
   // convenient parent environment that hides a launcher or Pterodactyl bug.
-  for(const key of ['ELFURA_SECRET','ELFURA_RESOLVER_TOKEN','ELFURA_RESOLVER_URL','ELFURA_RESOLVER_BACKUP_URL','ELFURA_RESOLVER_THIRD_URL','ELFURA_RESOLVER_FOURTH_URL','ELFURA_RESOLVER_ALLOW_PUBLIC','ELFURA_RESOLVER_ALLOW_LOCAL','REQUIRE_PLAYBACK_TOKEN','ALLOWED_ORIGINS','ELFURA_SELF_TEST']) delete env[key];
+  for(const key of ['ELFURA_SECRET','ELFURA_RESOLVER_TOKEN','ELFURA_RESOLVER_URL','ELFURA_RESOLVER_BACKUP_URL','ELFURA_RESOLVER_THIRD_URL','ELFURA_RESOLVER_FOURTH_URL','ELFURA_RESOLVER_ALLOW_PUBLIC','ELFURA_RESOLVER_ALLOW_LOCAL','ELFURA_CITADEL_ENABLED','ELFURA_NXSHA_ENABLED','ELFURA_VIDLY_ENABLED','ELFURA_ANIMESALT_ENABLED','ELFURA_VIDSYNC_R2_ENABLED','REQUIRE_PLAYBACK_TOKEN','ALLOWED_ORIGINS','ELFURA_SELF_TEST']) delete env[key];
   const child=spawn(process.execPath,['index.js'],{cwd:tmp,env,detached:true,stdio:['ignore','pipe','pipe']});children.push(child);
   let logs='';child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
   const base=`http://127.0.0.1:${port}`;
@@ -115,6 +117,25 @@ try {
   await playback(81,'&nonce=other-viewer');
   assert.equal((await playback(80,'&nonce=package-viewer&source=source-4')).node,owner);
   assert.equal((await playback(80,'&nonce=package-viewer&late=1')).node,owner);
+
+  // Exercise actual ZIP runtime behavior under a burst while every resolver
+  // returns overload. Local source adapters are disabled in this media .env so
+  // a hidden local fallback would surface as 404, not be mistaken for success.
+  // Correct behavior is remote-only retries and then a truthful backend-offline
+  // 503, even after the pool has paused every failing node.
+  for(const resolver of [a,b,c,d]) { resolver.state.blocked=false; resolver.state.overloaded=true; }
+  const overloadCountsBefore=[...requestCounts];
+  const overloadResponses=await Promise.all(Array.from({length:24},async(_,i)=>{
+    const response=await fetch(`${base}/api/v1/playback?type=movie&tmdb=${900+i}`,{headers:{origin:base,'user-agent':'Mozilla/5.0'}});
+    return {status:response.status,body:await response.json()};
+  }));
+  assert(overloadResponses.every(result=>result.status===503&&result.body.reason==='resolver-down'),
+    `overloaded remote pool must fail closed with backend-offline responses, got ${JSON.stringify(overloadResponses.map(x=>({status:x.status,reason:x.body.reason})))}`);
+  assert(requestCounts.reduce((sum,count)=>sum+count,0)>overloadCountsBefore.reduce((sum,count)=>sum+count,0),
+    'the overload burst must reach configured remote resolvers before failing');
+  assert(!overloadResponses.some(result=>result.status===404),
+    'a resolver outage must never degrade into local source discovery or a misleading no-sources response');
+
   // Pterodactyl startup variables can override the .env values. Confirm that the
   // package emits a useful warning instead of silently running only one node.
   const nextSocket=net.createServer();await new Promise(r=>nextSocket.listen(0,'127.0.0.1',r));
@@ -126,7 +147,7 @@ try {
   assert.match(overrideLogs,/ELFURA_RESOLVER_FOURTH_URL.*overrides \.env/);
   assert.match(overrideLogs,/3 resolver URLs configured/);
   assert(!overrideLogs.includes(secret),'override warning must not reveal secrets');
-  console.log('packaged .env: four-node balancing, 403 failover, diagnostics and override warning OK');
+  console.log('packaged ZIP: four-node balancing, 403 failover, overloaded resolvers stay remote-only, diagnostics and override warning OK');
 } catch(error) {
   const message=String(error instanceof Error?error.message:error).replaceAll(secret,'[redacted]').replace(/[\r\n]+/g,' ').replace(/%/g,'%25');
   console.log(`::error title=resolver-package-regression::${message}`);

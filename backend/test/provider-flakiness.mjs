@@ -81,6 +81,45 @@ try {
   }
 
   /* ------------------------------------------------------------------ */
+  /* 2b. One dead audio rendition must not condemn the whole lane         */
+  /* ------------------------------------------------------------------ */
+  // The only Multi-Audio lane of a source disappeared whenever its default
+  // audio playlist answered 404, even though the video variant was fine and
+  // the lane played in the browser. A dead video variant still removes the
+  // lane; a dead audio rendition alone must keep it, ranked unverified.
+  const multiMaster =
+    '#EXTM3U\n'
+    + '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",DEFAULT=YES,AUTOSELECT=YES,URI="https://flaky.example/aud/hi.m3u8"\n'
+    + '#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="aud"\n'
+    + '/vid/child.m3u8\n';
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/aud/hi.m3u8')) return new Response('gone', { status: 404 });
+    if (url.includes('/vid/child.m3u8')) return new Response(CHILD);
+    if (url.includes('/multi/')) return new Response(multiMaster);
+    return new Response('nope', { status: 404 });
+  };
+  const audioDead = await verifyAndFilterCandidatesDetailed([
+    lane('https://flaky.example/multi/master.m3u8'),
+  ]);
+  assert.equal(audioDead.probedDead.size, 0, 'a dead audio rendition must not be reported as a dead lane');
+  assert.equal(audioDead.candidates.length, 1, 'the lane stays available (unverified) when only its audio rendition 404s');
+
+  const multiMasterDeadVideo = multiMaster.replace('/vid/child.m3u8', '/vid/gone.m3u8');
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/aud/hi.m3u8')) return new Response(CHILD);
+    if (url.includes('/vid/gone.m3u8')) return new Response('gone', { status: 404 });
+    if (url.includes('/multidead/')) return new Response(multiMasterDeadVideo);
+    return new Response('nope', { status: 404 });
+  };
+  const videoDead = await verifyAndFilterCandidatesDetailed([
+    lane('https://flaky.example/multidead/master.m3u8'),
+  ]);
+  assert.equal(videoDead.candidates.length, 0, 'a dead video variant must still remove the lane');
+  assert.ok(videoDead.probedDead.has('https://flaky.example/multidead/master.m3u8'));
+
+  /* ------------------------------------------------------------------ */
   /* 3. Throttling one moment must not cost the other moment            */
   /* ------------------------------------------------------------------ */
   // Same title, asked twice: the first probe is refused, the second succeeds.

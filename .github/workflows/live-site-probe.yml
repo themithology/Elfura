@@ -4,9 +4,17 @@ on:
   # Manual only: every run resolves real titles through the deployed panel,
   # which loads upstream providers from the panel's IP. Never auto-run.
   workflow_dispatch:
+    inputs:
+      profile:
+        description: 'Select the existing deployment baseline, or a specific source lane after it has been deployed.'
+        required: true
+        type: choice
+        options: [baseline, source-5, source-6]
+        default: baseline
 
 jobs:
   probe:
+    if: ${{ inputs.profile != 'source-5' }}
     name: probe (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -46,3 +54,41 @@ jobs:
           SITE_ORIGIN: https://embed.theogpiratebot.online
           PROBE_TYPE: ${{ matrix.type }}
           PROBE_TMDB: ${{ matrix.tmdb }}
+
+  probe-source-6:
+    if: ${{ inputs.profile == 'source-6' }}
+    name: probe (Source 6 · Dune Part Two)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Probe the deployed Source 6 through the production relay
+        run: node backend/test/live-site-probe.mjs
+        env:
+          SITE_ORIGIN: https://embed.theogpiratebot.online
+          PROBE_TYPE: movie
+          PROBE_TMDB: '693134'
+          PROBE_SOURCE: source-6
+
+  probe-source-5:
+    if: ${{ inputs.profile == 'source-5' }}
+    name: probe (Source 5 · Naruto S1E1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Probe the deployed Source 5 through the production relay
+        run: node backend/test/live-site-probe.mjs
+        env:
+          SITE_ORIGIN: https://embed.theogpiratebot.online
+          PROBE_TYPE: tv
+          PROBE_TMDB: '46260'
+          PROBE_SEASON: '1'
+          PROBE_EPISODE: '1'
+          PROBE_SOURCE: source-5

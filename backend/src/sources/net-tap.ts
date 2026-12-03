@@ -27,6 +27,27 @@ const recording = new AsyncLocalStorage<boolean>();
 const INSTALLED = Symbol.for('elfura.netTap.wrapper');
 type MarkedFetch = typeof fetch & { [INSTALLED]?: boolean };
 
+/** Run an internal transport without recording its control-plane host. */
+export function runWithoutNetTap<T>(fn: () => Promise<T>): Promise<T> {
+  return recording.run(true, fn);
+}
+
+/** Record the logical upstream request when a transport (such as Dumb Broker) is injected. */
+export function recordNetResult(
+  rawUrl: string,
+  result: { status?: number; error?: string; ms: number },
+): void {
+  const bucket = storage.getStore();
+  if (!bucket || recording.getStore()) return;
+  let host = 'unknown';
+  try {
+    host = new URL(rawUrl).host;
+  } catch {
+    /* keep 'unknown' */
+  }
+  bucket.push({ host, ...result });
+}
+
 /** Reattach if another startup layer has replaced global fetch. */
 export function installNetTap(): void {
   const original = globalThis.fetch as MarkedFetch;

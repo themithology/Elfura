@@ -4,7 +4,7 @@
  * Runs the real browser flow against a deployed Elfura origin:
  *   1. GET  /api/v1/catalog            (TMDB sanity)
  *   2. POST /api/v1/session            (mint pltoken, same UA throughout)
- *   3. GET  /api/v1/playback           (combined, source-1, source-2, source-3, source-4)
+ *   3. GET  /api/v1/playback           (combined and source-specific; Source 5 is opt-in after deployment)
  *   4. GET  primary stream manifest    (real manifest bytes via relay)
  * Reports only counts/labels/statuses via GitHub annotations — never URLs,
  * tokens, or provider identifiers.
@@ -14,6 +14,10 @@ const TYPE = (process.env.PROBE_TYPE || 'movie') === 'tv' ? 'tv' : 'movie';
 const TMDB = process.env.PROBE_TMDB || '693134';
 const SEASON = process.env.PROBE_SEASON || '1';
 const EPISODE = process.env.PROBE_EPISODE || '1';
+const PROBE_SOURCE = (process.env.PROBE_SOURCE || '').trim();
+const APPROVED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const QUALIFIED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+if (PROBE_SOURCE && !APPROVED_SOURCE_IDS.includes(PROBE_SOURCE)) throw new Error('PROBE_SOURCE must be a generic approved source ID');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
 function annotate(level, title, message) {
@@ -71,7 +75,10 @@ const seasonQ = TYPE === 'tv' ? `&s=${SEASON}&e=${EPISODE}` : '';
 let primaryUrl = '';
 let combinedUrls = [];
 if (token) {
-  for (const source of ['combined', 'source-1', 'source-2', 'source-3', 'source-4']) {
+  const sourceChecks = PROBE_SOURCE
+    ? ['combined', PROBE_SOURCE]
+    : ['combined', ...QUALIFIED_SOURCE_IDS];
+  for (const source of sourceChecks) {
     try {
       const srcQ = source === 'combined' ? '' : `&source=${source}`;
       const pb = await req(`/api/v1/playback?type=${TYPE}&tmdb=${TMDB}${seasonQ}${srcQ}`, {

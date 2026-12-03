@@ -1,0 +1,42 @@
+name: source 2 research probe
+
+# Real-network stage-by-stage attrition report for the production Source 2
+# adapter. No URLs, tokens or media bytes are printed — hosts and counters only.
+on:
+  push:
+    paths:
+      - 'scripts/source2-research.mjs'
+      - '.github/workflows/source2-research.yml'
+      - 'backend/src/sources/multimovies-provider.ts'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source2-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  research:
+    name: stage attrition on live upstreams
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+      - name: Research Dead-End Job S01E01 (tv/289517/1/1)
+        run: node scripts/source2-research.mjs 289517 tv 1 1 'Dead-End Job'
+      - name: Research Panchayat S5E1 (tv/101352/5/1)
+        run: node scripts/source2-research.mjs 101352 tv 5 1 'Panchayat'
+      - name: Research Your Name movie (movie/372058)
+        run: node scripts/source2-research.mjs 372058 movie 0 0 'Your Name'
+      - name: Rollup case lane counts (cap-proof)
+        run: node scripts/source2-research.mjs --rollup
+      - name: Dump watchConfig for the three cases
+        run: node scripts/source2-research.mjs --dump-watch

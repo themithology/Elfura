@@ -8,13 +8,11 @@
  * media server behaves correctly when that process is unhealthy, so this test
  * pins the four behaviours that matter:
  *
- *   1. A resolver that is not reachable must never turn the media node into a
- *      scraper. Scraping there competes with the relay and starves video - the
- *      operator saw exactly that as "the streaming node keeps fetching".
- *
- *      An earlier version of this file demanded 503, then a later one demanded
- *      a local fallback, and both were wrong for opposite reasons. The settled
- *      rule: retry, ask health, then fail with a message a viewer can act on.
+ *   1. Once a remote resolver is configured, its outage must never turn the
+ *      media node into a scraper. That competes with the relay and starves video
+ *      - the operator saw exactly that as "the streaming node keeps fetching".
+ *      A balanced deployment may fail over to other configured remote resolvers;
+ *      when all fail, playback reports backend offline instead of scraping here.
  *   2. Media serving never depends on the resolver. Health, the catalogue and
  *      the control panel keep answering while the resolver is dead.
  *   3. The control panel reports `unavailable: true` with `sources: null`, not an
@@ -31,7 +29,7 @@ import assert from 'node:assert/strict';
 
 // The resolver API must expose exactly the production manifest, not the old
 // research inventory. Exact ids make both additions and accidental removals loud.
-const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4'];
+const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 const MIN_LISTED_SOURCES = EXPECTED_SOURCE_IDS.length;
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -213,11 +211,11 @@ await check('public health exposes a count, never a list', async () => {
   const body = await (await fetch(`${mediaBase}/api/v1/health`)).json();
   assert.equal(body.sources, undefined, 'the public health route must not list sources');
   assert.doesNotMatch(JSON.stringify(body), /source-\d+/, 'no source id may appear in a public body');
-  assert.equal(typeof body.sourceCount, 'number');
+  assert.equal(body.sourceCount, 6, 'the public count tracks all six enabled source lanes without listing their IDs');
 });
 
 await check('resolver lists every source with health', () => {
-  // Each row is one source group, and only the four approved source groups exist.
+  // Each row is one source group, and only the six approved source groups exist.
   assert.equal(listed.sources.length, MIN_LISTED_SOURCES, 'the configured board');
   assert.deepEqual(listed.sources.map(source => source.id), EXPECTED_SOURCE_IDS);
   for (const source of listed.sources) {
@@ -248,6 +246,33 @@ await check('only an operator switch removes a source', () => {
   assert.equal(store.shouldAttempt('source-2'), false);
   store.setEnabled('source-2', true);
   assert.equal(store.shouldAttempt('source-2'), true, 'switching back on restores it immediately');
+});
+
+await check('replacement Source 2 is re-enabled once without erasing future operator switches', async () => {
+  const legacyDir = path.join(tmp, 'legacy-source-2-health');
+  fs.mkdirSync(legacyDir, { recursive: true });
+  fs.writeFileSync(path.join(legacyDir, 'source-health.json'), JSON.stringify({
+    sources: { 'source-2': { disabled: true, consecutiveFailures: 9, successes: 3, lastError: 'old Greybox failures' } },
+  }));
+  const { SourceRegistry } = await import('../../dist/backend/sources/registry.js');
+  const originalDataDir = process.env.ROXY_DATA_DIR;
+  process.env.ROXY_DATA_DIR = legacyDir;
+  try {
+    const upgradedRegistry = new SourceRegistry({ secret });
+    assert.equal(upgradedRegistry.health.shouldAttempt('source-2'), true,
+      'the new MultiMovies adapter must not inherit Greybox’s persisted OFF switch');
+    assert.equal(upgradedRegistry.health.snapshot([{ id: 'source-2', label: 'Source 2' }])[0].consecutiveFailures, 0);
+    await wait(1100);
+
+    upgradedRegistry.health.setEnabled('source-2', false);
+    await wait(1100);
+    const afterOperatorSwitch = new SourceRegistry({ secret });
+    assert.equal(afterOperatorSwitch.health.shouldAttempt('source-2'), false,
+      'a new explicit operator switch still persists across restarts');
+  } finally {
+    if (originalDataDir === undefined) delete process.env.ROXY_DATA_DIR;
+    else process.env.ROXY_DATA_DIR = originalDataDir;
+  }
 });
 
 // ---- A public resolver URL must be refused ---------------------------------
