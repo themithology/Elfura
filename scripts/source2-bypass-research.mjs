@@ -299,3 +299,44 @@ if (MODE === 'hubcloud' || MODE === 'allflow') {
     }
   }
 }
+
+if (MODE === 'insertunit' || MODE === 'allflow') {
+  for (const u of ['https://api.insertunit.ws/embed/imdb/tt5311514', 'https://api.insertunit.ws/embed/imdb/tt27048587']) {
+    for (const [via, get] of [
+      ['wreq', browserGet],
+      ['plain', plainGet],
+    ]) {
+      const g = await get(u, { headers: { Referer: 'https://streams.iqsmartgames.com/', Origin: 'https://streams.iqsmartgames.com' } });
+      if (g.err) { notice('InsertUnit', `path=${new URL(u).pathname} via=${via} ERR=${g.err}`); continue; }
+      let shape = 'text';
+      try {
+        const d = JSON.parse(g.text);
+        shape = `json keys=${Object.keys(d).slice(0, 12).join(',')}`;
+        if (Array.isArray(d.sources)) shape += ` sources=${d.sources.length}`;
+        if (Array.isArray(d.streams)) shape += ` streams=${d.streams.length}`;
+        if (d.file) shape += ' file=yes';
+        if (d.url) shape += ' url=yes';
+      } catch { shape = `text sig=${sig(g.text)}`; }
+      notice('InsertUnit', `path=${new URL(u).pathname} via=${via} status=${g.status} ct=${String(g.ct || '').slice(0, 40)} bytes=${g.text.length} ${shape} hosts=${hostsOf(g.text, 8)}`);
+    }
+  }
+  // The media host itself: is it a direct MP4/HLS endpoint?
+  for (const u of ['https://ov.bulandagothics.com/ro1EUGz3M3Da3YZD/18876']) {
+    for (const [via, get] of [
+      ['wreq', browserGet],
+      ['plain', plainGet],
+    ]) {
+      try {
+        const ctrl = AbortSignal.timeout(12_000);
+        const init = { headers: { Referer: 'https://streams.iqsmartgames.com/', Range: 'bytes=0-255' }, signal: ctrl, redirect: 'manual' };
+        const r = await fetch(u, init);
+        const buf = new Uint8Array(await r.arrayBuffer());
+        const head = Buffer.from(buf.subarray(0, 32)).toString('latin1');
+        const magic = head.includes('ftyp') ? 'mp4-ftyp' : buf[0] === 0x47 ? 'mpegts' : head.includes('#EXTM3U') ? 'm3u8' : 'other';
+        notice('OvHost', `via=plain status=${r.status} ct=${String(r.headers.get('content-type') || '').slice(0, 40)} bytes=${buf.length} magic=${magic}`);
+      } catch (e) {
+        notice('OvHost', `via=plain ERR=${String(e?.message ?? e).slice(0, 130)}`);
+      }
+    }
+  }
+}

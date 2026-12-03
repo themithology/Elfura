@@ -27,6 +27,7 @@ jobs:
             filter: watch
           - mode: playdrive
           - mode: browser-gdmirror
+          - mode: insertunit
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
