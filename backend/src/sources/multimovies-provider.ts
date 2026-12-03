@@ -952,7 +952,9 @@ function mmPickSources(list, meta) {
     .sort(function (a, b) {
       return mmLangRank(a.iso) - mmLangRank(b.iso);
     });
-  namaDiag({ stage: "pick-sources", input: list.length, kept: picked.length, labels: list.map(function (s) { return String(s.label || "").slice(0, 30); }) });
+  if (list.length) {
+    namaDiag({ stage: "pick-sources", input: list.length, kept: picked.length, labels: list.map(function (s) { return String(s.label || "").slice(0, 30); }) });
+  }
   return picked;
 }
 
@@ -1311,9 +1313,10 @@ function mmBestPerHeight(lists) {
     .forEach(function (s) {
       var k = s._height;
       var arr = (best[k] = best[k] || []);
-      // Up to four distinct audio loads per resolution are genuinely different
-      // lanes (different dubs/mirrors), not redundancy — keep them.
-      if (arr.length < 4) arr.push(s);
+      // User asked to accept as many sources as possible: keep up to eight
+      // distinct audio loads per resolution (different dubs/mirrors), and let
+      // the liveness probe sort out which one actually plays.
+      if (arr.length < 8) arr.push(s);
     });
   var kept = [];
   for (var k in best) kept = kept.concat(best[k]);
@@ -1501,7 +1504,9 @@ function mmExtractServers(site, servers, meta) {
         var ctx = { site: site, server: srv.name, meta: meta, host: namaHost(srv.url), audios: [] };
         return mmTimeout(ex.run(srv, ctx), MM_SERVER_TIMEOUT)
           .then(function (streams) {
-            namaDiag({ stage: "extract-raw", host: namaHost(String(srv.url || "")), streamsIn: (streams || []).length });
+            if ((streams || []).length) {
+              namaDiag({ stage: "extract-raw", host: namaHost(String(srv.url || "")), streamsIn: streams.length });
+            }
             streams = mmBestPerHeight([streams]);
             if (!streams.length) return streams;
             return mmDisguised(streams[0]).then(function (bad) {
