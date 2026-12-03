@@ -79,15 +79,19 @@ for (const c of (dumpQuery ? [] : CASES)) {
 if (dumpQuery) {
   const base = 'https://m1.multimovies.courses';
   const UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
+  const hp = (u) => {
+    try { const p = new URL(String(u || '')); return p.host + p.pathname; } catch { return String(u || '').slice(0, 90); }
+  };
   const search = async (q) => {
     const r = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(`search HTTP ${r.status}`);
     return r.json();
   };
+  const embedUrls = [];
   for (const q of ['Dead-End Job', 'Panchayat', 'Your Name']) {
     try {
       const d = await search(q);
-      const hits = (d.tv_shows || []).concat(d.movies || []).slice(0, 3);
+      const hits = (d.tv_shows || []).concat(d.movies || []).slice(0, 2);
       for (const h of hits) {
         const url = base + h.url;
         const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) });
@@ -106,11 +110,12 @@ if (dumpQuery) {
         try {
           const cfg = JSON.parse(html.slice(open, end + 1));
           const servers = Array.isArray(cfg.initialServers) ? cfg.initialServers : [];
-          console.log(`::notice title=Source2Dump::q=${q} page=${h.url} servers=${servers.length}`);
+          // One compact line per watch page: everything we need about the server shelf.
+          const compact = servers.map((s) => `${String(s.name || '').slice(0, 16)}=${hp(s.url)}`).join(' | ');
+          console.log(`::notice title=Source2Dump::q=${q} page=${h.url} n=${servers.length} ${clean(compact)}`);
           for (const s of servers) {
-            let hp = '';
-            try { const u = new URL(String(s.url || '')); hp = u.host + u.pathname; } catch { hp = String(s.url || '').slice(0, 80); }
-            console.log(`::notice title=Source2Server::q=${q} name=${String(s.name || '').slice(0, 40)} type=${String(s.type || '').slice(0, 20)} note=${String(s.note || s.description || s.label || '').slice(0, 60)} url=${hp}`);
+            const u = String(s.url || '');
+            if (/modiplay|iqsmartgames/.test(u)) embedUrls.push(u);
           }
         } catch (e) {
           console.log(`::notice title=Source2Dump::q=${q} parse-error=${String(e?.message ?? e).slice(0, 100)}`);
@@ -120,13 +125,29 @@ if (dumpQuery) {
       console.log(`::notice title=Source2Dump::q=${q} error=${String(e?.message ?? e).slice(0, 120)}`);
     }
   }
-  // bounded reachability probe of the two unmatched hosts (status + content-type only)
-  for (const host of ['rozgarlelo.modiplay.xyz', 'streams.iqsmartgames.com']) {
+  // Structural probe of the two unmatched iframe fronts: what kind of page is
+  // it, and does the body reference media URLs at all? Logs shapes and hosts,
+  // never raw tokens or bodies.
+  const HOST_RE = /https?:\/\/([a-z0-9.-]+)[^\s"'<>]*/gi;
+  for (const u of [...new Set(embedUrls)]) {
     try {
-      const r = await fetch(`https://${host}/`, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000), redirect: 'manual' });
-      console.log(`::notice title=Source2Host::host=${host} status=${r.status} ct=${String(r.headers.get('content-type') || '').slice(0, 60)} loc=${String(r.headers.get('location') || '').slice(0, 80)}`);
+      const r = await fetch(u, { headers: { 'User-Agent': UA, Referer: base + '/' }, signal: AbortSignal.timeout(8000), redirect: 'follow' });
+      const body = await r.text();
+      const hostsHit = new Set();
+      let hm;
+      const re = new RegExp(HOST_RE);
+      while ((hm = re.exec(body)) && hostsHit.size < 12) hostsHit.add(hm[1]);
+      const signals = [
+        body.includes('.m3u8') ? 'm3u8' : '',
+        body.includes('.mp4') ? 'mp4' : '',
+        /sources|file\s*:/i.test(body) ? 'sources' : '',
+        /unseal|decrypt|aes|xor/i.test(body) ? 'crypto' : '',
+        /imdb/i.test(body) ? 'imdb' : '',
+        /themoviedb|tmdb/i.test(body) ? 'tmdb' : '',
+      ].filter(Boolean).join('+') || 'none';
+      console.log(`::notice title=Source2Host::${clean(hp(u))} status=${r.status} ct=${String(r.headers.get('content-type') || '').slice(0, 40)} bytes=${body.length} sig=${signals} hosts=${[...hostsHit].join(',')}`);
     } catch (e) {
-      console.log(`::notice title=Source2Host::host=${host} error=${String(e?.message ?? e).slice(0, 120)}`);
+      console.log(`::notice title=Source2Host::${clean(hp(u))} error=${String(e?.message ?? e).slice(0, 120)}`);
     }
   }
 }
