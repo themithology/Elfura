@@ -165,9 +165,6 @@ export class SourceRegistry {
             .filter((adapter) => adapter.enabled())
             .map(async (adapter) => {
             const started = Date.now();
-            if (params.type === 'movie' && adapter.traits?.includes('animeEpisode')) {
-                return { id: adapter.id, raw: 0, ms: 0, net: '0 req', skipped: 'TV anime only' };
-            }
             const query = {
                 type: params.type,
                 tmdbId: params.tmdbId,

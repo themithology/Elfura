@@ -520,10 +520,15 @@ assert.equal(pageCalls, beforeMissingMetadata, 'missing TMDB metadata must stop 
 const beforeNonAnime = pageCalls;
 const nonAnime = await adapter.resolve({
   type: 'tv', tmdbId: '1399', season: 1, episode: 1,
-  resolveMetaFallback: async () => ({ ...meta, originalLanguage: 'en' }),
+  resolveMetaFallback: async () => ({
+    ...meta, originalLanguage: 'en',
+    // A season id that is absent from the crosswalk fixture — the adapter must
+    // stop at the identity lookup, never the catalogue.
+    seasons: [{ seasonNumber: 1, episodeCount: 7, tmdbSeasonId: 999001 }],
+  }),
 });
 assert.deepEqual(nonAnime.candidates, []);
-assert.equal(pageCalls, beforeNonAnime, 'non-Japanese animation metadata must stop before catalogue lookup');
+assert.equal(pageCalls, beforeNonAnime, 'a season absent from the identity crosswalk must stop before catalogue lookup');
 
 for (const invalid of [
   { type: 'movie', tmdbId: '46260', season: 1, episode: 1 },

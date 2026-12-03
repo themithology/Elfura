@@ -269,14 +269,15 @@ export function createAnimesaltAdapter(options = {}) {
 
         stage = 'metadata';
         const meta = await query.resolveMetaFallback?.();
-        if (
-          meta?.originalLanguage !== 'ja' ||
-          !meta.genres?.some((genre) => String(genre).toLowerCase() === 'animation')
-        ) {
-          prefetchedPageController?.abort();
-          return finishEmpty('not-confirmed-japanese-animation');
-        }
-        const episodeName = meta.episodeName ?? '';
+        // There is deliberately no country-of-origin or genre gate here. The
+        // adapter used to refuse anything that was not confirmed Japanese
+        // animation, which silently excluded Western animation (e.g. anything
+        // on AniList with an English original language) from ever being asked.
+        // Correctness now rests entirely on: the static TMDB-season → AniList
+        // crosswalk (an unmapped season id ends here), the exact normalized
+        // episode-title match against the catalogue page, and the liveness
+        // probe before any lane is published.
+        const episodeName = meta?.episodeName ?? '';
         if (!episodeName) {
           prefetchedPageController?.abort();
           return finishEmpty('metadata-unavailable');
