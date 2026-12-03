@@ -27,12 +27,20 @@ const sig = (t) => [
   /eval\(function\(p,a,c,k/.test(t) ? 'packed' : '',
 ].filter(Boolean).join('+') || 'none';
 
-for (const [kind, path] of [['movie', '/watch/movie/550'], ['movie', '/watch/movie/372058'], ['tv', '/watch/tv/101352/5/1'], ['tv', '/watch/tv/289517/1/1']]) {
+const FILTER = process.argv[2] || '';
+for (const [kind, path] of [['tv', '/watch/tv/101352/5/1'], ['tv', '/watch/tv/289517/1/1'], ['movie', '/watch/movie/372058']]) {
+  if (FILTER && !path.includes(FILTER)) continue;
   const pageUrl = `https://vidly.pro${path}`;
   for (const [label, hdr] of [['vidly-ref', { Referer: 'https://vidly.pro/' }], ['embed-ref', { Referer: EMBED_ORIGIN + '/', Origin: EMBED_ORIGIN }], ['no-ref', {}]]) {
     const r = await get(pageUrl, { Accept: 'text/html', ...hdr });
     const candidates = [...new Set((r.text.match(/https?:\/\/[^\s"'<>\\]+?\.m3u8[^\s"'<>\\]*/gi) || []).concat((r.text.match(/https?:\/\/[^\s"'<>\\]+?\.mpd[^\s"'<>\\]*/gi) || [])))].filter((u) => /rousav\.tech/i.test(u));
     notice('VidlyPage', `path=${path} via=${label} status=${r.status} acao=${r.acao} ct=${r.ct} bytes=${r.bytes} sig=${sig(r.text)} candidates=${candidates.length} loc=${r.loc || '-'} err=${r.err || 'none'}`);
+    if (label === 'vidly-ref' && r.status === 200) {
+      const xfo = 'x-frame-options', csp = 'content-security-policy';
+      const rr = await fetch(pageUrl, { headers: { 'User-Agent': UA, Accept: 'text/html', Referer: 'https://vidly.pro/' }, signal: AbortSignal.timeout(10_000) });
+      const hdr = (k) => String(rr.headers.get(k) || 'absent').slice(0, 120);
+      notice('VidlyFraming', `path=${path} status=${rr.status} xfo=${hdr(xfo)} acao=${hdr('access-control-allow-origin')} csp-frame=${/frame-ancestors[^;]*/i.exec(hdr(csp))?.[0] || 'absent'}`);
+    }
     if (r.status === 200 && candidates.length) {
       for (const [cl, ch] of [['vidly-ref', { Referer: pageUrl, Origin: 'https://vidly.pro' }], ['embed-ref', { Referer: EMBED_ORIGIN + '/', Origin: EMBED_ORIGIN }], ['no-ref', {}]]) {
         const mf = await get(candidates[0], { Accept: '*/*', ...ch });
