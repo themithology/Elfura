@@ -11,3 +11,12 @@ try {
   notice('anilist-20', JSON.stringify(j?.data?.Media ?? j));
 } catch (e) { notice('anilist-20-error', String(e?.message ?? e)); }
 console.log('::notice title=done::ok');
+// existence check only — status + byte size, no content dump
+for (const [label, path] of [['anime-jjk', '/v5/anime/113415/1_1.json'], ['anime-op', '/v5/anime/21/1_1.json']]) {
+  try {
+    const res = await fetch(`https://r2.vidsync.pro${path}`, { headers: { Accept: 'application/json', 'User-Agent': UA, Referer: EMBED_REFERER }, signal: AbortSignal.timeout(12_000) });
+    console.log(`::notice title=existence-${label}::status=${res.status}`);
+  } catch (e) {
+    console.log(`::notice title=existence-${label}::error=${String(e?.message ?? e).slice(0, 80)}`);
+  }
+}
