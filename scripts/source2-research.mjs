@@ -69,8 +69,7 @@ for (const c of CASES) {
     })),
   };
   reports.push(detail);
-  notice('Source2Case', `case=${tag} label=${c.label} ms=${ms} streams=${streams.length} err=${error || 'none'}`);
+  notice('Source2Case', `case=${tag} label=${c.label} ms=${ms} streams=${streams.length} hls=${streams.filter(s => s.type === 'hls').length} mp4=${streams.filter(s => s.type === 'mp4').length} err=${error || 'none'}`);
   for (const n of notices) notice('Source2Stage', `${tag} ${n}`);
-  for (const s of detail.streams) notice('Source2Stream', `${tag} type=${s.type} quality=${s.quality} name=${s.name}`);
-  notice('Source2Summary', `case=${tag} streams=${streams.length} hls=${streams.filter(s => s.type === 'hls').length} mp4=${streams.filter(s => s.type === 'mp4').length}`);
+  notice('Source2Streams', `${tag} ${detail.streams.map(s => `${s.type}:${s.quality}:${s.name}`).join(' ; ')}`);
 }

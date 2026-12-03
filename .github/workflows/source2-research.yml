@@ -30,5 +30,9 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build:backend
-      - name: Run Source 2 research probe
-        run: node scripts/source2-research.mjs
+      - name: Research Dead-End Job S01E01 (tv/289517/1/1)
+        run: node scripts/source2-research.mjs 289517 tv 1 1 'Dead-End Job'
+      - name: Research Panchayat S5E1 (tv/101352/5/1)
+        run: node scripts/source2-research.mjs 101352 tv 5 1 'Panchayat'
+      - name: Research Your Name movie (movie/372058)
+        run: node scripts/source2-research.mjs 372058 movie 0 0 'Your Name'
