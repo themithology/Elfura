@@ -724,9 +724,11 @@ function mmBrowserFetch() {
 var MM_BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-// Browser-fingerprint GET with the same { url, text } shape as mmFetch.
-// Used only for hosts whose edge fingerprint-checks TLS (embed.vidrift.net).
-function mmBrowserFetchText(url, headers) {
+// Browser-fingerprint request with the same { url, text } shape as mmFetch.
+// Used only for hosts whose edge fingerprint-checks TLS (embed.vidrift.net,
+// moviesnexus.fun). opts: { method, body, json } — json parses the response.
+function mmBrowserFetchText(url, headers, opts) {
+  opts = opts || {};
   var h = Object.assign(
     {
       "User-Agent": MM_BROWSER_UA,
@@ -736,11 +738,18 @@ function mmBrowserFetchText(url, headers) {
     headers || {}
   );
   return mmBrowserFetch().then(function (browserFetch) {
-    if (!browserFetch) return mmFetch(url, h);
+    var plain = function () {
+      return namaFetchText(url, { headers: h, method: opts.method, body: opts.body }).then(function (text) {
+        return { url: url, text: text };
+      });
+    };
+    if (!browserFetch) return plain();
     return browserFetch(url, {
       browser: "chrome_149",
       os: "windows",
       headers: h,
+      method: opts.method || "GET",
+      body: opts.body,
       timeout: 12000,
       redirect: "follow",
     }).then(function (res) {
@@ -752,7 +761,7 @@ function mmBrowserFetchText(url, headers) {
       // The native client can fail outright (missing binding, network hiccup);
       // never let the bypass take down the extractor when plain fetch might
       // still answer.
-      return mmFetch(url, h);
+      return plain();
     });
   });
 }
@@ -1230,11 +1239,10 @@ function mmNexus(srv, ctx) {
   var isTv = m[1] === "tv";
   var page = origin + "/" + (isTv ? "tv/" + m[2] + "/" + m[3] + "/" + m[4] : "movie/" + m[2]);
   var key = isTv ? m[2] + "-s" + m[3] + "e" + m[4] : m[2];
-  return namaFetchText(page, {
-    method: "POST",
-    headers: { "Next-Action": MM_NEXUS_ACTION, Accept: "text/x-component", "Content-Type": "text/plain;charset=UTF-8", Referer: page },
-    body: JSON.stringify([key, m[1]]),
-  })
+  return mmBrowserFetchText(page, { "Next-Action": MM_NEXUS_ACTION, Accept: "text/x-component", "Content-Type": "text/plain;charset=UTF-8", Referer: page }, { method: "POST", body: JSON.stringify([key, m[1]]) })
+    .then(function (res) {
+      return res.text;
+    })
     .then(function (t) {
       var tok = JSON.parse((/(?:^|\n)1:(\{.*\})/.exec(t) || [])[1]);
       var answer = "";
@@ -1248,7 +1256,9 @@ function mmNexus(srv, ctx) {
         "mediaType=" + m[1] + "&tmdbId=" + m[2] + (isTv ? "&season=" + m[3] + "&episode=" + m[4] : "") +
         "&token=" + tok.token + "&nonce=" + tok.nonce + "&timestamp=" + tok.timestamp +
         (answer ? "&challengeSeed=" + encodeURIComponent(tok.challengeSeed) + "&challengeAnswer=" + answer : "");
-      return namaFetchJson(origin + "/api/extract?" + q, { headers: { Referer: page } });
+      return mmBrowserFetchText(origin + "/api/extract?" + q, { Referer: page }).then(function (res) {
+        return JSON.parse(res.text);
+      });
     })
     .then(function (d) {
       var servers = (d.servers || []).filter(function (s) {

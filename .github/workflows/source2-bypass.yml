@@ -26,6 +26,7 @@ jobs:
           - mode: hubcloud
             filter: watch
           - mode: playdrive
+          - mode: browser-gdmirror
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,5 +34,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - name: Install browser for ${{ matrix.mode }}
+        if: matrix.mode == 'browser-gdmirror'
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
       - name: Probe ${{ matrix.mode }}
+        if: matrix.mode != 'browser-gdmirror'
         run: node scripts/source2-bypass-research.mjs ${{ matrix.mode }} ${{ matrix.filter }}
+      - name: Probe browser-gdmirror
+        if: matrix.mode == 'browser-gdmirror'
+        run: node backend/test/gd-mirror-research.mjs
