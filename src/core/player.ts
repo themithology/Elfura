@@ -108,6 +108,8 @@ export interface SourceOption {
   /** Anime lane not confirmed reachable by the liveness probe. */
   animeUnverified?: boolean;
   audioLang?: string;
+  /** Provider-reported languages for source-row display only; not measured or selectable. */
+  reportedAudioLangs?: string[];
   /**
    * Whole-stream size measured by the backend, in bytes. Present when the
    * backend reached a real segment; absent means nobody measured this stream,
@@ -134,9 +136,9 @@ function sourceSingleAudioLang(source: Pick<SourceOption, 'audioLang'>): string 
 }
 
 /**
- * Defend the player boundary as well as the backend boundary: catalogue-only
- * labels must never become UI metadata or linger in the public `getSources()`
- * objects if a stale/malformed response includes them.
+ * Defend the player boundary as well as the backend boundary. Raw catalogue
+ * fields are stripped; only normalized `reportedAudioLangs` survive as a
+ * source-row hint, separate from measured metadata and selectable tracks.
  */
 function stripCatalogAudioHints(option: SourceOption): SourceOption {
   const clean = { ...option } as SourceOption & Record<string, unknown>;
@@ -148,6 +150,11 @@ function stripCatalogAudioHints(option: SourceOption): SourceOption {
     'audioVariant',
     'animeSubtitleMode',
   ]) delete clean[field];
+  const reported = [...new Set((Array.isArray(clean.reportedAudioLangs)
+    ? clean.reportedAudioLangs.filter((lang): lang is string => typeof lang === 'string')
+    : []).map(canonLang).filter((lang) => lang !== 'und' && lang !== 'mul'))];
+  if (reported.length) clean.reportedAudioLangs = reported;
+  else delete clean.reportedAudioLangs;
   if (Array.isArray(clean.traits)) {
     clean.traits = clean.traits.filter((trait): trait is string => trait !== 'hardSubtitle');
   }

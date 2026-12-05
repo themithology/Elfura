@@ -193,26 +193,30 @@ export function trackLanguage(lang?: string | null, label?: string | null): stri
 }
 
 /**
- * Language badge for a source row. Only measured stream metadata is accepted;
- * an empty result means there is no honest language badge to show.
+ * Language badge for a source row. Measured manifest/media languages win and
+ * display normally. With no measured language, provider claims are shown only
+ * with an explicit `Reported:` prefix; they never enter the track picker.
  */
 export function sourceLanguageLabel(source: {
   audioLang?: string | null;
   availableAudioLangs?: readonly string[];
+  reportedAudioLangs?: readonly string[];
   multiAudio?: boolean;
 }): string {
   const normalizeList = (values: readonly string[] | undefined) => [...new Set(
-    (values ?? []).map(canonLang).filter((lang) => lang !== 'und'),
+    (values ?? []).map(canonLang).filter((lang) => lang !== 'und' && lang !== 'mul'),
   )];
   const available = normalizeList(source.availableAudioLangs);
   if (available.length > 1) return available.map((lang) => languageLabel(lang)).join(' + ');
 
-  const single = source.audioLang && canonLang(source.audioLang) !== 'und'
+  const measuredSingle = source.audioLang ? canonLang(source.audioLang) : 'und';
+  const single = measuredSingle !== 'und' && measuredSingle !== 'mul'
     ? source.audioLang
     : available[0];
   if (single) return languageLabel(single);
-  // Layout flags without actual language codes do not create a language badge.
-  return '';
+
+  const reported = normalizeList(source.reportedAudioLangs);
+  return reported.length ? `Reported: ${reported.map((lang) => languageLabel(lang)).join(' + ')}` : '';
 }
 
 /**

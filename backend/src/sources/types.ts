@@ -125,6 +125,8 @@ export interface RawStreamCandidate {
   animeSubtitleMode?: 'hard' | 'soft';
   /** Internal source-catalog label hint; never used as measured language evidence or shown to clients. */
   audioLabel?: string;
+  /** Provider-declared language codes retained only as explicitly reported source-row hints. */
+  reportedAudioLangs?: string[];
   /** BCP-47 language codes measured from this stream's manifest/media tracks only. */
   availableAudioLangs?: string[];
   /** True only when measured manifest/media metadata names multiple distinct languages. */
@@ -231,6 +233,8 @@ export interface UniformStreamOption {
   latencyHintMs?: number;
   /** Measured language codes from this stream's manifest/media tracks. */
   audioLang?: string;
+  /** Provider-declared language codes for source-row display only; never selectable tracks. */
+  reportedAudioLangs?: string[];
   availableAudioLangs?: string[];
   multiAudio?: boolean;
   audioTracks: { lang: string; label: string; url: string }[];

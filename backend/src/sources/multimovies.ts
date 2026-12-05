@@ -267,7 +267,8 @@ function candidateFromStream(value: unknown, rank: number): RawStreamCandidate |
     headers: safeHeaders(raw.headers),
     quality,
     ...(type === 'mp4' ? { probeMp4Audio: true } : {}),
-    ...(languageCodes.length === 1 ? { claimedAudioLang: languageCodes[0] } : {}),
+    ...(languageCodes.length === 1 ? { claimedAudioLang: languageCodes[0] } :
+      languageCodes.length > 1 ? { claimedAudioLangs: languageCodes } : {}),
     ...(languageCodes.length === 1 ? { audioLabel: normalizeLang(languageCodes[0]).label } : {}),
     rank,
   };

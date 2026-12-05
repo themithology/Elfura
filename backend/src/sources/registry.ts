@@ -1303,8 +1303,9 @@ export class SourceRegistry {
         return { ...this.lateResponseStats, size: this.lateResponseCache.size };
     }
     sealCandidate(adapter, cand, seq, labelCounts, streamBase) {
-        // User-facing labels use neutral source/quality traits only. Audio and
-        // language badges are added later from measured manifest/media evidence.
+        // Source labels carry only source/quality descriptors. Language is
+        // separate metadata: measured codes are evidence; reported codes remain
+        // explicitly display-only when no manifest language was discovered.
         let trait = '';
         if (cand.multiAudio && (cand.availableAudioLangs?.length ?? 0) > 1) {
             trait = 'Multi-Audio';
@@ -1325,6 +1326,9 @@ export class SourceRegistry {
         const singleDubHint = !cand.multiAudio && candidateAudioHint && candidateAudioHint !== 'und'
             ? candidateAudioHint
             : undefined;
+        const reportedAudioLangs = [...new Set((cand.reportedAudioLangs ?? [])
+            .map(language => normalizeLang(language).code)
+            .filter(language => language !== 'und' && language !== 'mul'))];
         const proxyOptions = {
             ...(cand.restrictedOrigin ? { restrictedOrigin: cand.restrictedOrigin } : {}),
             ...(singleDubHint ? { audioLang: singleDubHint } : {}),
@@ -1392,6 +1396,7 @@ export class SourceRegistry {
                 ? { declaredBitrateBps: cand.declaredBitrateBps }
                 : {}),
             ...(cand.audioLang ? { audioLang: cand.audioLang } : {}),
+            ...(reportedAudioLangs.length ? { reportedAudioLangs } : {}),
             ...(adapter.traits?.some(trait => trait !== 'hardSubtitle')
                 ? { traits: adapter.traits.filter(trait => trait !== 'hardSubtitle') }
                 : {}),

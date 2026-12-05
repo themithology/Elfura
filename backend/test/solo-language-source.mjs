@@ -1,5 +1,5 @@
 // Regression coverage for measured audio evidence. Catalogue language claims
-// may help backend inspection but never survive into display, ranking, or relay hints.
+// survive only as explicitly reported source-row hints, never as rankings or relay hints.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { build } from 'esbuild';
@@ -35,6 +35,8 @@ assert.equal(selectedHindiClaim.availableAudioLangs, undefined);
 assert.equal(selectedHindiClaim.multiAudio, false);
 assert.equal(selectedHindiClaim.claimedAudioLang, undefined,
   'a provider claim is not returned as a language match or selectable track');
+assert.deepEqual(selectedHindiClaim.reportedAudioLangs, ['hi'],
+  'a source row may retain a normalized, explicitly reported language hint');
 assert(selected.some(entry => entry.candidate.url === rows.candidates[3].url),
   'the unlabeled raw stream remains available as an unknown-language fallback');
 const untaggedClaim = { ...rows.candidates[0], audioLang: 'und' };
@@ -46,9 +48,12 @@ assert.equal(unmeasuredSelection.claimedAudioLang, undefined,
 const cfg = loadBackendConfig({ ELFURA_SECRET: 'solo-language-regression-secret', OPENSUBTITLES_ENABLED: '0' });
 const registry = Object.create(SourceRegistry.prototype);
 registry.cfg = cfg;
-const option = registry.sealCandidate(adapter, { ...rows.candidates[0], audioLang: 'und' }, 1, new Map(), '/api/v1/stream');
+const option = registry.sealCandidate(adapter, unmeasuredSelection, 1, new Map(), '/api/v1/stream');
 assert.equal(option.claimedAudioLang, undefined);
 assert.equal(option.claimedAudioLangs, undefined);
+assert.deepEqual(option.reportedAudioLangs, ['hi']);
+assert.equal(option.availableAudioLangs, undefined);
+assert.equal(option.audioTracks.length, 0);
 assert.doesNotMatch(option.label, /provider|unverified/i);
 const ticketValue = new URL(option.url, 'https://elfura.test').searchParams.get('t');
 const ticket = openStreamTicket(cfg.secret, ticketValue);
@@ -235,4 +240,4 @@ try {
   else globalThis.window = previousWindow;
 }
 
-console.log('✓ Catalog claims stay out of language selection and relay labels; measured single-language evidence remains playable.');
+console.log('✓ Provider claims stay report-only and out of language selection/relay labels; measured single-language evidence remains playable.');

@@ -18,15 +18,17 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.
 const sub={id:'fixture-audio-primary:1',sourceId:'fixture-audio-primary',label:'Fixture · Japanese',type:'hls',url:'/fixture/ja.m3u8',quality:'auto',fingerprint:'sub-fixture-1',audioLang:'ja',availableAudioLangs:['ja'],audioTracks:[],subtitles:[{lang:'en',label:'English',url:'/fixture/sub.vtt'}]};
 const dub={...sub,id:'fixture-audio-primary:2',label:'Fixture · English',url:'/fixture/en.m3u8',fingerprint:'dub-fixture-1',audioLang:'en',availableAudioLangs:['en']};
 const duplicate={...sub,id:'fixture-audio-duplicate:1',sourceId:'fixture-audio-duplicate',fingerprint:'sub-fixture-duplicate'};
-// Deliberately inject raw catalogue-only fields into this mocked response. The
-// real backend strips these before sealing; the player/UI must also ignore them.
-const nxshaClaim={id:'source-3:claim',sourceId:'source-3',label:'Source 3 · 1080P #3',type:'hls',url:'/fixture/ja.m3u8',quality:'1080p',claimedAudioLang:'fr',claimedAudioLangs:['fr','de'],audioLabel:'Provider',audioVariant:'dub',audioTracks:[],subtitles:[]};
+// The backend exports only normalized provider hints under an explicit,
+// display-only field. Raw catalogue fields below simulate a stale/malformed
+// response and must still be stripped by the player.
+const nxshaClaim={id:'source-3:claim',sourceId:'source-3',label:'Source 3 · 1080P #3',type:'hls',url:'/fixture/ja.m3u8',quality:'1080p',reportedAudioLangs:['fr','de'],claimedAudioLang:'fr',claimedAudioLangs:['fr','de'],audioLabel:'Provider',audioVariant:'dub',audioTracks:[],subtitles:[]};
 const nxshaVerified={id:'source-3:verified',sourceId:'source-3-verified',label:'Source 3 · Multi-Audio · 1080P #4',type:'hls',url:'/fixture/en.m3u8',quality:'1080p',multiAudio:true,availableAudioLangs:['en','ja'],audioTracks:[],subtitles:[]};
+const fixedQualitySource={id:'fixture-quality:1',sourceId:'fixture-quality',label:'Fixture · Fixed quality source',type:'hls',url:'/fixture/en.m3u8',quality:'720p',qualityOptions:4,audioTracks:[],subtitles:[]};
 const manifestSource={id:'fixture-multi:1',sourceId:'fixture-multi',label:'Fixture · Manifest Multi-Audio',type:'hls',url:'/fixture/multi.m3u8',quality:'auto',fingerprint:'manifest-multi-fixture',audioTracks:[],subtitles:[]};
 let browser,page,step='start';const requests=[];
 try {
  browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});page=await browser.newPage();
- await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:sub,sources:[sub,dub,duplicate,nxshaClaim,nxshaVerified],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:1}}}));
+ await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:sub,sources:[sub,dub,duplicate,nxshaClaim,nxshaVerified,fixedQualitySource],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:1}}}));
  await page.route('**/fixture/**',async route=>{
   const file=path.basename(new URL(route.request().url()).pathname);requests.push(file);
   if(file.endsWith('.vtt'))return route.fulfill({status:200,contentType:'text/vtt',body:['WEBVTT','','00:00:00.000 --> 00:00:10.000','Sample subtitle',''].join(String.fromCharCode(10))});
@@ -55,26 +57,35 @@ try {
  step='switch to Japanese';await page.locator('.elf-audio-option').filter({hasText:'Japanese'}).click();
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='fixture-audio-primary:1'&&p.video.readyState>=2&&p.getState().audioLang==='ja'},null,{timeout:20000});
  assert(requests.includes('ja.ts'),'sub media must be loaded');
- const state=await page.evaluate(()=>{const p=window.__elfura.player;const mismatch=p.applyHlsProbeAudioSelection({opt:p.getSources().find(s=>s.id==='fixture-audio-primary:1'),targetLang:'ja'},[{id:0,lang:'en',name:'English'}],{audioTrack:-1});return {mismatch,sources:p.getSources().map(s=>({id:s.id,lang:s.audioLang,variant:s.audioVariant,claimed:s.claimedAudioLangs})),tracks:p.getAudioTracks().map(t=>({lang:t.lang,label:t.label,providerHint:t.providerHint})),subtitleCount:p.getSubtitleTracks().length}});
+ const state=await page.evaluate(()=>{const p=window.__elfura.player;const mismatch=p.applyHlsProbeAudioSelection({opt:p.getSources().find(s=>s.id==='fixture-audio-primary:1'),targetLang:'ja'},[{id:0,lang:'en',name:'English'}],{audioTrack:-1});return {mismatch,sources:p.getSources().map(s=>({id:s.id,lang:s.audioLang,variant:s.audioVariant,claimed:s.claimedAudioLangs,reported:s.reportedAudioLangs})),tracks:p.getAudioTracks().map(t=>({lang:t.lang,label:t.label,providerHint:t.providerHint})),subtitleCount:p.getSubtitleTracks().length}});
  assert.equal(state.mismatch,false,'a contradictory measured manifest must override the stream-level language');
  assert.equal(state.sources.find(s=>s.id==='fixture-audio-primary:1')?.lang,'ja');
  assert.equal(state.sources.find(s=>s.id==='fixture-audio-primary:2')?.lang,'en');
  assert.equal(state.sources.find(s=>s.id==='source-3:claim')?.lang,undefined,
   'catalogue language claims are not used as measured source audio');
  assert(state.sources.every(s=>s.variant===undefined),'source mode claims are not retained by the player');
- assert(state.sources.find(s=>s.id==='source-3:claim')?.claimed===undefined);
+ assert.equal(state.sources.find(s=>s.id==='source-3:claim')?.claimed,undefined);
+ assert.deepEqual(state.sources.find(s=>s.id==='source-3:claim')?.reported,['fr','de'],
+  'only the explicitly reported display field carries provider languages');
  assert(state.tracks.some(t=>t.lang==='ja')&&state.tracks.some(t=>t.lang==='en'));
+ assert(!state.tracks.some(t=>t.lang==='fr'||t.lang==='de'),
+  'reported source languages never become selectable audio tracks');
  assert(state.tracks.every(t=>t.providerHint===undefined),'tracks do not expose provider provenance labels');
  assert(state.subtitleCount>0,'subtitle choices remain available');
  step='source language labels';
  await page.locator('.elf-tabs button[aria-label="Servers"]').click();
  const serverRows=await page.locator('.elf-panel-body .elf-menu-item').allTextContents();
  const claimedRow=serverRows.find(text=>text.includes('Source 3 · 1080P #3'));
- assert(claimedRow && !/French|German|English|Japanese|Unknown/i.test(claimedRow),
-  'catalogue-only language claims do not create a source badge or an Unknown placeholder');
+ assert(claimedRow?.includes('Reported: French + German')&&!claimedRow.includes('Unknown'),
+  'provider language claims remain useful in source rows but are explicitly marked as reported');
  const verifiedRow=serverRows.find(text=>text.includes('Source 3 · Multi-Audio · 1080P #4'));
- assert(verifiedRow?.includes('English + Japanese')&&!verifiedRow.includes('Unknown'),
-  'measured multi-audio languages appear by name instead of Unknown');
+ assert(verifiedRow?.includes('English + Japanese')&&!verifiedRow.includes('Reported'),
+  'manifest-measured languages appear by name without a provider-claim prefix');
+ const fixedQualityRow=serverRows.find(text=>text.includes('Fixture · Fixed quality source'));
+ assert(fixedQualityRow?.includes('720P'),
+  'the source-row quality descriptor remains visible');
+ assert(!fixedQualityRow?.includes('QUALITIES'),
+  'an untrusted qualityOptions count does not imply engine-selectable quality options');
  assert.doesNotMatch(serverRows.join('\n'),/provider|unverified/i,
   'consumer-facing source rows never use Provider or Unverified labels');
  // Late-joining source languages must appear without a reload or a separate menu.

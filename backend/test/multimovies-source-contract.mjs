@@ -86,6 +86,15 @@ for (const header of ['Cookie', 'Authorization', 'X-Api-Key']) {
     `${header} is never copied from provider output`);
 }
 assert.equal(parsed.candidates[1].claimedAudioLang, undefined, 'multi-audio is not asserted from a provider label');
+const reportedLanguageList = multimoviesCandidates([{
+  type: 'hls', url: 'https://cdn.fixture.example/hls/reported-languages.m3u8',
+  name: '720p | Hindi, English',
+}]).candidates[0];
+assert.deepEqual(reportedLanguageList.claimedAudioLangs, ['hi', 'en'],
+  'provider-reported language lists remain available for explicitly marked source-row hints');
+assert.equal(reportedLanguageList.availableAudioLangs, undefined);
+assert.equal(reportedLanguageList.multiAudio, undefined,
+  'multiple claimed languages do not become measured/selectable tracks');
 assert.equal(parsed.candidates[2].type, 'mp4');
 assert.equal(parsed.candidates[2].probeMp4Audio, true);
 assert.equal(parsed.rejected.duplicate, 1);

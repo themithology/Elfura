@@ -1,5 +1,5 @@
-// Provider/catalogue claims may steer probe order, but only measured language
-// evidence is returned as a selectable or visible audio language.
+// Provider claims may steer probes and appear only as Reported source-row hints;
+// manifest/media measurements alone become selectable audio language evidence.
 import assert from 'node:assert/strict';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { candidateEvidence, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
@@ -30,6 +30,29 @@ assert.equal(claimSelection[0].candidate.multiAudio, false);
 assert.equal(claimSelection[0].candidate.claimedAudioLang, undefined);
 assert.equal(claimSelection[0].candidate.claimedAudioLangs, undefined);
 assert.equal(claimSelection[0].candidate.audioLabel, undefined);
+assert.deepEqual(claimSelection[0].candidate.reportedAudioLangs, ['hi', 'en'],
+  'normalized provider claims may remain only as explicitly reported display hints');
+assert.equal(claimSelection[0].candidate.availableAudioLangs, undefined,
+  'reported languages are not represented as measured or selectable tracks');
+assert.equal(claimSelection[0].candidate.multiAudio, false);
+
+const genericFallback = {
+  ...claimedOnly,
+  key: 'generic-fallback',
+  url: 'https://generic-evidence.example/stream.m3u8',
+  claimedAudioLang: undefined,
+  claimedAudioLangs: undefined,
+  availableAudioLangs: undefined,
+  audioLayoutHint: undefined,
+  audioLabel: undefined,
+  multiAudio: undefined,
+};
+const preferredOrder = selectPlaybackCandidates([
+  { adapter, candidate: genericFallback },
+  { adapter, candidate: { ...claimedOnly, url: 'https://claimed-evidence.example/stream.m3u8' } },
+], 'hi');
+assert.equal(preferredOrder[0].candidate.url, genericFallback.url,
+  'provider claims do not influence language matching or source ranking');
 
 const measuredSingle = {
   ...claimedOnly,
@@ -46,6 +69,8 @@ assert.equal(singleSelection[0].candidate.audioLang, 'en');
 assert.deepEqual(singleSelection[0].candidate.availableAudioLangs, ['en']);
 assert.equal(singleSelection[0].candidate.multiAudio, false);
 assert.equal(singleSelection[0].candidate.claimedAudioLangs, undefined);
+assert.equal(singleSelection[0].candidate.reportedAudioLangs, undefined,
+  'measured language evidence supersedes conflicting provider claims');
 
 const measuredMulti = {
   ...claimedOnly,
@@ -63,6 +88,8 @@ const multiSelection = selectPlaybackCandidates([{ adapter, candidate: measuredM
 assert.equal(multiSelection[0].candidate.multiAudio, true);
 assert.deepEqual(multiSelection[0].candidate.availableAudioLangs, ['hi', 'en']);
 assert.equal(multiSelection[0].candidate.claimedAudioLangs, undefined);
+assert.equal(multiSelection[0].candidate.reportedAudioLangs, undefined,
+  'manifest-measured languages are presented as measured, not duplicated as provider claims');
 
 // Probe order can use catalogue hints without granting them language status.
 const ordered = orderCandidatesForAudioDiscovery([
@@ -125,7 +152,14 @@ try {
   const config = loadBackendConfig({ ELFURA_SECRET: 'audio-evidence-provenance', OPENSUBTITLES_ENABLED: '0' });
   const registry = Object.create(SourceRegistry.prototype);
   registry.cfg = config;
-  const option = registry.sealCandidate(adapter, recovered.candidate, 1, new Map(), '/api/v1/stream');
+  const reportedOption = registry.sealCandidate(adapter, claimSelection[0].candidate, 1, new Map(), '/api/v1/stream');
+  assert.deepEqual(reportedOption.reportedAudioLangs, ['hi', 'en']);
+  assert.equal(reportedOption.audioLang, undefined);
+  assert.equal(reportedOption.availableAudioLangs, undefined);
+  assert.equal(reportedOption.multiAudio, undefined);
+  assert.equal(reportedOption.audioTracks.length, 0,
+    'reported languages stay separate from measured tracks and selectable audio entries');
+  const option = registry.sealCandidate(adapter, recovered.candidate, 2, new Map(), '/api/v1/stream');
   assert.match(option.label, /Multi-Audio/);
   assert.doesNotMatch(option.label, /provider|unverified/i);
   assert.equal(option.claimedAudioLang, undefined);
@@ -162,4 +196,4 @@ try {
   globalThis.fetch = originalFetch;
 }
 
-console.log('✓ Audio provenance: hints guide discovery; only measured HLS languages reach selection and display.');
+console.log('✓ Audio provenance: provider hints stay report-only; measured HLS languages control tracks and selection.');

@@ -102,6 +102,16 @@ function singleAudioLanguage(candidate: RawStreamCandidate): string {
   return verified || 'und';
 }
 
+/** Provider language claims may be shown as reported labels, never as evidence. */
+function reportedAudioLanguages(candidate: RawStreamCandidate): string[] {
+  return [...new Set([
+    ...(candidate.reportedAudioLangs ?? []),
+    ...(candidate.claimedAudioLangs ?? []),
+    ...(candidate.claimedAudioLang ? [candidate.claimedAudioLang] : []),
+  ].map(language => normalizeLang(language).code)
+    .filter(language => language !== 'und' && language !== 'mul'))];
+}
+
 /** Keep manifest-proven multilingual streams, diverse generic fallbacks, and
  * separately labelled language streams (not claimed as multi-audio).
  * A manifest/child check is evidence of reachability, not proof of full playback. */
@@ -138,8 +148,12 @@ export function selectPlaybackCandidates(
     // evidence can enter the response. Adapter fields remain discovery hints.
     const langs = [...new Set((evidence?.discoveredAudioLangs ?? [])
       .map(lang => normalizeLang(lang).code)
-      .filter(lang => lang !== 'und'))];
+      .filter(lang => lang !== 'und' && lang !== 'mul'))];
     const measuredMulti = langs.length > 1;
+    // Keep provider claims only as an explicitly reported display fallback
+    // when the manifest has not identified any language. A real measured
+    // language set always replaces contradictory claims.
+    const reportedAudioLangs = langs.length === 0 ? reportedAudioLanguages(c) : undefined;
     if (measuredMulti) {
       const measuredCandidate = {
         ...c,
@@ -148,6 +162,7 @@ export function selectPlaybackCandidates(
         audioLang: undefined,
         claimedAudioLang: undefined,
         claimedAudioLangs: undefined,
+        reportedAudioLangs: undefined,
         audioLabel: undefined,
         audioLayoutHint: undefined,
       };
@@ -157,9 +172,10 @@ export function selectPlaybackCandidates(
       continue;
     }
 
-    // A source claim never becomes a language badge, a selectable track, or a
-    // ranking match. Keep the underlying stream as a generic source so an
-    // explicit language search can inspect its real manifest later.
+    // A source claim never becomes measured audio or a selectable track and
+    // never affects language ranking. If no language was measured, keep only a
+    // normalized, explicitly reported source-row hint while the lane remains a
+    // generic stream for any later manifest inspection.
     let host = '';
     try { host = new URL(c.url).hostname.toLowerCase(); } catch { continue; }
     const singleLang = langs.length === 1 ? langs[0] : undefined;
@@ -172,6 +188,7 @@ export function selectPlaybackCandidates(
         audioLang: singleLang ?? (evidence?.discoveredAudioLangs !== undefined ? 'und' : undefined),
         claimedAudioLang: undefined,
         claimedAudioLangs: undefined,
+        reportedAudioLangs,
         audioLabel: undefined,
         audioLayoutHint: undefined,
       },

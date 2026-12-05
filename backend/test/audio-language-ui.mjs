@@ -2,14 +2,22 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {buildTrackList, sourceLanguageLabel, trackLanguage} from '../../src/core/audio.ts';
 
-// Provider-supplied language claims are internal discovery hints, never source
-// badges or synthetic selectable tracks.
-assert.equal(sourceLanguageLabel({claimedAudioLangs:['en','ja']}),'');
+// Provider language claims can inform a source row only through an explicit
+// Reported badge; they never become measured languages or selectable tracks.
+assert.equal(sourceLanguageLabel({claimedAudioLangs:['en','ja']}),'',
+  'raw internal catalogue fields are not consumed by the display helper');
 assert.equal(sourceLanguageLabel({claimedAudioLang:'hi',audioLabel:'Hindi'}),'');
+assert.equal(sourceLanguageLabel({reportedAudioLangs:['en','ja']}),'Reported: English + Japanese');
+assert.equal(sourceLanguageLabel({reportedAudioLangs:['mul','und']}),'',
+  'layout-only or unknown claims do not create a language badge');
+assert.equal(sourceLanguageLabel({audioLang:'mul',multiAudio:true}),'',
+  'the generic multi-language marker is not shown as a track label');
 assert.equal(sourceLanguageLabel({audioLang:'und',multiAudio:true}),'',
   'track counts or layout flags without identified languages do not create a badge');
-assert.equal(sourceLanguageLabel({availableAudioLangs:['en','ja'],multiAudio:true}),'English + Japanese',
-  'measured distinct manifest languages are shown in the source list');
+assert.equal(sourceLanguageLabel({
+  availableAudioLangs:['en','ja'],multiAudio:true,reportedAudioLangs:['fr'],
+}),'English + Japanese',
+  'measured distinct manifest languages win over provider claims');
 assert.equal(sourceLanguageLabel({availableAudioLangs:['hi']}),'Hindi');
 assert.equal(sourceLanguageLabel({audioLang:'te'}),'Telugu');
 assert.equal(sourceLanguageLabel({}),'');
@@ -60,6 +68,17 @@ assert.equal(ingress.audioTracks[0].providerHint,undefined);
 assert.equal(ingress.audioLang,'ja','measured manifest language survives normalization');
 assert.deepEqual(ingress.availableAudioLangs,['en','ja']);
 assert.equal(ingress.multiAudio,true);
+const reportedIngress=player.resolveSourceOption({
+ ...primary,id:'fixture-reported:1',audioLang:undefined,availableAudioLangs:undefined,multiAudio:false,
+ reportedAudioLangs:['French','German','und','mul'],audioTracks:[],subtitles:[],
+});
+assert.deepEqual(reportedIngress.reportedAudioLangs,['fr','de'],
+  'source ingress canonicalizes reported display hints and drops non-language layout values');
+assert.equal(sourceLanguageLabel(reportedIngress),'Reported: French + German');
+assert.equal(reportedIngress.audioLang,undefined);
+assert.equal(reportedIngress.availableAudioLangs,undefined);
+assert.equal(reportedIngress.audioTracks.length,0,
+  'reported language hints do not create selectable track entries');
 assert.equal(player.dashAudioLang({lang:'und',labels:[{text:'1. English Audio'}]}),'en','DASH labels use the same manifest-name recovery');
 assert.equal(player.dashAudioLang({lang:'und',labels:[{text:'2. Japanese Audio'}]}),'ja');
 player.recordDiscoveredAudioLangs(primary,['en','ja']);
@@ -75,4 +94,4 @@ assert.deepEqual(player.getAudioTracks().map(({kind,lang,label})=>({kind,lang,la
  {kind:'native',lang:'en',label:'English'},
  {kind:'native',lang:'ja',label:'Japanese'},
 ],'the actual player picker list contains the manifest languages, without an Original ghost row');
-console.log('audio labels: claims stay hidden; measured manifest languages populate the picker');
+console.log('audio labels: reported claims stay distinct; measured manifest languages populate the picker');
