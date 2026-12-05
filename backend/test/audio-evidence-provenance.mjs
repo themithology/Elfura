@@ -87,6 +87,9 @@ const originalFetch = globalThis.fetch;
 try {
   globalThis.fetch = async input => {
     const url = new URL(String(input));
+    if (url.pathname === '/single/leaf.m3u8') {
+      return new Response(['#EXTM3U', '#EXTINF:5,', 'segment.ts', '#EXT-X-ENDLIST'].join('\n'));
+    }
     if (url.pathname === '/multi/master.m3u8') {
       return new Response([
         '#EXTM3U',
@@ -131,6 +134,30 @@ try {
   assert(!option.traits?.includes('hardSubtitle'),
     'catalogue subtitle-mode claims do not leak into client traits or source labels');
   assert.doesNotMatch(JSON.stringify(option), /provider-labelled|unverified/i);
+
+  // Keep a source's fixed quality descriptor visible even when the measured
+  // HLS playlist is a single-rendition leaf with no selectable quality ladder.
+  // The hint does not promote the stream into multiple quality choices.
+  const fixedQualityCandidate = {
+    key: 'fixed-quality',
+    url: 'https://audio-evidence.example/single/leaf.m3u8',
+    type: 'hls',
+    quality: '720p',
+    rank: 1,
+  };
+  const fixedQualityVerification = await verifyAndFilterCandidatesDetailed([fixedQualityCandidate]);
+  const verifiedFixedQuality = fixedQualityVerification.candidates[0];
+  assert.equal(verifiedFixedQuality.quality, '720p', 'manifest inspection must not erase the stream quality label');
+  assert.equal(verifiedFixedQuality.qualityOptions, 1, 'a single measured HLS rendition stays a single quality');
+  assert.equal(verifiedFixedQuality.qualityLadder, undefined, 'no manifest ladder means no fabricated quality menu');
+  const fixedQualitySelected = selectPlaybackCandidates([
+    { adapter, candidate: verifiedFixedQuality },
+  ])[0].candidate;
+  const fixedQualityOption = registry.sealCandidate(adapter, fixedQualitySelected, 2, new Map(), '/api/v1/stream');
+  assert.equal(fixedQualityOption.quality, '720p');
+  assert.match(fixedQualityOption.label, /720P/, 'the stream picker retains its fixed-quality badge');
+  assert.equal(fixedQualityOption.qualityOptions, 1);
+  assert.equal(fixedQualityOption.qualityLadder, undefined);
 } finally {
   globalThis.fetch = originalFetch;
 }

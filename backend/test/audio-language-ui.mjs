@@ -65,6 +65,8 @@ assert.equal(player.dashAudioLang({lang:'und',labels:[{text:'2. Japanese Audio'}
 player.recordDiscoveredAudioLangs(primary,['en','ja']);
 assert.equal(primary.multiAudio,true,'manifest discovery updates the active primary object');
 assert.equal(listedSource.multiAudio,true,'manifest discovery also updates the sources-list entry');
+assert.equal(sourceLanguageLabel(listedSource),'English + Japanese',
+  'measured engine tracks restore source-row language badges after manifest discovery');
 player.mergeNativeAudio([
  {id:0,lang:'und',label:'1. English Audio',default:true},
  {id:1,lang:'und',label:'2. Japanese Audio'},

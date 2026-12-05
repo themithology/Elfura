@@ -900,9 +900,10 @@ export async function verifyAndFilterCandidatesDetailed(
         ...updated,
         qualityOptions: updated.qualityLabelsUnreliable ? 0 : outcome.qualityOptions,
         qualityLadder: !updated.qualityLabelsUnreliable && outcome.qualityLadder?.length ? outcome.qualityLadder : undefined,
-        // A leaf playlist or height-less master cannot substantiate a
-        // catalogue's fixed-resolution label.
-        ...((outcome.manifestKind === 'hls-media' || outcome.manifestKind === 'hls-master') && !outcome.qualityLadder?.length ? { quality: 'auto' } : {}),
+        // Keep a source's fixed-quality descriptor (e.g. 720p) visible in the
+        // stream picker even when an HLS leaf/height-less master has no ladder.
+        // Only this measured ladder controls selectable quality variants; the
+        // fixed label never fabricates additional quality choices.
       };
     }
 
