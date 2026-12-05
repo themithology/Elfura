@@ -194,6 +194,299 @@ function sharedFingerprintSummary(sources) {
   return { sharedAcrossSources: shared.length, examples: shared.slice(0, 12) };
 }
 
+function compactOptionEvidence(option) {
+  if (!option) return null;
+  return {
+    fingerprint: option.fingerprint || null,
+    type: option.type || null,
+    quality: option.quality || 'auto',
+    qualityLadder: Array.isArray(option.qualityLadder) ? option.qualityLadder.slice(0, 6) : [],
+    reportedAudio: Array.isArray(option.reportedAudio) ? option.reportedAudio.slice(0, 5) : [],
+    availableAudio: Array.isArray(option.availableAudio) ? option.availableAudio.slice(0, 5) : [],
+    multiAudio: option.multiAudio === true,
+    livenessUnverified: option.livenessUnverified === true,
+  };
+}
+
+function compactIdentityEvidence(identity) {
+  if (!identity) return null;
+  return {
+    mappingAttempted: identity.mappingAttempted === true,
+    feed: identity.feed ? {
+      httpStatus: identity.feed.httpStatus ?? null,
+      bytes: identity.feed.bytes ?? null,
+      withinLimit: identity.feed.withinLimit ?? null,
+      parsed: identity.feed.parsed === true,
+      parsedRows: identity.feed.parsedRows ?? null,
+    } : null,
+    feedScope: identity.feedScope || null,
+    candidateCount: identity.candidateCount ?? null,
+    seriesCandidateCount: identity.seriesCandidateCount ?? null,
+    exactSeasonCandidateCount: identity.exactSeasonCandidateCount ?? null,
+    uniqueIdentity: identity.uniqueIdentity === true,
+    indexMatchesResolvedIdentity: identity.indexMatchesResolvedIdentity ?? null,
+    status: identity.identityEvidenceStatus || null,
+  };
+}
+
+function compactParserEvidence(sourceId, row = {}) {
+  if (sourceId === 'source-2') {
+    const provider = row.provider;
+    return {
+      ...(provider ? {
+        providerRequests: provider.requests || {},
+        providerResponses: provider.responses || {},
+        parserCalls: (provider.calls || []).slice(0, 2).map(call => ({
+          providerRows: call.providerRows ?? null,
+          providerCandidates: call.providerCandidates ?? null,
+          parserRejected: call.parserRejected || {},
+          types: call.types || {},
+          qualities: call.qualities || {},
+        })),
+      } : {}),
+      stages: (row.source2Stages || []).slice(0, 4).map(stage => ({
+        ok: stage.ok === true,
+        status: stage.status || null,
+        candidateCount: stage.candidateCount ?? null,
+        rejected: stage.rejected || {},
+      })),
+    };
+  }
+  if (sourceId === 'source-3') {
+    const lanes = row.nxshaLanes || [];
+    const statuses = {};
+    const languages = new Set();
+    let keptRows = 0;
+    let rejectedRows = 0;
+    for (const lane of lanes) {
+      const status = lane.status || 'unknown';
+      statuses[status] = (statuses[status] || 0) + 1;
+      keptRows += Number(lane.candidateCount || 0);
+      rejectedRows += Number(lane.rejectedRows || 0);
+      for (const language of lane.languages || []) languages.add(language);
+    }
+    return {
+      parserLaneAttempts: lanes.length,
+      successfulLaneAttempts: lanes.filter(lane => lane.ok).length,
+      statuses,
+      keptRows,
+      rejectedRows,
+      advertisedLaneCounts: [...new Set(lanes.map(lane => lane.advertisedCount).filter(Number.isFinite))].slice(0, 4),
+      languages: [...languages].sort().slice(0, 10),
+    };
+  }
+  if (sourceId === 'source-4') {
+    const calls = row.provider?.calls || [];
+    return {
+      pageFetches: calls.length,
+      fetches: calls.slice(0, 2).map(call => ({
+        httpStatus: call.httpStatus ?? null,
+        pageBytes: call.pageBytes ?? null,
+        withinLimit: call.withinLimit ?? null,
+        embeddedManifestCount: call.embeddedManifestCount ?? null,
+        adapterCandidates: call.adapterCandidates ?? null,
+        unretainedEmbeddedManifests: call.unretainedEmbeddedManifests ?? null,
+        types: call.types || {},
+        qualities: call.qualities || {},
+      })),
+    };
+  }
+  if (sourceId === 'source-5') {
+    return {
+      identity: compactIdentityEvidence(row.identity),
+      episodeRoute: (row.source5Stages || []).slice(0, 4).map(stage => ({
+        ok: stage.ok === true,
+        stage: stage.stage || null,
+        episodeVerification: stage.episodeVerification || null,
+        mappedSeason: stage.mappedSeason ?? null,
+        mappedEpisode: stage.mappedEpisode ?? null,
+      })),
+    };
+  }
+  if (sourceId === 'source-6') {
+    return {
+      stages: (row.source6Stages || []).slice(0, 5).map(stage => ({
+        ok: stage.ok === true,
+        status: stage.status || null,
+        candidateCount: stage.candidateCount ?? null,
+        rejected: stage.rejected || {},
+      })),
+    };
+  }
+  return {};
+}
+
+function compactFocusedParserEvidence(sourceId, raw = {}) {
+  const parser = compactParserEvidence(sourceId, raw);
+  if (sourceId === 'source-2') {
+    return {
+      providerRequests: parser.providerRequests || {},
+      providerResponses: parser.providerResponses || {},
+      parserCalls: (parser.parserCalls || []).map(call => ({
+        providerRows: call.providerRows,
+        providerCandidates: call.providerCandidates,
+        parserRejected: call.parserRejected,
+      })),
+      stages: (parser.stages || []).map(stage => ({
+        status: stage.status,
+        candidateCount: stage.candidateCount,
+        rejected: stage.rejected,
+      })),
+    };
+  }
+  if (sourceId === 'source-4') {
+    return {
+      pageFetches: parser.pageFetches,
+      fetches: (parser.fetches || []).slice(0, 2).map(fetch => ({
+        httpStatus: fetch.httpStatus,
+        embeddedManifestCount: fetch.embeddedManifestCount,
+        adapterCandidates: fetch.adapterCandidates,
+        unretainedEmbeddedManifests: fetch.unretainedEmbeddedManifests,
+      })),
+    };
+  }
+  if (sourceId === 'source-5') return { episodeRoute: parser.episodeRoute || [] };
+  if (sourceId === 'source-6') {
+    return { stages: (parser.stages || []).map(stage => ({ status: stage.status, candidateCount: stage.candidateCount })) };
+  }
+  return parser;
+}
+
+function compactCombinedSourceEvidence(sourceId, raw = {}, optionGroup = null) {
+  const options = optionGroup || {};
+  const rawCandidates = raw.candidates ?? raw.rawCandidates ?? 0;
+  const listedOptions = raw.listedOptions ?? options.options ?? 0;
+  const parser = compactParserEvidence(sourceId, raw);
+  let providerParser;
+  if (sourceId === 'source-2') {
+    providerParser = {
+      providerRequests: parser.providerRequests || {},
+      providerResponses: parser.providerResponses || {},
+      parserCalls: (parser.parserCalls || []).map(call => ({
+        providerRows: call.providerRows,
+        providerCandidates: call.providerCandidates,
+        parserRejected: call.parserRejected,
+      })),
+      stages: (parser.stages || []).map(stage => ({ status: stage.status, candidateCount: stage.candidateCount })),
+    };
+  } else if (sourceId === 'source-3') {
+    providerParser = {
+      parserLaneAttempts: parser.parserLaneAttempts,
+      successfulLaneAttempts: parser.successfulLaneAttempts,
+      statuses: parser.statuses,
+      keptRows: parser.keptRows,
+      rejectedRows: parser.rejectedRows,
+      advertisedLaneCounts: parser.advertisedLaneCounts,
+      languages: parser.languages,
+    };
+  } else if (sourceId === 'source-4') {
+    providerParser = {
+      pageFetches: parser.pageFetches,
+      fetches: (parser.fetches || []).map(fetch => ({
+        httpStatus: fetch.httpStatus,
+        embeddedManifestCount: fetch.embeddedManifestCount,
+        adapterCandidates: fetch.adapterCandidates,
+        unretainedEmbeddedManifests: fetch.unretainedEmbeddedManifests,
+      })),
+    };
+  } else if (sourceId === 'source-5') {
+    providerParser = parser;
+  } else {
+    providerParser = {
+      stages: (parser.stages || []).map(stage => ({ status: stage.status, candidateCount: stage.candidateCount })),
+    };
+  }
+  return {
+    sourceId,
+    ...(raw.adapterCalls === 0 ? { adapterCalls: 0, status: raw.status || null } :
+      raw.adapterCalls > 1 ? { adapterCalls: raw.adapterCalls } : {}),
+    rawCandidates,
+    listedOptions,
+    candidateOptionDelta: raw.rawCandidateMinusListedOptionDelta ?? rawCandidates - listedOptions,
+    optionEvidence: {
+      live: options.live ?? 0,
+      unverified: options.unverified ?? 0,
+      sample: compactOptionEvidence(options.samples?.[0]),
+    },
+    providerParser,
+  };
+}
+
+function emitAuditNotice(title, evidence) {
+  const writeNotice = payload => {
+    let message = JSON.stringify(payload);
+    if (message.length > 3_600) {
+      const source = payload.source;
+      const parser = source?.providerParser || {};
+      const compact = {
+        evidenceCompacted: true,
+        ...(payload.sample ? { sample: payload.sample } : {}),
+        ...(payload.type ? { type: payload.type } : {}),
+        ...(payload.explicitAniListRoute ? { explicitAniListRoute: true } : {}),
+        ...(payload.suppliedAniListId ? { suppliedAniListId: payload.suppliedAniListId } : {}),
+        ...(payload.suppliedAniListEpisode !== undefined ? { suppliedAniListEpisode: payload.suppliedAniListEpisode } : {}),
+        ...(payload.sourceId ? { sourceId: payload.sourceId } : {}),
+        ...(payload.automaticIdentity ? { automaticIdentity: payload.automaticIdentity } : {}),
+        ...(payload.resolution ? { resolution: {
+          initialElapsedMs: payload.resolution.initialElapsedMs,
+          lateWaitMs: payload.resolution.lateWaitMs,
+          initialOptions: payload.resolution.initialOptions,
+          finalOptions: payload.resolution.finalOptions,
+          lateAdditions: payload.resolution.lateAdditions,
+          pendingSources: payload.resolution.pendingSources,
+          pollCount: payload.resolution.pollCount,
+          latestAtMs: payload.resolution.latestAtMs,
+          transitions: payload.resolution.transitions?.slice(0, 3) || [],
+        } } : {}),
+        ...(source ? { source: {
+          sourceId: source.sourceId,
+          rawCandidates: source.rawCandidates,
+          listedOptions: source.listedOptions,
+          candidateOptionDelta: source.candidateOptionDelta,
+          optionEvidence: source.optionEvidence,
+          providerParser: parser,
+        } } : {}),
+        ...(payload.playback ? { playback: payload.playback } : {}),
+        ...(payload.issueCount !== undefined ? { issueCount: payload.issueCount } : {}),
+        ...(payload.issueTypes ? { issueTypes: payload.issueTypes } : {}),
+      };
+      message = JSON.stringify(compact);
+      if (message.length > 3_600) {
+        message = JSON.stringify({
+          evidenceTruncated: true,
+          title,
+          sample: payload.sample || null,
+          sourceId: payload.sourceId || source?.sourceId || null,
+          rawCandidates: source?.rawCandidates ?? payload.rawCandidates ?? null,
+          listedOptions: source?.listedOptions ?? payload.listedOptions ?? null,
+          playbackThroughRelay: payload.playbackThroughRelay ?? payload.playback?.playbackThroughRelay ?? null,
+          identity: payload.automaticIdentity || parser.identity || null,
+        });
+      }
+    }
+    console.log(`::notice title=${title}::${message}`);
+  };
+
+  const serialized = JSON.stringify(evidence);
+  if (serialized.length <= 3_600) {
+    writeNotice(evidence);
+    return;
+  }
+  if (Array.isArray(evidence.samples)) {
+    if (evidence.automaticIdentity) {
+      writeNotice({ sourceId: evidence.sourceId, automaticIdentity: evidence.automaticIdentity });
+    }
+    for (const sample of evidence.samples) writeNotice({ sourceId: evidence.sourceId, ...sample });
+    return;
+  }
+  if (Array.isArray(evidence.sources)) {
+    const { sources, ...shared } = evidence;
+    for (const source of sources) writeNotice({ ...shared, source });
+    return;
+  }
+  writeNotice(evidence);
+}
+
 function rawSummary(result, diagnostics, extras = {}) {
   const candidates = Array.isArray(result?.candidates) ? result.candidates : [];
   const uniqueUrls = new Set(candidates.map(candidate => candidate.url)).size;
@@ -574,6 +867,7 @@ const appUrl = await new Promise((resolve, reject) => {
 let browser;
 let auditPage;
 const combinedBrowserSourcesSwitched = new Set();
+const combinedBrowserSourceAttempts = new Map();
 const report = { mode, focused: [], combined: [], distinctness: [], browser: [], issues: [] };
 
 function clearResolverState() {
@@ -663,7 +957,11 @@ function responseSummary(sample, result, observationRows, coalescedBeforeInitial
     title: sample.title,
     type: sample.type,
     tmdbId: sample.tmdbId,
-    ...(sample.anilistId ? { explicitAniListRoute: true } : {}),
+    ...(sample.anilistId ? {
+      explicitAniListRoute: true,
+      suppliedAniListId: String(sample.anilistId),
+      suppliedAniListEpisode: sample.anilistEpisode ?? sample.episode ?? null,
+    } : {}),
     raw: Object.fromEntries(SOURCE_IDS.map(id => {
       const rows = observationRows.filter(row => row.epoch === observationEpoch && row.sourceId === id && row.key === key);
       const last = rows.at(-1);
@@ -691,6 +989,123 @@ function responseSummary(sample, result, observationRows, coalescedBeforeInitial
   };
 }
 
+function optionCountsBySource(grouped = {}) {
+  return Object.fromEntries(SOURCE_IDS.map(sourceId => [sourceId, grouped[sourceId]?.options || 0]));
+}
+
+function compactPollEvidence(snapshots = []) {
+  const transitions = [];
+  let previousCounts = Object.fromEntries(SOURCE_IDS.map(sourceId => [sourceId, 0]));
+  let previousPending = [];
+  for (const [index, snapshot] of snapshots.entries()) {
+    const currentCounts = optionCountsBySource(snapshot.options);
+    const addedOptions = Object.fromEntries(SOURCE_IDS.map(sourceId => [
+      sourceId,
+      Math.max(0, currentCounts[sourceId] - previousCounts[sourceId]),
+    ]));
+    const pendingSources = snapshot.pendingSources || [];
+    const hasAdditions = Object.values(addedOptions).some(count => count > 0);
+    const pendingChanged = JSON.stringify(pendingSources) !== JSON.stringify(previousPending);
+    if (index === 0 || hasAdditions || pendingChanged) {
+      transitions.push({
+        atMs: snapshot.atMs,
+        ...(index > 0 ? { addedOptions } : {}),
+        pendingSources,
+      });
+    }
+    previousCounts = currentCounts;
+    previousPending = pendingSources;
+  }
+  return {
+    pollCount: Math.max(0, snapshots.length - 1),
+    latestAtMs: snapshots.at(-1)?.atMs ?? null,
+    transitions: transitions.length > 3
+      ? [transitions[0], ...transitions.slice(-2)]
+      : transitions,
+  };
+}
+
+function compactCombinedEvidence(row) {
+  const firstSnapshot = row.snapshots?.[0] || { options: {}, pendingSources: [] };
+  const initialCounts = optionCountsBySource(firstSnapshot.options);
+  const finalCounts = optionCountsBySource(row.options);
+  const sources = SOURCE_IDS.map(sourceId => compactCombinedSourceEvidence(
+    sourceId,
+    row.raw?.[sourceId] || {},
+    row.options?.[sourceId] || null,
+  ));
+  return {
+    sample: row.sample,
+    ...(row.type ? { type: row.type } : {}),
+    ...(row.explicitAniListRoute ? { explicitAniListRoute: true } : {}),
+    ...(row.suppliedAniListId ? { suppliedAniListId: row.suppliedAniListId } : {}),
+    ...(row.suppliedAniListEpisode !== null && row.suppliedAniListEpisode !== undefined
+      ? { suppliedAniListEpisode: row.suppliedAniListEpisode }
+      : {}),
+    resolution: {
+      initialElapsedMs: row.initialElapsedMs,
+      lateWaitMs: row.lateWaitMs,
+      initialOptions: initialCounts,
+      finalOptions: finalCounts,
+      lateAdditions: Object.fromEntries(SOURCE_IDS.map(sourceId => [
+        sourceId,
+        Math.max(0, finalCounts[sourceId] - initialCounts[sourceId]),
+      ])),
+      pendingSources: row.pendingSources,
+      ...compactPollEvidence(row.snapshots || []),
+    },
+    sources,
+  };
+}
+
+function compactFocusedEvidence(sourceId, rows) {
+  const automaticIdentity = sourceId === 'source-5'
+    ? rows.map(row => row.resolve.identity).find(identity => identity?.mappingAttempted || identity?.feed)
+    : null;
+  return {
+    sourceId,
+    ...(automaticIdentity ? { automaticIdentity: compactIdentityEvidence(automaticIdentity) } : {}),
+    samples: rows.map(row => {
+      const resolved = row.resolve;
+      const raw = {
+        provider: resolved.provider,
+        identity: resolved.identity,
+        source2Stages: resolved.source2Stages,
+        nxshaLanes: resolved.nxshaLanes,
+        source5Stages: resolved.source5Stages,
+        source6Stages: resolved.source6Stages,
+      };
+      return {
+        sample: row.sample,
+        ...(row.explicitAniListRoute ? {
+          explicitAniListRoute: true,
+          suppliedAniListId: row.suppliedAniListId,
+          suppliedAniListEpisode: row.suppliedAniListEpisode,
+        } : {}),
+        ...(sourceId === 'source-5' ? { mappingAttempted: resolved.identity?.mappingAttempted === true } : {}),
+        elapsedMs: resolved.elapsedMs,
+        adapterObservation: resolved.adapterObservation,
+        rawCandidates: resolved.rawCandidates,
+        listedOptions: resolved.options,
+        candidateOptionDelta: resolved.rawCandidateMinusListedOptionDelta,
+        live: resolved.live,
+        unverified: resolved.unverified,
+        option: compactOptionEvidence(resolved.samples?.[0]),
+        providerParser: compactFocusedParserEvidence(sourceId, raw),
+        playback: {
+          videoDecoded: row.browser?.videoDecoded === true,
+          selectedOptionLoaded: row.browser?.selectedOptionLoaded === true,
+          playbackThroughRelay: row.browser?.playbackThroughRelay === true,
+          targetRelayResponseStatus: row.browser?.targetRelayResponseStatus ?? null,
+          relayMediaResponses: row.browser?.relayMediaResponses ?? 0,
+          frameHash: row.browser?.frameHash || null,
+          stage: row.browser?.stage || null,
+        },
+      };
+    }),
+  };
+}
+
 async function runFocusedCase(sourceId, sample) {
   clearResolverState();
   const query = makeQuery(sample, sourceId);
@@ -706,6 +1121,11 @@ async function runFocusedCase(sourceId, sample) {
     sourceId,
     sample: sample.key,
     title: sample.title,
+    ...(sample.anilistId ? {
+      explicitAniListRoute: true,
+      suppliedAniListId: String(sample.anilistId),
+      suppliedAniListEpisode: sample.anilistEpisode ?? sample.episode ?? null,
+    } : {}),
     resolve: {
       elapsedMs: observation?.ms ?? null,
       adapterObservation: observation ? 'captured' : coalescedBeforeInitial.includes(sourceId)
@@ -734,9 +1154,7 @@ async function runFocusedCase(sourceId, sample) {
   };
   if (options.length) {
     row.browser = await playOptions(sample, result, options.slice(0, 1), false);
-    if (!row.browser?.videoDecoded) {
-      console.log(`::warning title=SourceLivePlayback::${JSON.stringify({ sourceId, sample: sample.key, outcome: 'option-returned-but-browser-did-not-decode', browser: row.browser })}`);
-    } else if (!row.browser.playbackThroughRelay) {
+    if (row.browser?.videoDecoded && !row.browser.playbackThroughRelay) {
       report.issues.push({
         type: 'browser-playback-not-relayed',
         sample: sample.key,
@@ -749,10 +1167,8 @@ async function runFocusedCase(sourceId, sample) {
     }
   } else {
     row.browser = { videoDecoded: false, stage: 'no-candidate' };
-    console.log(`::warning title=SourceLiveCoverage::${JSON.stringify({ sourceId, sample: sample.key, outcome: 'no-option', rawCandidates: row.resolve.rawCandidates, pending: result?.pendingSources || [], identity: observation?.identity || null })}`);
   }
   report.focused.push(row);
-  console.log(`::notice title=SourceFocusedSample::${JSON.stringify(row)}`);
   return row;
 }
 
@@ -960,6 +1376,10 @@ async function runFocused(sourceIds = SOURCE_IDS) {
       }
     }
   }
+  for (const sourceId of sourceIds) {
+    const samples = report.focused.filter(row => row.sourceId === sourceId);
+    if (samples.length) emitAuditNotice('FocusedSourceEvidence', compactFocusedEvidence(sourceId, samples));
+  }
   for (const [key, pair] of episodes) {
     const first = pair[1];
     const second = pair[2];
@@ -1022,11 +1442,21 @@ async function resolveCombined(sample) {
     snapshots,
   };
   report.combined.push(row);
-  console.log(`::notice title=CombinedSourceCoverage::${JSON.stringify(row)}`);
-  if (!result?.sources?.length) {
-    console.log(`::warning title=CombinedSourceCoverage::${JSON.stringify({ sample: sample.key, outcome: 'no-playable-options', pending: result?.pendingSources || [] })}`);
-    return { row, result };
+  const compactEvidence = compactCombinedEvidence(row);
+  for (const source of compactEvidence.sources) {
+    emitAuditNotice('CombinedSourceEvidence', {
+      sample: compactEvidence.sample,
+      ...(compactEvidence.type ? { type: compactEvidence.type } : {}),
+      ...(compactEvidence.explicitAniListRoute ? { explicitAniListRoute: true } : {}),
+      ...(compactEvidence.suppliedAniListId ? { suppliedAniListId: compactEvidence.suppliedAniListId } : {}),
+      ...(compactEvidence.suppliedAniListEpisode !== undefined
+        ? { suppliedAniListEpisode: compactEvidence.suppliedAniListEpisode }
+        : {}),
+      resolution: compactEvidence.resolution,
+      source,
+    });
   }
+  if (!result?.sources?.length) return { row, result };
 
   const targetOptions = result.sources.filter(option => SOURCE_IDS.includes(option.sourceId));
   const distinctIds = [...new Set(targetOptions.map(option => option.sourceId))];
@@ -1076,29 +1506,19 @@ async function resolveCombined(sample) {
     combinedBrowserSourcesSwitched.add(browserResult.sourceId);
   }
 
-  // Click the actual source button once for each group that appears across the
-  // combined live samples, then verify that a new media resource and relayed
-  // media response play. Later titles may introduce more sources.
+  // Click the actual source button for each group that has not yet produced a
+  // relayed playback. A failed attempt is not marked as complete: another live
+  // title may give that source a healthy media resource to switch to.
   for (const sourceId of SOURCE_IDS) {
     const option = targetOptions.find(candidate => candidate.sourceId === sourceId);
-    if (!option || combinedBrowserSourcesSwitched.has(sourceId)) continue;
-    combinedBrowserSourcesSwitched.add(sourceId);
+    const attempts = combinedBrowserSourceAttempts.get(sourceId) || 0;
+    if (!option || combinedBrowserSourcesSwitched.has(sourceId) || attempts >= 3) continue;
+    combinedBrowserSourceAttempts.set(sourceId, attempts + 1);
     const switched = await switchAndPlay(option);
     report.browser.push({ sample: sample.key, switchedSource: sourceId, ...switched });
     if (switched.clickedSourceButton && !switched.sourceChanged) {
       report.issues.push({
         type: 'source-switch-button-did-not-change-group',
-        sample: sample.key,
-        sourceId,
-        stage: switched.stage || null,
-      });
-    } else if (
-      browserResult.videoDecoded &&
-      !switched.clickedSourceButton &&
-      switched.stage !== 'target-source-already-active'
-    ) {
-      report.issues.push({
-        type: 'source-button-not-operable',
         sample: sample.key,
         sourceId,
         stage: switched.stage || null,
@@ -1117,7 +1537,31 @@ async function resolveCombined(sample) {
         relay: switched.relay,
       });
     }
-    console.log(`::notice title=CombinedSourcePlayback::${JSON.stringify({ sample: sample.key, sourceId, ...switched })}`);
+    if (switched.playbackThroughRelay) combinedBrowserSourcesSwitched.add(sourceId);
+    emitAuditNotice('CombinedSourceSwitchEvidence', {
+      sample: sample.key,
+      sourceId,
+      clickedSourceButton: switched.clickedSourceButton === true,
+      buttonLabel: switched.buttonLabel || null,
+      fromSourceId: switched.fromSourceId || null,
+      sourceChanged: switched.sourceChanged ?? null,
+      played: switched.played === true,
+      playbackThroughRelay: switched.playbackThroughRelay === true,
+      targetRelayResponseStatus: switched.targetRelayResponseStatus ?? null,
+      relayMediaResponses: switched.relayMediaResponses ?? 0,
+      mediaResourceChanged: switched.mediaResourceChanged === true,
+      sameRelayUrlAsPrevious: switched.sameRelayUrlAsPrevious === true,
+      currentSourceRelayed: switched.currentSourceRelayed === true,
+      video: switched.width && switched.height ? {
+        width: switched.width,
+        height: switched.height,
+        frames: switched.frames ?? 0,
+      } : null,
+      stage: switched.stage || null,
+      clickDiagnostics: switched.clickDiagnostics || null,
+      elapsedMs: switched.elapsedMs ?? null,
+      option: compactOptionEvidence(switched.option),
+    });
   }
   return { row, result };
 }
@@ -1171,6 +1615,8 @@ async function switchAndPlay(option) {
   let fromSourceId = null;
   let sourceChanged = null;
   let sameRelayUrlAsPrevious = false;
+  let intendedButtonLabel = null;
+  let clickDiagnostics = null;
   try {
     page.on('request', requestHandler);
     page.on('response', responseHandler);
@@ -1198,6 +1644,7 @@ async function switchAndPlay(option) {
       if (fromSourceId === sourceId) {
         return { accepted: false, stage: 'target-source-already-active', fromSourceId, buttonLabel };
       }
+      const rect = button.getBoundingClientRect();
       return {
         accepted: true,
         fromSourceId,
@@ -1206,6 +1653,8 @@ async function switchAndPlay(option) {
         relayUrl: target.url,
         fromRelayUrl: player.currentSource?.url || null,
         fromMediaSrc: player.video?.currentSrc || player.video?.src || '',
+        buttonPoint: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
+        initialUiState: player.shell?.dataset.ui || null,
       };
     }, { sourceId: option.sourceId, optionId: option.id });
     if (!switchAttempt?.accepted) {
@@ -1218,6 +1667,7 @@ async function switchAndPlay(option) {
       };
     }
     fromSourceId = switchAttempt.fromSourceId;
+    intendedButtonLabel = switchAttempt.buttonLabel;
     try {
       const pageUrl = new URL(page.url());
       const targetRelayUrl = new URL(switchAttempt.relayUrl, pageUrl);
@@ -1232,11 +1682,38 @@ async function switchAndPlay(option) {
     if (sameRelayUrlAsPrevious || !expectedRelayUrl) {
       targetRelayStatus = null;
       resolveTargetRelayStatus?.(null);
-    } else {
+    }
+    // The player hides its control dock after a few seconds and disables its
+    // pointer events. Move the real browser pointer over the group first so
+    // the shell's pointermove handler reveals the controls before clicking.
+    await page.mouse.move(switchAttempt.buttonPoint.x, switchAttempt.buttonPoint.y);
+    await page.waitForFunction(buttonLabel => {
+      const button = [...document.querySelectorAll('.elf-source-seg')]
+        .find(candidate => candidate.textContent?.trim() === buttonLabel);
+      const shell = button?.closest('.elf-shell');
+      const dock = button?.closest('.elf-bottom-dock');
+      if (!button || !shell || shell.dataset.ui !== 'visible') return false;
+      if (!dock) return getComputedStyle(button).pointerEvents !== 'none';
+      const dockStyle = getComputedStyle(dock);
+      return dockStyle.pointerEvents !== 'none' && Number.parseFloat(dockStyle.opacity || '1') >= 0.95;
+    }, switchAttempt.buttonLabel, { timeout: 5_000 });
+    clickDiagnostics = await page.evaluate(buttonLabel => {
+      const button = [...document.querySelectorAll('.elf-source-seg')]
+        .find(candidate => candidate.textContent?.trim() === buttonLabel);
+      const shell = button?.closest('.elf-shell');
+      const dock = button?.closest('.elf-bottom-dock');
+      return {
+        uiState: shell?.dataset.ui || null,
+        buttonPointerEvents: button ? getComputedStyle(button).pointerEvents : null,
+        dockPointerEvents: dock ? getComputedStyle(dock).pointerEvents : null,
+        dockOpacity: dock ? Number.parseFloat(getComputedStyle(dock).opacity || '1') : null,
+      };
+    }, switchAttempt.buttonLabel);
+    clickAtMs = Date.now();
+    if (!sameRelayUrlAsPrevious && expectedRelayUrl) {
       targetRelayTimer = setTimeout(() => resolveTargetRelayStatus?.(null), 15_000);
     }
-    clickAtMs = Date.now();
-    await page.getByRole('button', { name: switchAttempt.buttonLabel, exact: true }).click({ timeout: 10_000 });
+    await page.getByRole('button', { name: switchAttempt.buttonLabel, exact: true }).click({ timeout: 8_000 });
     clickedSourceButton = true;
     clickedButtonLabel = switchAttempt.buttonLabel;
     await page.waitForFunction(({ sourceId, optionId }) => {
@@ -1342,14 +1819,31 @@ async function switchAndPlay(option) {
       option: safeOption(option),
     };
   } catch (error) {
+    if (!clickDiagnostics && intendedButtonLabel) {
+      clickDiagnostics = await page.evaluate(buttonLabel => {
+        const button = [...document.querySelectorAll('.elf-source-seg')]
+          .find(candidate => candidate.textContent?.trim() === buttonLabel);
+        const shell = button?.closest('.elf-shell');
+        const dock = button?.closest('.elf-bottom-dock');
+        return {
+          uiState: shell?.dataset.ui || null,
+          buttonPointerEvents: button ? getComputedStyle(button).pointerEvents : null,
+          dockPointerEvents: dock ? getComputedStyle(dock).pointerEvents : null,
+          dockOpacity: dock ? Number.parseFloat(getComputedStyle(dock).opacity || '1') : null,
+        };
+      }, intendedButtonLabel).catch(() => null);
+    }
     return {
       played: false,
       playbackThroughRelay: false,
       clickedSourceButton,
-      ...(clickedButtonLabel ? { buttonLabel: clickedButtonLabel } : {}),
+      ...(clickedButtonLabel || intendedButtonLabel ? { buttonLabel: clickedButtonLabel || intendedButtonLabel } : {}),
       elapsedMs: Date.now() - startedAt,
-      stage: /TimeoutError/.test(error?.name || '') ? 'timeout' : 'switch-error',
+      stage: /TimeoutError/.test(error?.name || '')
+        ? clickedSourceButton ? 'source-playback-timeout' : 'source-button-click-timeout'
+        : 'switch-error',
       error: error instanceof Error ? error.name : 'Error',
+      clickDiagnostics,
       fromSourceId,
       sourceId: option.sourceId,
       sourceChanged,
@@ -1369,6 +1863,80 @@ async function switchAndPlay(option) {
   }
 }
 
+function finalizeSourceVerification() {
+  const sourceVerification = SOURCE_IDS.map(sourceId => {
+    const evidence = [];
+    for (const row of report.focused) {
+      if (row.sourceId !== sourceId || !row.browser?.playbackThroughRelay) continue;
+      evidence.push({
+        path: 'focused-playback',
+        sample: row.sample,
+        fingerprint: row.browser.option?.fingerprint || null,
+        targetRelayResponseStatus: row.browser.targetRelayResponseStatus ?? null,
+        relayMediaResponses: row.browser.relayMediaResponses ?? 0,
+      });
+    }
+    for (const row of report.browser) {
+      if (row.browser?.sourceId === sourceId && row.browser.playbackThroughRelay) {
+        evidence.push({
+          path: 'combined-primary-playback',
+          sample: row.sample,
+          fingerprint: row.browser.option?.fingerprint || null,
+          targetRelayResponseStatus: row.browser.targetRelayResponseStatus ?? null,
+          relayMediaResponses: row.browser.relayMediaResponses ?? 0,
+        });
+      }
+      if (row.switchedSource === sourceId && row.playbackThroughRelay) {
+        evidence.push({
+          path: 'source-button-switch',
+          sample: row.sample,
+          fingerprint: row.option?.fingerprint || null,
+          targetRelayResponseStatus: row.targetRelayResponseStatus ?? null,
+          relayMediaResponses: row.relayMediaResponses ?? 0,
+        });
+      }
+    }
+    const switchAttempts = report.browser
+      .filter(row => row.switchedSource === sourceId)
+      .map(row => ({
+        sample: row.sample,
+        clickedSourceButton: row.clickedSourceButton === true,
+        sourceChanged: row.sourceChanged ?? null,
+        playbackThroughRelay: row.playbackThroughRelay === true,
+        stage: row.stage || null,
+        targetRelayResponseStatus: row.targetRelayResponseStatus ?? null,
+        relayMediaResponses: row.relayMediaResponses ?? 0,
+      }));
+    return {
+      sourceId,
+      verifiedThroughRelay: evidence.length > 0,
+      playbackEvidenceCount: evidence.length,
+      evidence: evidence.slice(0, 3),
+      switchAttempts,
+    };
+  });
+  const successfulSwitches = report.browser.filter(row =>
+    row.switchedSource && row.clickedSourceButton && row.sourceChanged === true && row.playbackThroughRelay === true,
+  );
+  report.sourceVerification = sourceVerification;
+  report.sourceSwitchVerification = {
+    successfulSwitchCount: successfulSwitches.length,
+    sources: [...new Set(successfulSwitches.map(row => row.switchedSource))],
+  };
+  for (const row of sourceVerification) {
+    if (!row.verifiedThroughRelay) {
+      report.issues.push({
+        type: 'source-not-relay-verified',
+        sourceId: row.sourceId,
+        switchAttempts: row.switchAttempts,
+      });
+    }
+  }
+  if (successfulSwitches.length === 0) {
+    report.issues.push({ type: 'no-source-switch-relay-verified' });
+  }
+}
+
 try {
   browser = await chromium.launch({
     executablePath: await chromiumBinary.executablePath(),
@@ -1383,6 +1951,10 @@ try {
     await runFocused(mode === 'focused' ? [requestedSource] : SOURCE_IDS);
   }
 
+  // Require actual decoded, relay-backed playback on every requested source;
+  // a listed option or decoded video without matching relay media is not enough.
+  finalizeSourceVerification();
+
   // A confirmed same-image episode pair is a concrete distinctness regression;
   // unavailable upstream samples remain visible as inconclusive, not fabricated.
   if (report.issues.length) {
@@ -1396,7 +1968,14 @@ try {
     const lines = [
       '# Source 2–6 live coverage audit',
       '',
-      'Each count is measured on the real upstream response and the real Elfura registry/relay. A blank source is not assumed to be a bug; inspect the raw, liveness, pending, and playback stages below.',
+      'Each count is measured on the real upstream response and Elfura registry. The audit requires decoded video plus matching successful relay media on every requested source; returned options alone are not playback proof.',
+      '',
+      '## Relay verification',
+      '| Source | Verified through relay | Playback proofs | Successful source-button switches |',
+      '|---|---|---:|---:|',
+      ...report.sourceVerification.map(row => `| ${row.sourceId} | ${row.verifiedThroughRelay ? 'yes' : 'no'} | ${row.playbackEvidenceCount} | ${row.switchAttempts.filter(attempt => attempt.clickedSourceButton && attempt.playbackThroughRelay).length} |`),
+      '',
+      `Relayed source switches: ${report.sourceSwitchVerification.successfulSwitchCount} across ${report.sourceSwitchVerification.sources.join(', ') || 'none'}.`,
       '',
       '## Focused source runs',
       '| Source | Sample | Raw candidates | Listed options | Live / unverified | Browser |',
@@ -1413,12 +1992,27 @@ try {
       '|---|---|---:|---:|---|---|---|',
       ...report.distinctness.map(row => `| ${row.source} | ${row.title} | ${row.e1Options} | ${row.e2Options} | ${row.fingerprintDistinct ? 'yes' : 'no / unknown'} | ${row.frameDistinct ? 'yes' : 'no / unknown'} | ${row.status} |`),
       '',
-      `Audit issues (including confirmed regressions or missing relay proof): ${report.issues.length}. Missing or unsupported upstream results are reported rather than treated as a universal availability contract.`,
+      `Audit issues: ${report.issues.length}. Unavailable title/source pairs are reported, and any requested source without relay-backed decoded playback fails this run.`,
       '',
     ];
     await appendFile(process.env.GITHUB_STEP_SUMMARY, lines.join('\n'), 'utf8');
   }
-  console.log(`::notice title=SourceCoverageFinalSummary::${JSON.stringify({ mode, focused: report.focused.length, combined: report.combined.length, distinctness: report.distinctness, issues: report.issues.length })}`);
+  emitAuditNotice('SourceCoverageFinalSummary', {
+    mode,
+    focused: report.focused.length,
+    combined: report.combined.length,
+    sourceVerification: report.sourceVerification.map(row => ({
+      sourceId: row.sourceId,
+      verifiedThroughRelay: row.verifiedThroughRelay,
+      playbackEvidenceCount: row.playbackEvidenceCount,
+      evidence: row.evidence.slice(0, 1),
+      switchAttempts: row.switchAttempts.slice(0, 3),
+    })),
+    sourceSwitchVerification: report.sourceSwitchVerification,
+    distinctness: report.distinctness,
+    issueCount: report.issues.length,
+    issueTypes: report.issues.map(issue => issue.type || 'episode-distinctness'),
+  });
 } finally {
   await browser?.close().catch(() => {});
   await new Promise(resolve => app.server.close(() => resolve()));
