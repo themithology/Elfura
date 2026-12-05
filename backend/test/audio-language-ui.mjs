@@ -1,29 +1,29 @@
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-import {buildTrackList, providerVariantLanguage, sourceLanguageLabel, trackLanguage} from '../../src/core/audio.ts';
+import {buildTrackList, sourceLanguageLabel, trackLanguage} from '../../src/core/audio.ts';
 
-// These are generic test fixtures, not registered production source IDs.
-assert.equal(providerVariantLanguage({audioVariant:'sub'}),'ja');
-assert.equal(providerVariantLanguage({audioVariant:'dub'}),'en');
-assert.equal(providerVariantLanguage({audioVariant:'sub',audioLang:'en'}),null,'confirmed language wins over a provider hint');
-assert.equal(providerVariantLanguage({audioVariant:'sub',availableAudioLangs:['en']}),null);
-assert.equal(providerVariantLanguage({audioVariant:'dub',multiAudio:true}),null);
-assert.equal(sourceLanguageLabel({claimedAudioLangs:['en','ja']}),'English + Japanese',
-  'explicit Nxsha filename language claims are rendered instead of Unknown');
+// Provider-supplied language claims are internal discovery hints, never source
+// badges or synthetic selectable tracks.
+assert.equal(sourceLanguageLabel({claimedAudioLangs:['en','ja']}),'');
+assert.equal(sourceLanguageLabel({claimedAudioLang:'hi',audioLabel:'Hindi'}),'');
+assert.equal(sourceLanguageLabel({audioLang:'und',multiAudio:true}),'',
+  'track counts or layout flags without identified languages do not create a badge');
 assert.equal(sourceLanguageLabel({availableAudioLangs:['en','ja'],multiAudio:true}),'English + Japanese',
-  'verified multi-audio languages are shown in the source list');
+  'measured distinct manifest languages are shown in the source list');
 assert.equal(sourceLanguageLabel({availableAudioLangs:['hi']}),'Hindi');
-assert.equal(sourceLanguageLabel({multiAudio:true}),'Multi-Audio');
-assert.equal(sourceLanguageLabel({}),'Unknown');
+assert.equal(sourceLanguageLabel({audioLang:'te'}),'Telugu');
+assert.equal(sourceLanguageLabel({}),'');
 const tracks=buildTrackList({native:[{id:0,lang:'und',label:'Audio'}],discoveredSourceLangs:[
- {lang:'ja',active:true,providerHint:true},{lang:'ja',providerHint:true},{lang:'en',providerHint:true},{lang:'en',providerHint:true},
+ {lang:'ja',active:true},{lang:'ja'},{lang:'en'},{lang:'en'},
 ]});
 assert.equal(tracks.filter(t=>t.lang==='ja').length,1);
 assert.equal(tracks.filter(t=>t.lang==='en').length,1);
-assert.equal(tracks.find(t=>t.lang==='ja').providerHint,true);
-assert.equal(tracks.find(t=>t.lang==='en').providerHint,true);
-const confirmed=buildTrackList({native:[{id:0,lang:'en',label:'English'}],discoveredSourceLangs:[{lang:'en',providerHint:true}]});
-assert.equal(confirmed.length,1);assert.equal(confirmed[0].providerHint,undefined);
+assert.equal(tracks.some(t=>Object.hasOwn(t,'providerHint')),false,
+  'audio-track entries do not carry provider provenance labels');
+const confirmed=buildTrackList({native:[{id:0,lang:'en',label:'English'}],discoveredSourceLangs:[{lang:'en'}]});
+assert.equal(confirmed.length,1);
+assert.deepEqual(buildTrackList({discoveredSourceLangs:[{lang:'und',active:true}]}),[],
+  'unknown source language metadata does not manufacture an Original track');
 
 // HLS/DASH can report `lang: "und"` while the manifest NAME/label carries
 // the language. Those engine tracks must become real native picker entries,
@@ -46,7 +46,20 @@ const {ElfuraPlayer}=await import(`data:text/javascript;base64,${Buffer.from(pla
 const primary={id:'fixture-multi:1',sourceId:'fixture-multi',label:'Manifest Multi-Audio',type:'hls',url:'https://fixture.test/multi.m3u8',quality:'auto',fingerprint:'manifest-fp',audioTracks:[],subtitles:[]};
 const listedSource={...primary};
 const player=Object.create(ElfuraPlayer.prototype);
-Object.assign(player,{input:{config:{audioTracks:[],persistAudio:false}},sources:[listedSource],currentSource:primary,currentAudio:null,audioTracks:[],desiredAudioLang:null,activeProbe:null,failedFingerprints:new Set(),failedSourceIds:new Set(),emit:()=>{},applyInitialAudio:()=>{}});
+Object.assign(player,{input:{config:{api:'/api/v1/playback',audioTracks:[],persistAudio:false}},sources:[listedSource],currentSource:primary,currentAudio:null,audioTracks:[],desiredAudioLang:null,activeProbe:null,failedFingerprints:new Set(),failedSourceIds:new Set(),emit:()=>{},applyInitialAudio:()=>{}});
+const ingress=player.resolveSourceOption({
+ ...primary,
+ claimedAudioLang:'hi',claimedAudioLangs:['hi','en'],audioLabel:'Hindi',audioLayoutHint:'multi',audioVariant:'dub',animeSubtitleMode:'hard',
+ audioLang:'ja',availableAudioLangs:['en','ja'],multiAudio:true,traits:['hardSubtitle','animeEpisode'],
+ audioTracks:[{lang:'fr',label:'French',url:'https://fixture.test/fr.m4a',providerHint:'catalogue label'}],
+});
+for(const field of ['claimedAudioLang','claimedAudioLangs','audioLabel','audioLayoutHint','audioVariant','animeSubtitleMode'])
+ assert.equal(ingress[field],undefined,`source ingress strips ${field}`);
+assert.deepEqual(ingress.traits,['animeEpisode'],'catalogue subtitle traits stay hidden on every source-ingress path');
+assert.equal(ingress.audioTracks[0].providerHint,undefined);
+assert.equal(ingress.audioLang,'ja','measured manifest language survives normalization');
+assert.deepEqual(ingress.availableAudioLangs,['en','ja']);
+assert.equal(ingress.multiAudio,true);
 assert.equal(player.dashAudioLang({lang:'und',labels:[{text:'1. English Audio'}]}),'en','DASH labels use the same manifest-name recovery');
 assert.equal(player.dashAudioLang({lang:'und',labels:[{text:'2. Japanese Audio'}]}),'ja');
 player.recordDiscoveredAudioLangs(primary,['en','ja']);
@@ -60,4 +73,4 @@ assert.deepEqual(player.getAudioTracks().map(({kind,lang,label})=>({kind,lang,la
  {kind:'native',lang:'en',label:'English'},
  {kind:'native',lang:'ja',label:'Japanese'},
 ],'the actual player picker list contains the manifest languages, without an Original ghost row');
-console.log('audio variant labels: deduplication, explicit hint handling, manifest-language recovery, and verified-track precedence passed');
+console.log('audio labels: claims stay hidden; measured manifest languages populate the picker');

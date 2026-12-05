@@ -18,10 +18,88 @@ export const MAX_LISTED_SOURCES = 500;
 export const MAX_SINGLE_TRACK_FALLBACKS = MAX_LISTED_SOURCES;
 export const MAX_SEPARATE_DUBS = 24;
 
+function isAudioDiscoveryHint(candidate: RawStreamCandidate): boolean {
+  return candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true ||
+    candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1 ||
+    (candidate.availableAudioLangs?.length ?? 0) > 1;
+}
+
+/**
+ * Interleave catalog-hinted layouts with broad candidates so a provider's own
+ * labels can prioritize inspection without monopolizing it. Buckets rotate by
+ * declared/measured language and host to maximize independent manifest checks.
+ */
+export function orderCandidatesForAudioDiscovery(candidates: RawStreamCandidate[]): RawStreamCandidate[] {
+  const byUrl = new Map<string, RawStreamCandidate>();
+  for (const candidate of candidates) {
+    const previous = byUrl.get(candidate.url);
+    if (!previous) {
+      byUrl.set(candidate.url, { ...candidate });
+      continue;
+    }
+    // Duplicate catalogue rows may attach different language hints to the same
+    // media URL. Merge those hints for inspection only; none become evidence.
+    const claimed = [...new Set([
+      ...(previous.claimedAudioLangs ?? []),
+      ...(previous.claimedAudioLang ? [previous.claimedAudioLang] : []),
+      ...(candidate.claimedAudioLangs ?? []),
+      ...(candidate.claimedAudioLang ? [candidate.claimedAudioLang] : []),
+    ])];
+    if (claimed.length > 1) {
+      previous.claimedAudioLangs = claimed;
+      previous.claimedAudioLang = undefined;
+    } else if (claimed.length === 1) {
+      previous.claimedAudioLang = claimed[0];
+      previous.claimedAudioLangs = undefined;
+    }
+    if (isAudioDiscoveryHint(candidate)) previous.audioLayoutHint = 'multi';
+    if (candidate.audioLabel === 'Multi-Audio') previous.audioLabel = candidate.audioLabel;
+  }
+  const hinted: RawStreamCandidate[] = [];
+  const broad: RawStreamCandidate[] = [];
+  for (const candidate of byUrl.values()) {
+    (isAudioDiscoveryHint(candidate) ? hinted : broad).push(candidate);
+  }
+
+  const roundRobin = (entries: RawStreamCandidate[]): RawStreamCandidate[] => {
+    const buckets = new Map<string, RawStreamCandidate[]>();
+    for (const candidate of entries) {
+      const languages = candidate.claimedAudioLangs?.length
+        ? candidate.claimedAudioLangs
+        : candidate.claimedAudioLang
+          ? [candidate.claimedAudioLang]
+          : candidate.audioLang
+            ? [candidate.audioLang]
+            : [];
+      let host = 'unknown-host';
+      try { host = new URL(candidate.url).hostname.toLowerCase(); } catch { /* invalid URLs are rejected later */ }
+      const key = `${languages.map(lang => normalizeLang(lang).code).filter(lang => lang !== 'und').sort().join('+') || 'unknown'}|${host}`;
+      const bucket = buckets.get(key);
+      if (bucket) bucket.push(candidate);
+      else buckets.set(key, [candidate]);
+    }
+    const queues = [...buckets.values()];
+    const ordered: RawStreamCandidate[] = [];
+    for (let index = 0; queues.some(queue => index < queue.length); index++) {
+      for (const queue of queues) if (queue[index]) ordered.push(queue[index]);
+    }
+    return ordered;
+  };
+
+  const hintedOrder = roundRobin(hinted);
+  const broadOrder = roundRobin(broad);
+  const ordered: RawStreamCandidate[] = [];
+  for (let index = 0; index < Math.max(hintedOrder.length, broadOrder.length); index++) {
+    if (hintedOrder[index]) ordered.push(hintedOrder[index]);
+    if (broadOrder[index]) ordered.push(broadOrder[index]);
+  }
+  return ordered;
+}
+
 function singleAudioLanguage(candidate: RawStreamCandidate): string {
   const verified = candidate.audioLang;
   if (verified && normalizeLang(verified).code !== 'und') return verified;
-  return candidate.claimedAudioLang || verified || 'und';
+  return verified || 'und';
 }
 
 /** Keep manifest-proven multilingual streams, diverse generic fallbacks, and
@@ -56,53 +134,46 @@ export function selectPlaybackCandidates(
     // caching off nothing is remembered, and ranking must still work.
     const evidence = candidateEvidence(c);
     if (evidence?.confirmedDead) continue;
-    // Manifest truth about the audio layout beats provider metadata: a measured
-    // single-language probe means single-language, however the source labelled
-    // itself. Only when nothing was measured may the provider claim stand.
-    const measuredLangs = evidence?.discoveredAudioLangs;
-    const providerLangs = c.availableAudioLangs ?? [];
-    const providerClaims = [...new Set([
-      ...(c.claimedAudioLangs ?? []),
-      ...providerLangs,
-    ].map(lang => normalizeLang(lang).code).filter(lang => lang !== 'und'))];
-    const langs = measuredLangs !== undefined
-      ? [...new Set(measuredLangs)]
-      : evidence?.alive
-        ? []
-        : [...new Set(providerLangs)];
-    if (measuredLangs !== undefined && langs.length > 1) {
-      const measuredMulti = {
-        adapter: entry.adapter,
-        candidate: {
-          ...c,
-          multiAudio: true,
-          availableAudioLangs: langs,
-          audioLang: undefined,
-          claimedAudioLang: undefined,
-          claimedAudioLangs: undefined,
-          audioLabel: undefined,
-        },
+    // Only language codes parsed from this stream's measured manifest/media
+    // evidence can enter the response. Adapter fields remain discovery hints.
+    const langs = [...new Set((evidence?.discoveredAudioLangs ?? [])
+      .map(lang => normalizeLang(lang).code)
+      .filter(lang => lang !== 'und'))];
+    const measuredMulti = langs.length > 1;
+    if (measuredMulti) {
+      const measuredCandidate = {
+        ...c,
+        multiAudio: true,
+        availableAudioLangs: langs.length ? langs : undefined,
+        audioLang: undefined,
+        claimedAudioLang: undefined,
+        claimedAudioLangs: undefined,
+        audioLabel: undefined,
+        audioLayoutHint: undefined,
       };
-      if (evidence?.alive) multi.push(measuredMulti);
-      else unverifiedMulti.push(measuredMulti);
+      const entryWithEvidence = { adapter: entry.adapter, candidate: measuredCandidate };
+      if (evidence?.alive) multi.push(entryWithEvidence);
+      else unverifiedMulti.push(entryWithEvidence);
       continue;
     }
-    // Never promote upstream metadata, a timed-out probe, or multiple copies of
-    // the same language into a supposedly multilingual source.
+
+    // A source claim never becomes a language badge, a selectable track, or a
+    // ranking match. Keep the underlying stream as a generic source so an
+    // explicit language search can inspect its real manifest later.
     let host = '';
     try { host = new URL(c.url).hostname.toLowerCase(); } catch { continue; }
-    // A provider multi-audio flag that no measurement backs never survives into
-    // the response as a selectable layout: that false promise makes a language
-    // switch look available while the audio never changes. Explicit language
-    // names can survive separately as display-only `claimedAudioLangs`.
-    const keepProviderClaims = measuredLangs === undefined || langs.length === 0;
+    const singleLang = langs.length === 1 ? langs[0] : undefined;
     single.push({
       adapter: entry.adapter,
       candidate: {
         ...c,
         multiAudio: false,
-        availableAudioLangs: langs.length === 1 ? langs : undefined,
-        claimedAudioLangs: keepProviderClaims && providerClaims.length ? providerClaims : undefined,
+        availableAudioLangs: singleLang ? [singleLang] : undefined,
+        audioLang: singleLang ?? (evidence?.discoveredAudioLangs !== undefined ? 'und' : undefined),
+        claimedAudioLang: undefined,
+        claimedAudioLangs: undefined,
+        audioLabel: undefined,
+        audioLayoutHint: undefined,
       },
       alive: !!evidence?.alive,
       latency: evidence?.rttMs ?? c.latencyMs ?? Number.POSITIVE_INFINITY,
@@ -123,13 +194,12 @@ export function selectPlaybackCandidates(
       const direct = singleAudioLanguage(item.candidate);
       const preferredBase = preferred.split('-')[0];
       value = (!!direct && normalizeLang(direct).code.split('-')[0] === preferredBase) ||
-        [...(item.candidate.availableAudioLangs ?? []), ...(item.candidate.claimedAudioLangs ?? [])].some(lang =>
+        (item.candidate.availableAudioLangs ?? []).some(lang =>
           normalizeLang(lang).code.split('-')[0] === preferredBase);
     }
     matchCache.set(item, value);
     return value;
   };
-  const variantOrder: ('sub' | 'dub')[] = preferred.split('-')[0] === 'en' ? ['dub', 'sub'] : ['sub', 'dub'];
   // Correctness before speed: a duration-verified lane outranks an unmeasured
   // one, and latency only decides between lanes of equal standing.
   single.sort((a,b)=>Number(b.alive)-Number(a.alive)||Number(matches(b))-Number(matches(a))||a.tier-b.tier||a.latency-b.latency||a.order-b.order);
@@ -197,19 +267,11 @@ export function selectPlaybackCandidates(
     selected.push(item); languages.add(lang);
     if (++dubsAdded >= MAX_SEPARATE_DUBS) break;
   }
-  // Variant-labelled streams are separate lanes, not manufactured manifest
-  // audio. Preserve all sources' verified and unproven variants, not just one
-  // sub/dub pair across the whole board. Never reinstate confirmed-dead lanes.
-  const animeVariants: typeof single = [];
-  for (const alive of [true, false]) for (const variant of variantOrder) {
-    for (const item of single) {
-      if (item.alive !== alive || item.candidate.audioVariant !== variant) continue;
-      if (animeVariants.length >= MAX_LISTED_SOURCES) break;
-      animeVariants.push(item);
-    }
-  }
-  // A parsed HLS master is enough to describe its tracks, even if a child
-  // playlist timed out. Keep those options after verified lanes and never let
-  // them displace a playable source; the registry marks them animeUnverified.
-  return [...multi,...selected,...unverifiedMulti,...animeVariants].map(({adapter,candidate})=>({adapter,candidate}));
+  // Variant-labelled streams remain independent source choices, not synthetic
+  // audio tracks. Their source-mode label does not rank or select a language.
+  const separateVariants = single.filter(item => !!item.candidate.audioVariant);
+  // A parsed HLS master can preserve measured language data even when a child
+  // playlist timed out. Keep such fallbacks behind fully reachable candidates.
+  return [...multi, ...selected, ...unverifiedMulti, ...separateVariants]
+    .map(({ adapter, candidate }) => ({ adapter, candidate }));
 }

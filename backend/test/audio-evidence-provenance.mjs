@@ -1,0 +1,138 @@
+// Provider/catalogue claims may steer probe order, but only measured language
+// evidence is returned as a selectable or visible audio language.
+import assert from 'node:assert/strict';
+import { loadBackendConfig } from '../../dist/backend/config.js';
+import { candidateEvidence, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
+import { orderCandidatesForAudioDiscovery, selectPlaybackCandidates } from '../../dist/backend/sources/selection.js';
+import { SourceRegistry } from '../../dist/backend/sources/registry.js';
+
+const adapter = { id: 'fixture-audio', label: 'Fixture Source', traits: ['hardSubtitle'] };
+const claimedOnly = {
+  key: 'claimed-only',
+  url: 'https://audio-evidence.example/claim.m3u8',
+  type: 'hls',
+  quality: 'auto',
+  rank: 0,
+  claimedAudioLang: 'hi',
+  claimedAudioLangs: ['hi', 'en'],
+  audioLayoutHint: 'multi',
+  audioLabel: 'Multi-Audio',
+  multiAudio: true,
+  availableAudioLangs: ['hi', 'en'],
+  audioVariant: 'dub',
+};
+
+const claimSelection = selectPlaybackCandidates([{ adapter, candidate: claimedOnly }], 'hi');
+assert.equal(claimSelection.length, 1);
+assert.equal(claimSelection[0].candidate.audioLang, undefined);
+assert.equal(claimSelection[0].candidate.availableAudioLangs, undefined);
+assert.equal(claimSelection[0].candidate.multiAudio, false);
+assert.equal(claimSelection[0].candidate.claimedAudioLang, undefined);
+assert.equal(claimSelection[0].candidate.claimedAudioLangs, undefined);
+assert.equal(claimSelection[0].candidate.audioLabel, undefined);
+
+const measuredSingle = {
+  ...claimedOnly,
+  measuredThisRequest: {
+    alive: true,
+    confirmedDead: false,
+    manifestKind: 'hls-master',
+    manifestAudioRenditions: 1,
+    discoveredAudioLangs: ['en'],
+  },
+};
+const singleSelection = selectPlaybackCandidates([{ adapter, candidate: measuredSingle }], 'hi');
+assert.equal(singleSelection[0].candidate.audioLang, 'en');
+assert.deepEqual(singleSelection[0].candidate.availableAudioLangs, ['en']);
+assert.equal(singleSelection[0].candidate.multiAudio, false);
+assert.equal(singleSelection[0].candidate.claimedAudioLangs, undefined);
+
+const measuredMulti = {
+  ...claimedOnly,
+  claimedAudioLang: 'fr',
+  claimedAudioLangs: ['fr', 'ja'],
+  measuredThisRequest: {
+    alive: true,
+    confirmedDead: false,
+    manifestKind: 'hls-master',
+    manifestAudioRenditions: 2,
+    discoveredAudioLangs: ['hi', 'en'],
+  },
+};
+const multiSelection = selectPlaybackCandidates([{ adapter, candidate: measuredMulti }], 'hi');
+assert.equal(multiSelection[0].candidate.multiAudio, true);
+assert.deepEqual(multiSelection[0].candidate.availableAudioLangs, ['hi', 'en']);
+assert.equal(multiSelection[0].candidate.claimedAudioLangs, undefined);
+
+// Probe order can use catalogue hints without granting them language status.
+const ordered = orderCandidatesForAudioDiscovery([
+  { ...claimedOnly, url: 'https://host-a.example/hinted.m3u8' },
+  { ...claimedOnly, url: 'https://host-a.example/hinted.m3u8', claimedAudioLang: 'ja', claimedAudioLangs: undefined },
+  { key: 'generic-a', url: 'https://host-a.example/generic.m3u8', type: 'hls', quality: 'auto', rank: 1 },
+  { ...claimedOnly, key: 'hinted-b', url: 'https://host-b.example/hinted.m3u8', claimedAudioLangs: ['ja', 'en'] },
+  { key: 'generic-b', url: 'https://host-b.example/generic.m3u8', type: 'hls', quality: 'auto', rank: 2 },
+]);
+assert.deepEqual(ordered.map(candidate => candidate.url), [
+  'https://host-a.example/hinted.m3u8',
+  'https://host-a.example/generic.m3u8',
+  'https://host-b.example/hinted.m3u8',
+  'https://host-b.example/generic.m3u8',
+], 'hinted rows are interleaved with broad samples rather than consuming the probe wave');
+assert.deepEqual(ordered[0].claimedAudioLangs, ['hi', 'en', 'ja'],
+  'duplicate catalog rows merge language hints for inspection only');
+
+// The liveness probe can discover a multilingual playlist even when the row
+// itself carried no useful language claims.
+const originalFetch = globalThis.fetch;
+try {
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.pathname === '/multi/master.m3u8') {
+      return new Response([
+        '#EXTM3U',
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",DEFAULT=YES,URI="audio-hi.m3u8"',
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="en",NAME="English",URI="audio-en.m3u8"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO="aud"',
+        'video.m3u8',
+      ].join('\n'));
+    }
+    if (url.pathname.endsWith('.m3u8')) {
+      return new Response('#EXTM3U\n#EXTINF:5,\nsegment.ts\n#EXT-X-ENDLIST');
+    }
+    throw new Error(`unexpected probe URL: ${url.pathname}`);
+  };
+  const raw = {
+    key: 'measured-multi',
+    url: 'https://audio-evidence.example/multi/master.m3u8',
+    type: 'hls',
+    quality: 'auto',
+    rank: 0,
+    claimedAudioLangs: ['fr'],
+    audioLayoutHint: 'multi',
+  };
+  const verification = await verifyAndFilterCandidatesDetailed([raw]);
+  assert.equal(verification.verifiedAliveCount, 1);
+  const evidence = candidateEvidence(verification.candidates[0]);
+  assert.deepEqual(evidence?.discoveredAudioLangs, ['hi', 'en']);
+  const recovered = selectPlaybackCandidates(verification.candidates.map(candidate => ({ adapter, candidate })))[0];
+  assert.equal(recovered.candidate.multiAudio, true);
+  assert.deepEqual(recovered.candidate.availableAudioLangs, ['hi', 'en']);
+  assert.equal(recovered.candidate.claimedAudioLangs, undefined);
+
+  const config = loadBackendConfig({ ELFURA_SECRET: 'audio-evidence-provenance', OPENSUBTITLES_ENABLED: '0' });
+  const registry = Object.create(SourceRegistry.prototype);
+  registry.cfg = config;
+  const option = registry.sealCandidate(adapter, recovered.candidate, 1, new Map(), '/api/v1/stream');
+  assert.match(option.label, /Multi-Audio/);
+  assert.doesNotMatch(option.label, /provider|unverified/i);
+  assert.equal(option.claimedAudioLang, undefined);
+  assert.equal(option.claimedAudioLangs, undefined);
+  assert.equal(option.audioVariant, undefined);
+  assert(!option.traits?.includes('hardSubtitle'),
+    'catalogue subtitle-mode claims do not leak into client traits or source labels');
+  assert.doesNotMatch(JSON.stringify(option), /provider-labelled|unverified/i);
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
+console.log('✓ Audio provenance: hints guide discovery; only measured HLS languages reach selection and display.');

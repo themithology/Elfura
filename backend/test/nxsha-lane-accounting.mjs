@@ -69,7 +69,9 @@ const multi = parsed.candidates.find(candidate => candidate.url.endsWith('/multi
 assert.deepEqual(multi.claimedAudioLangs, ['hi', 'en', 'ta']);
 assert.equal(multi.availableAudioLangs, undefined,
   'provider multi-language labels remain claims until a manifest verifies the tracks');
-assert.equal(multi.audioLabel, 'Multi-Audio');
+assert.equal(multi.audioLayoutHint, 'multi',
+  'catalogue multi-audio wording prioritizes inspection without becoming a display label');
+assert.equal(multi.audioLabel, undefined);
 const unknown = parsed.candidates.find(candidate => candidate.url.endsWith('/unknown/master.m3u8'));
 assert.equal(unknown.claimedAudioLang, undefined);
 const nxshaFilename = parsed.candidates.find(candidate => candidate.url.endsWith('/naruto-dvd.mp4'));
@@ -81,11 +83,12 @@ const nxshaFilenameSelected = selectPlaybackCandidates([
   { adapter: { id: 'source-3', label: 'Source 3' }, candidate: nxshaFilename },
 ], 'ja');
 assert.equal(nxshaFilenameSelected.length, 1);
-assert.deepEqual(nxshaFilenameSelected[0].candidate.claimedAudioLangs, ['en', 'ja'],
-  'the unverified language names survive selection as display-only claims');
+assert.equal(nxshaFilenameSelected[0].candidate.claimedAudioLangs, undefined,
+  'provider filename language claims are stripped before the client-facing selection');
 assert.equal(nxshaFilenameSelected[0].candidate.availableAudioLangs, undefined);
+assert.equal(nxshaFilenameSelected[0].candidate.audioLang, undefined);
 assert.equal(nxshaFilenameSelected[0].candidate.multiAudio, false,
-  'unverified filename claims do not promise a selectable multi-audio layout');
+  'unmeasured filename claims do not promise a selectable multi-audio layout');
 const verifiedNxshaFilename = selectPlaybackCandidates([{
   adapter: { id: 'source-3', label: 'Source 3' },
   candidate: {
@@ -118,6 +121,8 @@ const unknownDubSelected = selectPlaybackCandidates([
 ], 'hi');
 assert.equal(unknownDubSelected.length, 1, 'selection does not remove an unknown-language dub');
 assert.equal(unknownDubSelected[0].candidate.claimedAudioLang, undefined);
+assert.equal(unknownDubSelected[0].candidate.audioLabel, undefined,
+  'a provider mode label remains an internal probe hint and is not exposed to playback UI');
 const duplicateUnknownDub = nxCandidatesDetailed({ sources: [
   { url: 'https://cdn.nxsha-fixture.example/duplicate-unknown-dub/master.m3u8', type: 'hls' },
   { url: 'https://cdn.nxsha-fixture.example/duplicate-unknown-dub/master.m3u8', type: 'hls', label: '1080p | Dub' },
@@ -131,7 +136,8 @@ const duplicateUnknownDubSelected = selectPlaybackCandidates([
   { adapter: { id: 'source-3', label: 'Source 3' }, candidate: duplicateUnknownDub.candidates[0] },
 ], 'hi');
 assert.equal(duplicateUnknownDubSelected.length, 1, 'a merged unknown-language dub remains selectable');
-assert.equal(duplicateUnknownDubSelected[0].candidate.audioLabel, 'Dub');
+assert.equal(duplicateUnknownDubSelected[0].candidate.audioLabel, undefined,
+  'a duplicate provider mode claim is stripped before selection output');
 const conflictingUnknownModes = nxCandidatesDetailed({ sources: [
   { url: 'https://cdn.nxsha-fixture.example/conflicting-unknown-mode/master.m3u8', type: 'hls', label: 'Dub' },
   { url: 'https://cdn.nxsha-fixture.example/conflicting-unknown-mode/master.m3u8', type: 'hls', label: 'Sub' },
@@ -293,10 +299,11 @@ const sealedNxshaFilename = capRegistry.sealCandidate(
   new Map(),
   '/api/v1/stream',
 );
-assert.deepEqual(sealedNxshaFilename.claimedAudioLangs, ['en', 'ja'],
-  'the Source 3 API response preserves provider language labels for the source menu');
+assert.equal(sealedNxshaFilename.claimedAudioLangs, undefined,
+  'the Source 3 API response never exposes provider filename language claims');
 assert.equal(sealedNxshaFilename.availableAudioLangs, undefined,
-  'display-only claims do not advertise selectable multi-audio tracks');
+  'unmeasured claims do not advertise selectable multi-audio tracks');
+assert.equal(sealedNxshaFilename.audioLang, undefined);
 const lateWave = { expiresAt: Date.now() + 60_000, entries: new Map(), bytes: 0 };
 capRegistry.finishedLate.set('nxsha-cap-fixture', lateWave);
 capRegistry.recordWaveResult('nxsha-cap-fixture', lateWave, source3, {

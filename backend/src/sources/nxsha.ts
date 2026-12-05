@@ -241,7 +241,8 @@ function mergeDuplicateCandidate(existing, incoming) {
         delete merged.availableAudioLangs;
     }
     if (existing.quality === 'auto' && incoming.quality !== 'auto') merged.quality = incoming.quality;
-    if (incoming.audioLabel === 'Multi-Audio') {
+    if (incoming.audioLayoutHint === 'multi' || incoming.audioLabel === 'Multi-Audio') {
+        merged.audioLayoutHint = 'multi';
         merged.audioLabel = 'Multi-Audio';
         UNKNOWN_AUDIO_MODE_CONFLICTS.delete(merged);
     }
@@ -347,7 +348,7 @@ export function nxCandidatesDetailed(payload, origin = DEFAULT_ORIGIN) {
             ...(langs.length > 1 ? { claimedAudioLangs: langs } : {}),
             // Keep an explicit unknown-language Dub/Sub row eligible and visibly
             // marked as such; this is not used as a language guess or `audioVariant`.
-            ...(multi ? { audioLabel: 'Multi-Audio' } : unknownMode ? { audioLabel: unknownMode } : {}),
+            ...(multi ? { audioLayoutHint: 'multi' } : unknownMode ? { audioLabel: unknownMode } : {}),
         };
         if (langs.length === 0) unlabelled++;
         if (multi || langs.length > 1) multiClaims++;

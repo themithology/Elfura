@@ -67,10 +67,13 @@ try {
     if (url.pathname.endsWith('/child.m3u8')) {
       return new Response('#EXTM3U\n#EXTINF:10,\nseg.ts\n#EXT-X-ENDLIST');
     }
+    const untagged = url.pathname.includes('untagged');
     const langs = url.pathname.includes('multi') ? ['hi', 'en'] : ['en'];
-    const tracks = langs
-      .map((l) => `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="x",LANGUAGE="${l}",NAME="${l}",URI="/child.m3u8"`)
-      .join('\n');
+    const tracks = untagged
+      ? '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="x",NAME="Audio",URI="/child.m3u8"'
+      : langs
+          .map((l) => `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="x",LANGUAGE="${l}",NAME="${l}",URI="/child.m3u8"`)
+          .join('\n');
     return new Response(
       `#EXTM3U\n${tracks}\n#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="x"\n/child.m3u8`,
     );
@@ -117,7 +120,34 @@ try {
   assert.equal(multiSelected.candidate.multiAudio, true, 'a measured multi-audio lane is promoted');
   assert.deepEqual(multiSelected.candidate.availableAudioLangs, ['hi', 'en']);
   assert.ok(singleSelected, 'the single-language lane must still be listed');
-  assert.equal(singleSelected.candidate.multiAudio, false, 'an unmeasured multi-audio claim must not survive');
+  assert.equal(singleSelected.candidate.multiAudio, false, 'a measured single-language manifest overrides a multi-audio claim');
+  assert.deepEqual(singleSelected.candidate.availableAudioLangs, ['en']);
+  assert.equal(singleSelected.candidate.audioLang, 'en');
+  assert.equal(singleSelected.candidate.claimedAudioLangs, undefined,
+    'provider language claims never survive selection as selectable evidence');
+
+  const untaggedClaim = {
+    key: 'untagged-claim',
+    url: 'https://ram-test.example/untagged.m3u8',
+    type: 'hls',
+    quality: 'auto',
+    rank: 0,
+    claimedAudioLang: 'hi',
+    claimedAudioLangs: ['hi', 'en'],
+    audioLayoutHint: 'multi',
+    audioLabel: 'Multi-Audio',
+    multiAudio: true,
+    availableAudioLangs: ['hi', 'en'],
+  };
+  const untaggedRun = await verifyAndFilterCandidatesDetailed([untaggedClaim]);
+  const untaggedSelected = selectPlaybackCandidates(untaggedRun.candidates.map(candidate => ({ adapter, candidate })))[0].candidate;
+  assert.equal(untaggedSelected.multiAudio, false,
+    'rendition counts without identified languages do not become multilingual selection evidence');
+  assert.equal(untaggedSelected.audioLang, 'und');
+  assert.equal(untaggedSelected.availableAudioLangs, undefined);
+  assert.equal(untaggedSelected.audioLabel, undefined);
+  assert.equal(untaggedSelected.claimedAudioLang, undefined);
+  assert.equal(untaggedSelected.claimedAudioLangs, undefined);
 
   /* ------------------------------------------------------------------ */
   /* 3. Liveness evidence answers the same question as a cache hit      */
@@ -125,6 +155,17 @@ try {
   const evidenceFromCandidate = candidateEvidence(byUrl.get(multi.url));
   assert.equal(evidenceFromCandidate?.alive, true, 'evidence is readable with no cache');
   assert.deepEqual(evidenceFromCandidate?.discoveredAudioLangs, ['hi', 'en']);
+  const measuredNoLanguages = {
+    ...byUrl.get(multi.url),
+    measuredThisRequest: {
+      alive: true,
+      discoveredAudioLangs: [],
+      manifestAudioRenditions: 1,
+      manifestKind: 'hls-master',
+    },
+  };
+  assert.deepEqual(candidateEvidence(measuredNoLanguages)?.discoveredAudioLangs, [],
+    'an explicit current manifest with no identified languages must override an older cached language list');
 
   // A readable multi-audio master keeps its language evidence when a child
   // playlist only times out or is throttled. It remains unverified and ranks

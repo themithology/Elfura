@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {
+  extractMp4AudioEvidence,
+  extractMp4AudioEvidenceByRanges,
   extractMp4AudioLanguages,
   extractMp4AudioLanguagesByRanges,
   extractMp4SingleAudioLanguage,
@@ -36,6 +38,10 @@ function fixtureMp4(...languages) {
 // remains unknown rather than being misrepresented as a complete language list.
 const multilingualMp4 = fixtureMp4('eng', 'hin');
 assert.deepEqual(extractMp4AudioLanguages(multilingualMp4), ['en', 'hi']);
+assert.deepEqual(extractMp4AudioEvidence(multilingualMp4), { trackCount: 2, languages: ['en', 'hi'] });
+assert.deepEqual(await extractMp4AudioEvidenceByRanges(multilingualMp4, multilingualMp4.length, async () => null), {
+  trackCount: 2, languages: ['en', 'hi'],
+});
 assert.equal(extractMp4SingleAudioLanguage(multilingualMp4), null,
   'a multi-track file is not misclassified as a single-audio MP4');
 assert.deepEqual(await extractMp4AudioLanguagesByRanges(multilingualMp4, multilingualMp4.length, async () => null), ['en', 'hi']);

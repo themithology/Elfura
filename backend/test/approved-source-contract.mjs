@@ -330,8 +330,11 @@ assert.deepEqual(r2.rejected, { duplicate: 1, invalidUrl: 1, unhealthy: 1 });
 assert.equal(r2.candidates[0].type, 'hls', 'ABR/HLS candidates sort ahead of fixed-quality MP4');
 assert.deepEqual(r2.candidates[0].qualityLadder, [720, 480]);
 assert.equal(r2.candidates[0].qualityOptions, 2);
-assert.equal(r2.candidates[0].multiAudio, true);
-assert.deepEqual(r2.candidates[0].availableAudioLangs, ['hi', 'en']);
+assert.equal(r2.candidates[0].multiAudio, undefined,
+  'VidSyncPro catalog track lists remain internal hints until the stream manifest is inspected');
+assert.equal(r2.candidates[0].availableAudioLangs, undefined);
+assert.deepEqual(r2.candidates[0].claimedAudioLangs, ['hi', 'en']);
+assert.equal(r2.candidates[0].audioLayoutHint, 'multi');
 assert.equal(r2.candidates[0].claimedAudioLang, 'hi');
 assert.equal(r2.candidates[0].headers.Referer, 'https://embed.fixture.example/');
 assert.equal(r2.candidates[0].headers['User-Agent'], 'fixture-hls-agent');

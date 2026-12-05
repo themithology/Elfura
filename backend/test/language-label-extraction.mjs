@@ -4,7 +4,7 @@ import { extractLanguageCodes, normalizeLang } from '../../dist/backend/sources/
 import { rowLanguage as citadelRowLanguage, citadelCandidates, citadelCandidatesDetailed } from '../../dist/backend/sources/citadel.js';
 import { rowLanguages as nxshaRowLanguages } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates } from '../../dist/backend/sources/vidly.js';
-import { candidateEvidence, extractDashAudioLangs, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
+import { candidateEvidence, extractDashAudioEvidence, extractDashAudioLangs, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
 import { extractManifestAudioLangs } from '../../dist/backend/relay.js';
 
 const extractionCases = [
@@ -163,5 +163,19 @@ const mpd = [
 ].join('\n');
 assert.deepEqual(extractDashAudioLangs(mpd), ['en', 'pt-br'],
   'DASH language attributes and labels use the same conservative extractor');
+const representationMpd = [
+  '<MPD>',
+  '<Period>',
+  '<AdaptationSet><Representation id="eng" contentType="audio" lang="eng"/></AdaptationSet>',
+  '<AdaptationSet mimeType="video/mp4"><Representation id="hin" mimeType="audio/mp4" xml:lang="hin"/></AdaptationSet>',
+  '<AdaptationSet contentType="audio"><Representation id="untagged"/></AdaptationSet>',
+  '<AdaptationSet contentType="video" lang="fra"><Representation id="video" mimeType="video/mp4"/></AdaptationSet>',
+  '</Period>',
+  '</MPD>',
+].join('');
+assert.deepEqual(extractDashAudioEvidence(representationMpd), {
+  renditionCount: 3,
+  languages: ['en', 'hi'],
+}, 'DASH evidence finds audio declared on AdaptationSets or Representations without treating video languages as audio');
 
 console.log(`✓ Language extraction: ${extractionCases.length} labels, provider rows, and HLS/DASH manifests reduce unknowns without guessing mixed or junk tokens`);

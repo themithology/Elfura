@@ -31,22 +31,6 @@ export interface AudioTrack {
   default?: boolean;
   codec?: string;
   channels?: number;
-  /** The language comes from a provider's source-mode label, not a tagged audio track. */
-  providerHint?: boolean;
-}
-
-/**
- * Generic source-mode hint for an explicitly marked subtitle/dub variant. This
- * is not verified language evidence: an explicit manifest language or a
- * multi-audio stream always takes priority. No provider IDs are special-cased.
- */
-export function providerVariantLanguage(source: {
-  audioVariant?: 'sub' | 'dub'; audioLang?: string;
-  availableAudioLangs?: string[]; multiAudio?: boolean;
-}): 'ja' | 'en' | null {
-  if (source.multiAudio || canonLang(source.audioLang) !== 'und' ||
-      (source.availableAudioLangs ?? []).some(l => canonLang(l) !== 'und')) return null;
-  return source.audioVariant === 'sub' ? 'ja' : source.audioVariant === 'dub' ? 'en' : null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -209,14 +193,11 @@ export function trackLanguage(lang?: string | null, label?: string | null): stri
 }
 
 /**
- * Language badge for a source row. Provider-declared lists are display hints
- * only; only `availableAudioLangs` is used as a discovered track list by the
- * player, and the backend keeps unverified claims in `claimedAudioLangs`.
+ * Language badge for a source row. Only measured stream metadata is accepted;
+ * an empty result means there is no honest language badge to show.
  */
 export function sourceLanguageLabel(source: {
   audioLang?: string | null;
-  claimedAudioLang?: string | null;
-  claimedAudioLangs?: readonly string[];
   availableAudioLangs?: readonly string[];
   multiAudio?: boolean;
 }): string {
@@ -228,16 +209,10 @@ export function sourceLanguageLabel(source: {
 
   const single = source.audioLang && canonLang(source.audioLang) !== 'und'
     ? source.audioLang
-    : source.claimedAudioLang && canonLang(source.claimedAudioLang) !== 'und'
-      ? source.claimedAudioLang
-      : undefined;
+    : available[0];
   if (single) return languageLabel(single);
-  if (available.length === 1) return languageLabel(available[0]);
-
-  const claimed = normalizeList(source.claimedAudioLangs);
-  if (claimed.length) return claimed.map((lang) => languageLabel(lang)).join(' + ');
-  if (source.multiAudio) return 'Multi-Audio';
-  return 'Unknown';
+  // Layout flags without actual language codes do not create a language badge.
+  return '';
 }
 
 /**
@@ -498,7 +473,7 @@ export function savePreferredAudio(lang: string): void {
 export function buildTrackList(input: {
   native?: { lang: string; label?: string; id: number; default?: boolean; codec?: string; channels?: number }[];
   external?: { lang: string; label?: string; url: string }[];
-  discoveredSourceLangs?: { lang: string; label?: string; active?: boolean; providerHint?: boolean }[];
+  discoveredSourceLangs?: { lang: string; label?: string; active?: boolean }[];
 }): AudioTrack[] {
   const out: AudioTrack[] = [];
   const labelCounts = new Map<string, number>();
@@ -546,24 +521,25 @@ export function buildTrackList(input: {
       if (activeLang !== 'und') {
         out[0].lang = activeLang;
         out[0].label = languageLabel(activeLang, activeSourceEntry.label);
-        if (activeSourceEntry.providerHint) out[0].providerHint = true;
       }
       out[0].default = true;
     } else if (out.length === 0 && activeSourceEntry) {
       const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
-      out.push({
-        id: `source:${activeLang}`,
-        kind: 'source',
-        lang: activeLang,
-        label: uniqueLabel(languageLabel(activeLang, activeSourceEntry.label)),
-        ref: activeLang,
-        default: true,
-        ...(activeSourceEntry.providerHint ? { providerHint: true } : {}),
-      });
+      if (activeLang !== 'und') {
+        out.push({
+          id: `source:${activeLang}`,
+          kind: 'source',
+          lang: activeLang,
+          label: uniqueLabel(languageLabel(activeLang, activeSourceEntry.label)),
+          ref: activeLang,
+          default: true,
+        });
+      }
     }
 
     for (const d of discovered) {
       const cLang = trackLanguage(d.lang, d.label);
+      if (cLang === 'und') continue;
       const alreadyCovered = out.some((t) =>
         cLang === 'und' ? t.lang === 'und' : matchScore(cLang, t.lang) === 0,
       );
@@ -575,7 +551,6 @@ export function buildTrackList(input: {
         label: uniqueLabel(languageLabel(cLang, d.label)),
         ref: cLang,
         default: !!d.active,
-        ...(d.providerHint ? { providerHint: true } : {}),
       });
     }
   }

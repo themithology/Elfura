@@ -20,7 +20,7 @@ import {
 import { isSafeUpstreamUrl, matchesRestrictedOrigin } from '../security.js';
 import { restrictedFetchWithRedirects } from '../restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './lang.js';
-import { extractMp4AudioLanguages, extractMp4AudioLanguagesByRanges } from './mp4-audio.js';
+import { extractMp4AudioEvidence, extractMp4AudioEvidenceByRanges } from './mp4-audio.js';
 import { isImageContentType, sniffMediaBytes } from './media-sniff.js';
 import type { RawStreamCandidate } from './types.js';
 import { PolicyCache } from '../memory-policy.js';
@@ -255,21 +255,80 @@ async function readBoundedManifest(res: Response, maxBytes: number): Promise<str
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function extractDashAudioLangs(mpdText: string): string[] {
-  const out: string[] = [];
-  const re = /<AdaptationSet\b[^>]*?(?:contentType|mimeType)="[^"]*audio[^"]*"[^>]*>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(mpdText)) !== null) {
-    const tag = m[0];
-    const langAttr = tag.match(/\blang="([^"]+)"/i)?.[1];
-    const labelAttr = tag.match(/\blabel="([^"]+)"/i)?.[1];
-    if (!langAttr && !labelAttr) continue;
-    const languageCodes = extractLanguageCodes(langAttr);
-    const labelCodes = extractLanguageCodes(labelAttr);
-    const code = languageCodes.length === 1 ? languageCodes[0] : labelCodes.length === 1 ? labelCodes[0] : null;
-    if (code && !out.includes(code)) out.push(code);
+export interface DashAudioEvidence {
+  /** Audio AdaptationSets found in the MPD, independent of whether they are named. */
+  renditionCount: number;
+  /** Distinct languages identified from audio AdaptationSet/Representation metadata. */
+  languages: string[];
+}
+
+function dashAttributes(tag: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  for (const match of tag.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    attrs.set(match[1].toLowerCase(), match[2] ?? match[3] ?? '');
   }
-  return out;
+  return attrs;
+}
+
+/** Read real audio groups from DASH without trusting a source-catalog language claim. */
+export function extractDashAudioEvidence(mpdText: string): DashAudioEvidence {
+  const languages = new Set<string>();
+  let renditionCount = 0;
+  const labelText = (body: string): string[] =>
+    [...body.matchAll(/<(?:[\w.-]+:)?Label\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?Label\s*>/gi)]
+      .map(label => label[1].replace(/<[^>]+>/g, '').replace(/&amp;/gi, '&').trim())
+      .filter(Boolean);
+  const languageFor = (attrs: Map<string, string>, labels: string[]): string | null => {
+    const declared = [attrs.get('lang'), attrs.get('xml:lang')]
+      .filter((value): value is string => !!value)
+      .flatMap(value => extractLanguageCodes(value));
+    const declaredUnique = [...new Set(declared)];
+    if (declaredUnique.length === 1) return declaredUnique[0];
+    if (declaredUnique.length > 1) return null;
+    const labelled = [attrs.get('label'), ...labels]
+      .filter((value): value is string => !!value)
+      .flatMap(value => extractLanguageCodes(value));
+    const labelledUnique = [...new Set(labelled)];
+    return labelledUnique.length === 1 ? labelledUnique[0] : null;
+  };
+
+  const openingTags = /<(?:[\w.-]+:)?AdaptationSet\b[^>]*>/gi;
+  for (const match of mpdText.matchAll(openingTags)) {
+    const tag = match[0];
+    const start = (match.index ?? 0) + tag.length;
+    const attrs = dashAttributes(tag);
+    const selfClosing = /\/\s*>$/.test(tag);
+    let body = '';
+    if (!selfClosing) {
+      const closeRe = /<\/(?:[\w.-]+:)?AdaptationSet\s*>/ig;
+      closeRe.lastIndex = start;
+      const close = closeRe.exec(mpdText);
+      if (close) body = mpdText.slice(start, close.index);
+    }
+    const setType = attrs.get('contenttype') ?? attrs.get('mimetype') ?? '';
+    const representations = [...body.matchAll(/<(?:[\w.-]+:)?Representation\b[^>]*>/gi)];
+    const representationAudio = representations.some(rep => {
+      const repAttrs = dashAttributes(rep[0]);
+      return /audio/i.test(repAttrs.get('contenttype') ?? repAttrs.get('mimetype') ?? '');
+    });
+    if (!/audio/i.test(setType) && !representationAudio) continue;
+
+    renditionCount++;
+    const setLanguage = languageFor(attrs, labelText(body));
+    if (representations.length) {
+      for (const representation of representations) {
+        const repAttrs = dashAttributes(representation[0]);
+        const repLanguage = languageFor(repAttrs, []);
+        const language = repLanguage ?? setLanguage;
+        if (language) languages.add(language);
+      }
+    }
+    else if (setLanguage) languages.add(setLanguage);
+  }
+  return { renditionCount, languages: [...languages] };
+}
+export function extractDashAudioLangs(mpdText: string): string[] {
+  return extractDashAudioEvidence(mpdText).languages;
 }
 
 /**
@@ -418,14 +477,14 @@ async function runSingleProbe(
         });
         const finalUrl = res.url || cand.url;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
-        let languages: string[] = [];
+        let audioEvidence = { trackCount: 0, languages: [] as string[] };
         if (cand.probeMp4Audio && res.status === 206 && /^bytes 0-/i.test(res.headers.get('content-range') ?? '') && isSafeUpstreamUrl(finalUrl) && !ct.includes('text/html') && !ct.includes('application/json')) {
           const bytes = await readBoundedBytes(res, 64 * 1024);
-          languages = extractMp4AudioLanguages(bytes);
+          audioEvidence = extractMp4AudioEvidence(bytes);
           const total = Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1] ?? 0);
-          if (!languages.length && total >= bytes.length && Number.isSafeInteger(total) && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
+          if (audioEvidence.trackCount === 0 && total >= bytes.length && Number.isSafeInteger(total) && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
             try {
-              languages = await extractMp4AudioLanguagesByRanges(bytes, total, async (offset, length) => {
+              audioEvidence = await extractMp4AudioEvidenceByRanges(bytes, total, async (offset, length) => {
                 const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
                 const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
                 if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
@@ -465,7 +524,7 @@ async function runSingleProbe(
           confirmedDead: false,
           rttMs: elapsed(),
           qualityOptions: 1,
-          ...(languages.length ? { discoveredAudioLangs: languages } : {}),
+          ...(audioEvidence.trackCount ? { manifestAudioRenditions: audioEvidence.trackCount, discoveredAudioLangs: audioEvidence.languages } : {}),
         };
         setCachedLiveness(key, ok);
         return ok;
@@ -558,16 +617,17 @@ async function runSingleProbe(
             bodyText,
           });
         }
-        const dashLangs = extractDashAudioLangs(bodyText);
+        const dashAudio = extractDashAudioEvidence(bodyText);
         const dashLadder = extractQualityLadder(bodyText, true);
         const ok: LivenessProbeOutcome = {
           alive: true,
           confirmedDead: false,
           rttMs: elapsed(),
           manifestKind: 'dash',
+          manifestAudioRenditions: dashAudio.renditionCount,
           qualityOptions: dashLadder.options,
           ...(dashLadder.ladder.length ? { qualityLadder: dashLadder.ladder } : {}),
-          ...(dashLangs.length ? { discoveredAudioLangs: dashLangs } : {}),
+          discoveredAudioLangs: dashAudio.languages,
         };
         setCachedLiveness(key, ok);
         return ok;
@@ -636,7 +696,7 @@ async function runSingleProbe(
               manifestKind: 'hls-master',
               manifestAudioRenditions,
               manifestVideoVariants,
-              ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+              discoveredAudioLangs: hlsLangs,
               ...(masterDurationSec !== undefined ? { durationSec: masterDurationSec } : {}),
             };
           }
@@ -652,7 +712,7 @@ async function runSingleProbe(
               manifestKind: 'hls-master',
               manifestAudioRenditions,
               manifestVideoVariants,
-              ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+              discoveredAudioLangs: hlsLangs,
             };
           }
         }
@@ -678,7 +738,7 @@ async function runSingleProbe(
         manifestVideoVariants,
         qualityOptions: hlsLadder.options,
         ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
-        ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+        discoveredAudioLangs: hlsLangs,
         ...(() => {
           const measured = isMaster ? masterDurationSec : sumHlsDurationSec(bodyText) ?? undefined;
           return measured ? { durationSec: measured } : {};
@@ -739,12 +799,14 @@ export async function verifyAndFilterCandidatesDetailed(
   >();
   for (const c of candidates) {
     const pKey = cacheKeyFor(c.url, c.headers, c.restrictedOrigin, c.fallbackReferer);
-    // An explicit provider Multi-Audio claim only raises inspection priority;
-    // the manifest must still prove and name the tracks before playback sees it.
-    const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (c.multiAudio || c.audioLabel === 'Multi-Audio' ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
+    // Catalog metadata is only an inspection-order hint. Manifest/media evidence
+    // alone determines the languages and multi-audio state sent to the player.
+    const multiLayoutHint = c.audioLayoutHint === 'multi' || c.multiAudio === true ||
+      c.audioLabel === 'Multi-Audio' || (c.claimedAudioLangs?.length ?? 0) > 1;
+    const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (multiLayoutHint ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
     const prev = uniqueTargets.get(pKey);
     if (!prev || candPrio < prev.priority) {
-      uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: candPrio });
+      uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.type === 'mp4' || c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: candPrio });
     }
     if (c.standbyUrl && c.standbyUrl !== c.url) {
       const sHeaders = c.standbyHeaders ?? c.headers;
@@ -752,7 +814,7 @@ export async function verifyAndFilterCandidatesDetailed(
       const standbyPrio = candPrio + 1500;
       const prevS = uniqueTargets.get(sKey);
       if (!prevS || standbyPrio < prevS.priority) {
-        uniqueTargets.set(sKey, { url: c.standbyUrl, type: c.type, headers: sHeaders, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: standbyPrio });
+        uniqueTargets.set(sKey, { url: c.standbyUrl, type: c.type, headers: sHeaders, probeMp4Audio: c.type === 'mp4' || c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: standbyPrio });
       }
     }
   }
@@ -802,43 +864,23 @@ export async function verifyAndFilterCandidatesDetailed(
     }
     let updated: RawStreamCandidate = { ...base };
 
-    if (outcome.discoveredAudioLangs && outcome.discoveredAudioLangs.length > 0) {
-      if (outcome.discoveredAudioLangs.length === 1) {
-        // Manifest truth overrides provider metadata: a manifest exposing
-        // exactly one audio rendition is a single-language stream, even if
-        // the provider claimed several dubs. Advertising it as multi-audio
-        // makes language switches appear to succeed while audio never changes.
-        const only = normalizeLang(outcome.discoveredAudioLangs[0]);
-        if (only.code !== 'und') {
-          updated = {
-            ...updated,
-            multiAudio: false,
-            availableAudioLangs: [only.code],
-            audioLang: only.code,
-            audioLabel: only.label,
-          };
-        }
-      } else if (outcome.discoveredAudioLangs.length > 1 || updated.multiAudio) {
-        const merged = [...(updated.availableAudioLangs ?? [])];
-        for (const code of outcome.discoveredAudioLangs) {
-          if (!merged.includes(code)) merged.push(code);
-        }
-        updated = {
-          ...updated,
-          multiAudio: merged.length > 1 || !!updated.multiAudio,
-          availableAudioLangs: merged,
-        };
-      } else if (!updated.audioLang || updated.audioLang === 'und') {
-        const onlyCode = outcome.discoveredAudioLangs[0];
-        const norm = normalizeLang(onlyCode);
-        if (norm.code !== 'und') {
-          updated = {
-            ...updated,
-            audioLang: norm.code,
-            audioLabel: norm.label,
-          };
-        }
-      }
+    if (outcome.discoveredAudioLangs !== undefined || outcome.manifestAudioRenditions !== undefined) {
+      const langs = [...new Set((outcome.discoveredAudioLangs ?? [])
+        .map(language => normalizeLang(language).code)
+        .filter(language => language !== 'und'))];
+      // Track counts alone cannot identify a multilingual stream. A second
+      // untagged or duplicate-language track is not evidence of another language.
+      const multiAudio = langs.length > 1;
+      const single = !multiAudio && langs.length === 1 ? normalizeLang(langs[0]) : null;
+      updated = {
+        ...updated,
+        // A measured manifest always replaces catalog audio claims, including
+        // explicit negative evidence from a single-language/untagged manifest.
+        multiAudio,
+        availableAudioLangs: langs.length ? langs : undefined,
+        audioLang: single?.code ?? 'und',
+        audioLabel: single?.label,
+      };
     }
 
     if (outcome.rttMs !== undefined && updated.latencyMs === undefined) {
@@ -872,7 +914,7 @@ export async function verifyAndFilterCandidatesDetailed(
         alive: true,
         confirmedDead: false,
         ...(outcome.rttMs !== undefined ? { rttMs: outcome.rttMs } : {}),
-        ...(outcome.discoveredAudioLangs?.length ? { discoveredAudioLangs: outcome.discoveredAudioLangs } : {}),
+        ...(outcome.discoveredAudioLangs !== undefined ? { discoveredAudioLangs: outcome.discoveredAudioLangs } : {}),
         ...(outcome.manifestKind !== undefined ? { manifestKind: outcome.manifestKind } : {}),
         ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
         ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),

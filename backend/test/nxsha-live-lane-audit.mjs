@@ -521,7 +521,8 @@ async function runCase(sample) {
       claimedAudio: candidate.claimedAudioLang ?? null,
       claimedLanguages: candidate.claimedAudioLangs ?? candidate.availableAudioLangs ?? [],
       audioLabel: candidate.audioLabel ?? null,
-      claimedMultiAudio: candidate.audioLabel === 'Multi-Audio',
+      claimedMultiAudio: candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true ||
+        candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1,
       probe: safeProbe(evidence, probe.status),
       selectedForPlayback: selected,
       exclusionReason: selected ? null : probe.status === 'manifest-confirmed-dead'

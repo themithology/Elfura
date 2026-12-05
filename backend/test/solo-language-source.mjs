@@ -1,6 +1,5 @@
-// Regression coverage for row-level single-language sources. The provider's
-// title-wide language inventory must not turn each standalone stream into a
-// fake multi-audio row, and the row's claim must survive to the player's picker.
+// Regression coverage for measured audio evidence. Catalogue language claims
+// may help backend inspection but never survive into display, ranking, or relay hints.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { build } from 'esbuild';
@@ -29,23 +28,38 @@ assert(rows.candidates.every(row => !row.availableAudioLangs?.length && !row.mul
 
 const adapter = { id: 'source-3', label: 'Source 3', traits: [] };
 const selected = selectPlaybackCandidates(rows.candidates.map(candidate => ({ adapter, candidate })), 'hi');
-assert.equal(selected[0].candidate.claimedAudioLang, 'hi', 'the requested solo-language row should rank first');
+const selectedHindiClaim = selected.find(entry => entry.candidate.url === rows.candidates[0].url)?.candidate;
+assert(selectedHindiClaim, 'a source claim does not prevent a generic source fallback from being listed');
+assert.equal(selectedHindiClaim.audioLang, undefined);
+assert.equal(selectedHindiClaim.availableAudioLangs, undefined);
+assert.equal(selectedHindiClaim.multiAudio, false);
+assert.equal(selectedHindiClaim.claimedAudioLang, undefined,
+  'a provider claim is not returned as a language match or selectable track');
 assert(selected.some(entry => entry.candidate.url === rows.candidates[3].url),
   'the unlabeled raw stream remains available as an unknown-language fallback');
 const untaggedClaim = { ...rows.candidates[0], audioLang: 'und' };
-assert.equal(selectPlaybackCandidates([{ adapter, candidate: untaggedClaim }], 'hi')[0].candidate.claimedAudioLang, 'hi',
-  'an untagged measured language must not erase the row-level claim');
+const unmeasuredSelection = selectPlaybackCandidates([{ adapter, candidate: untaggedClaim }], 'hi')[0].candidate;
+assert.equal(unmeasuredSelection.availableAudioLangs, undefined);
+assert.equal(unmeasuredSelection.claimedAudioLang, undefined,
+  'catalog language hints are stripped even when an adapter supplied an `und` audio field');
 
 const cfg = loadBackendConfig({ ELFURA_SECRET: 'solo-language-regression-secret', OPENSUBTITLES_ENABLED: '0' });
 const registry = Object.create(SourceRegistry.prototype);
 registry.cfg = cfg;
 const option = registry.sealCandidate(adapter, { ...rows.candidates[0], audioLang: 'und' }, 1, new Map(), '/api/v1/stream');
-assert.equal(option.claimedAudioLang, 'hi', 'the public option must preserve a claim alongside an untagged `und` measurement');
+assert.equal(option.claimedAudioLang, undefined);
+assert.equal(option.claimedAudioLangs, undefined);
+assert.doesNotMatch(option.label, /provider|unverified/i);
 const ticketValue = new URL(option.url, 'https://elfura.test').searchParams.get('t');
 const ticket = openStreamTicket(cfg.secret, ticketValue);
-assert.equal(ticket?.l, 'hi', 'a standalone provider language claim must reach the manifest rewriter');
+assert.equal(ticket?.l, undefined, 'an unverified catalogue hint never becomes a relay language annotation');
 assert.equal(ticket?.lang, undefined, 'the ticket uses the relay schema key `l`');
 assert.equal(ticket?.k, 'm', 'HLS choices must be marked as manifests so the relay rewrites query-shaped playlists');
+const measuredOption = registry.sealCandidate(adapter, {
+  ...rows.candidates[0], audioLang: 'hi', availableAudioLangs: ['hi'],
+}, 4, new Map(), '/api/v1/stream');
+const measuredTicket = openStreamTicket(cfg.secret, new URL(measuredOption.url, 'https://elfura.test').searchParams.get('t'));
+assert.equal(measuredTicket?.l, 'hi', 'measured single-language evidence may annotate an untagged rendition');
 
 const unknownOption = registry.sealCandidate(adapter, rows.candidates[3], 2, new Map(), '/api/v1/stream');
 const unknownTicket = openStreamTicket(cfg.secret, new URL(unknownOption.url, 'https://elfura.test').searchParams.get('t'));
@@ -118,7 +132,7 @@ const singleUntaggedMaster = [
   'video.m3u8',
 ].join('\n');
 const rewritten = rewriteHlsManifest(singleUntaggedMaster, 'https://cdn.example/master.m3u8', undefined,
-  cfg.secret, '/api/v1/stream', ticket.l);
+  cfg.secret, '/api/v1/stream', measuredTicket.l);
 assert.match(rewritten, /LANGUAGE="hi"/i, 'the proxy should annotate its sole untagged rendition with the row language');
 assert.match(rewritten, /NAME="Hindi"/i);
 
@@ -135,8 +149,8 @@ const { ElfuraPlayer } = await import(
 );
 const player = Object.create(ElfuraPlayer.prototype);
 const soloHindi = {
-  ...rows.candidates[0], id: 'solo-hi', sourceId: 'source-3', label: 'Source 3', type: 'hls', audioLang: 'und',
-  quality: '1080p', audioTracks: [], subtitles: [], availableAudioLangs: ['hi', 'en'],
+  id: 'solo-hi', sourceId: 'source-3', label: 'Source 3', type: 'hls', url: 'https://media.fixture.example/solo-hi.m3u8',
+  audioLang: 'hi', quality: '1080p', audioTracks: [], subtitles: [], availableAudioLangs: ['hi'],
 };
 player.sources = [soloHindi];
 player.currentSource = soloHindi;
@@ -152,18 +166,18 @@ player.emit = () => {};
 player.applyInitialAudio = () => {};
 player.isCandidateFailed = () => false;
 player.mergeNativeAudio([{ id: 0, lang: 'und', label: 'Audio', default: true }]);
-assert.equal(player.audioTracks[0]?.lang, 'hi', 'an active solo-language claim should label its untagged native track');
+assert.equal(player.audioTracks[0]?.lang, 'hi', 'measured single-language evidence can label its untagged native track');
 
 const tracks = [{ id: 0, lang: 'und', name: 'Audio' }];
 assert.equal(player.applyHlsProbeAudioSelection(
   { targetLang: 'hi', opt: soloHindi }, tracks, { audioTrack: -1 },
-), true, 'a solo Hindi row remains selectable even if stale title-wide metadata lists other languages');
+), true, 'a measured Hindi row remains selectable when its sole manifest track is untagged');
 assert.equal(player.applyHlsProbeAudioSelection(
   { targetLang: 'hi', opt: soloHindi }, [{ id: 0, lang: 'en', name: 'English' }], { audioTrack: -1 },
-), false, 'an explicit conflicting manifest language must still override a provider claim');
+), false, 'an explicit conflicting manifest language must override an earlier measurement');
 assert.equal(player.applyHlsProbeAudioSelection(
-  { targetLang: 'hi', opt: { ...soloHindi, multiAudio: true } }, tracks, { audioTrack: -1 },
-), false, 'a genuine multi-audio claim still requires manifest evidence');
+  { targetLang: 'hi', opt: { ...soloHindi, audioLang: undefined, multiAudio: true, availableAudioLangs: ['hi', 'en'] } }, tracks, { audioTrack: -1 },
+), false, 'a measured multi-language source still requires an actual target track when probing');
 
 const attempts = [];
 const searchPlayer = Object.create(ElfuraPlayer.prototype);
@@ -181,15 +195,15 @@ searchPlayer.probeRawCandidateForLanguage = async (candidate, lang) => {
   return { ok: true };
 };
 searchPlayer.activateSourceOption = async candidate => { searchPlayer.currentSource = candidate; };
-assert.equal(await searchPlayer.setAudio('hi'), true, 'selecting the claimed solo language should succeed');
+assert.equal(await searchPlayer.setAudio('hi'), true, 'selecting a measured solo language should succeed');
 assert.deepEqual(attempts, [['solo-hi', 'hi']], 'the language switch must not fall through to another language row');
 
-// A prewarmed episode must pick a claimed-language row over the backend's
-// fastest fallback even when no manifest inventory has been measured yet.
-const claimedOnlyHindi = { ...soloHindi, availableAudioLangs: [] };
+// A prewarmed episode must not pick a provider-claimed language over the
+// backend's generic fastest fallback when no measured Hindi evidence exists.
+const claimedOnlyHindi = { ...soloHindi, audioLang: undefined, availableAudioLangs: undefined, multiAudio: false, claimedAudioLang: 'hi' };
 const fastestEnglish = {
-  ...soloHindi, id: 'fast-en', sourceId: 'source-3', audioLang: 'en', claimedAudioLang: undefined,
-  availableAudioLangs: [],
+  ...soloHindi, id: 'fast-en', sourceId: 'source-3', audioLang: 'en',
+  availableAudioLangs: ['en'],
 };
 const prewarmedPlayer = Object.create(ElfuraPlayer.prototype);
 const prewarmedConfig = { mediaType: 'tv', season: 1, episode: 1, tmdb: '123', lang: undefined };
@@ -215,10 +229,10 @@ const previousWindow = globalThis.window;
 globalThis.window = { location: { pathname: '/watch' } };
 try {
   await prewarmedPlayer.loadEpisode(1, 2);
-  assert.equal(prewarmedChoice?.id, 'solo-hi', 'prewarmed episode should match claimedAudioLang, not fall back to a different language');
+  assert.equal(prewarmedChoice?.id, 'fast-en', 'prewarmed selection must ignore unmeasured provider language claims');
 } finally {
   if (previousWindow === undefined) delete globalThis.window;
   else globalThis.window = previousWindow;
 }
 
-console.log('✓ Generic solo-language rows stay selectable, unlabeled HLS stays relayed, and conflicting manifest audio is rejected.');
+console.log('✓ Catalog claims stay out of language selection and relay labels; measured single-language evidence remains playable.');
