@@ -62,14 +62,38 @@ export function playbackQualityRank(option: PlaybackPriorityOption): number {
   return 0;
 }
 
-/** 0 = measured multi-language, 1 = real multi-quality, 2 = known fixed quality, 3 = rest. */
-export function playbackOptionTier(option: PlaybackPriorityOption): number {
-  if (isMeasuredMultiLanguageOption(option)) return 0;
-  if (hasRealQualityLadder(option)) return 1;
-  return playbackQualityRank(option) > 0 ? 2 : 3;
+/**
+ * Whether the option can safely be treated as one audio-language source for
+ * the single-audio quality tier. A provider's multi-language claim is not
+ * measured evidence, but it still prevents the lane from being mislabeled as a
+ * known solo source until its manifest has been inspected.
+ */
+function isSingleAudioOption(option: PlaybackPriorityOption): boolean {
+  if (option.multiAudio === true || measuredLanguageCodes(option).length > 1) return false;
+  const reported = [...new Set((option.reportedAudioLangs ?? [])
+    .map(language => normalizeLang(language).code)
+    .filter(language => language !== 'und' && language !== 'mul'))];
+  return reported.length <= 1;
 }
 
-/** The viewer's selected language takes precedence; measured tracks outrank provider-reported source choices. */
+/**
+ * Priority class for a playback source:
+ *   0 = manifest-measured multi-language;
+ *   1 = a real quality ladder in the selected language (or any language when
+ *       no preference has been chosen);
+ *   2 = the best known fixed-quality single-audio source across providers;
+ *   3 = everything else.
+ */
+export function playbackOptionTier(option: PlaybackPriorityOption, preferredLang?: string | null): number {
+  if (isMeasuredMultiLanguageOption(option)) return 0;
+  const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
+  if (hasRealQualityLadder(option) &&
+      (!hasPreferredLanguage || playbackLanguageTier(option, preferredLang) < 2)) return 1;
+  if (playbackQualityRank(option) > 0 && isSingleAudioOption(option)) return 2;
+  return 3;
+}
+
+/** Measured language match outranks a provider-reported source-level choice. */
 export function playbackLanguageTier(option: PlaybackPriorityOption, preferredLang?: string | null): number {
   const preferred = preferredLang ? normalizeLang(preferredLang).code : 'und';
   if (preferred === 'und') return 0;
@@ -81,15 +105,24 @@ export function playbackLanguageTier(option: PlaybackPriorityOption, preferredLa
   return 2;
 }
 
-/** Shared backend ordering: selected audio, measured layout, then actual/fixed quality. */
+/**
+ * Shared source order: multilingual first, then a requested-language ABR
+ * ladder, then the best fixed-quality single-audio lane, and finally fallbacks.
+ * Language is a tie-break inside the first/second/fallback classes; quality is
+ * deliberately primary inside the global fixed-quality single-audio class.
+ */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
   b: PlaybackPriorityOption,
   preferredLang?: string | null,
 ): number {
-  return playbackLanguageTier(a, preferredLang) - playbackLanguageTier(b, preferredLang) ||
-    playbackOptionTier(a) - playbackOptionTier(b) ||
-    playbackQualityRank(b) - playbackQualityRank(a);
+  const tierA = playbackOptionTier(a, preferredLang);
+  const tierB = playbackOptionTier(b, preferredLang);
+  const tierDiff = tierA - tierB;
+  if (tierDiff) return tierDiff;
+  const qualityDiff = playbackQualityRank(b) - playbackQualityRank(a);
+  const languageDiff = playbackLanguageTier(a, preferredLang) - playbackLanguageTier(b, preferredLang);
+  return tierA === 2 ? qualityDiff || languageDiff : languageDiff || qualityDiff;
 }
 
 function isAudioDiscoveryHint(candidate: RawStreamCandidate): boolean {
@@ -279,8 +312,8 @@ export function selectPlaybackCandidates(
   }
   const preferred = preferredLang ? normalizeLang(preferredLang).code : null;
   // Correctness and liveness precede presentation priority. Within those hard
-  // gates, the selected language leads; measured multi-language, real ABR, and
-  // the highest known fixed quality then follow in that order.
+  // gates the hierarchy is manifest-measured multi-language, an ABR ladder in
+  // the selected language, best fixed-quality single-audio lane, then fallbacks.
   single.sort((a, b) =>
     Number(b.alive) - Number(a.alive) ||
     a.tier - b.tier ||

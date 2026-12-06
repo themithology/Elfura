@@ -86,6 +86,10 @@ for (const header of ['Cookie', 'Authorization', 'X-Api-Key']) {
     `${header} is never copied from provider output`);
 }
 assert.equal(parsed.candidates[1].claimedAudioLang, undefined, 'multi-audio is not asserted from a provider label');
+assert.equal(parsed.candidates[1].audioLayoutHint, 'multi',
+  'a provider Multi-Audio label only prioritizes manifest inspection');
+assert.equal(parsed.candidates[1].multiAudio, undefined,
+  'the source still needs manifest evidence before it is exposed as measured multilingual audio');
 const reportedLanguageList = multimoviesCandidates([{
   type: 'hls', url: 'https://cdn.fixture.example/hls/reported-languages.m3u8',
   name: '720p | Hindi, English',

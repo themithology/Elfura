@@ -13,6 +13,7 @@
 
 import {
   extractManifestAudioLangs,
+  extractManifestAudioRenditions,
   resolveHlsChildUrl,
   seedManifestRamCache,
   verifyDirectSegmentOffload,
@@ -350,22 +351,13 @@ export function extractDashAudioLangs(mpdText: string): string[] {
 function pickHlsChildCheckTargets(masterText: string, baseUrl: string): { kind: 'video' | 'audio'; url: string }[] {
   const lines = masterText.split(/\r?\n/);
   let variantUri = '';
-  let defaultAudioUri = '';
-  let firstAudioUri = '';
+  const audioRenditions = extractManifestAudioRenditions(masterText);
+  const firstAudioUri = audioRenditions.find(track => track.uri)?.uri ?? '';
+  const defaultAudioUri = audioRenditions.find(track => track.default && track.uri)?.uri ?? '';
 
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
     if (!t) continue;
-
-    if (/^#EXT-X-MEDIA:/i.test(t) && /TYPE=AUDIO\b/i.test(t)) {
-      const uMatch = t.match(/\bURI="([^"]+)"/i)?.[1]?.trim();
-      if (uMatch) {
-        if (!firstAudioUri) firstAudioUri = uMatch;
-        if (/DEFAULT=YES\b/i.test(t) && !defaultAudioUri) defaultAudioUri = uMatch;
-      }
-      continue;
-    }
-
     if (!variantUri && /^#EXT-X-STREAM-INF\b/i.test(t)) {
       for (let j = i + 1; j < lines.length; j++) {
         const nextLine = lines[j].trim();
@@ -649,10 +641,16 @@ async function runSingleProbe(
         return dead;
       }
 
-      // If this is a media playlist directly (not a master playlist), ensure it actually lists segments
+      // If this is a media playlist directly (not a master playlist), ensure it actually lists segments.
+      // A master manifest itself is authoritative for rendition heights even if
+      // a child check times out; preserve that measured ladder on the unverified
+      // fallback rather than hiding the viewer's quality choices.
       const isMaster = /#EXT-X-STREAM-INF\b/i.test(bodyText);
+      const hlsLadder = isMaster
+        ? extractQualityLadder(bodyText, false)
+        : { ladder: [] as number[], options: 1 };
       const hlsLangs = extractManifestAudioLangs(bodyText);
-      const manifestAudioRenditions = (bodyText.match(/^#EXT-X-MEDIA:.*\bTYPE=AUDIO\b/gim) ?? []).length;
+      const manifestAudioRenditions = extractManifestAudioRenditions(bodyText).length;
       const manifestVideoVariants = (bodyText.match(/^#EXT-X-STREAM-INF\b/gim) ?? []).length;
       if (!isMaster && !/#EXTINF\b|#EXT-X-MAP\b/i.test(bodyText)) {
         const dead = { alive: false, confirmedDead: true };
@@ -706,6 +704,8 @@ async function runSingleProbe(
               manifestKind: 'hls-master',
               manifestAudioRenditions,
               manifestVideoVariants,
+              qualityOptions: hlsLadder.options,
+              ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
               discoveredAudioLangs: hlsLangs,
               ...(masterDurationSec !== undefined ? { durationSec: masterDurationSec } : {}),
             };
@@ -722,6 +722,8 @@ async function runSingleProbe(
               manifestKind: 'hls-master',
               manifestAudioRenditions,
               manifestVideoVariants,
+              qualityOptions: hlsLadder.options,
+              ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
               discoveredAudioLangs: hlsLangs,
             };
           }
@@ -736,9 +738,6 @@ async function runSingleProbe(
         });
       }
 
-      const hlsLadder = isMaster
-        ? extractQualityLadder(bodyText, false)
-        : { ladder: [] as number[], options: 1 };
       const ok: LivenessProbeOutcome = {
         alive: true,
         confirmedDead: false,
@@ -869,6 +868,9 @@ export async function verifyAndFilterCandidatesDetailed(
           ...(outcome.manifestKind !== undefined ? { manifestKind: outcome.manifestKind } : {}),
           ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
           ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),
+          ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
+          ...(outcome.qualityLadder !== undefined ? { qualityLadder: outcome.qualityLadder } : {}),
+          ...(outcome.qualityOptions !== undefined ? { qualityOptions: outcome.qualityOptions } : {}),
         },
       };
     }

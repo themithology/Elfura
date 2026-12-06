@@ -165,6 +165,31 @@ function makePlayer(video = makeVideo()) {
   assert.equal(hls.currentLevel, -1, 'auto restores ABR');
 }
 {
+  const { player } = makePlayer();
+  const source = {
+    id: 'measured-master', sourceId: 'source-2', url: 'https://cdn.example/master.m3u8',
+    type: 'hls', label: 'measured', quality: 'auto', qualityLadder: [1080, 720], audioTracks: [], subtitles: [],
+  };
+  const hls = { currentLevel: -1 };
+  player.currentSource = source;
+  player.hls = hls;
+  player.qualityLevels = [];
+  player.qualityMode = 'auto';
+  player.setQuality('720');
+  assert.equal(hls.currentLevel, -1, 'a measured menu choice waits instead of selecting a nonexistent engine level');
+  assert.equal(player.pendingQualityHeight, 720);
+  assert.equal(player.qualityMode, '720', 'the queued choice remains visibly selected');
+  player.qualityLevels = [
+    { id: 0, height: 720, width: 1280, bitrate: 2_500_000, label: '720p' },
+    { id: 1, height: 1080, width: 1920, bitrate: 4_500_000, label: '1080p' },
+  ];
+  player.applyPendingQuality();
+  assert.equal(hls.currentLevel, 0, 'the queued choice applies as soon as the engine exposes that rendition');
+  assert.equal(player.pendingQualityHeight, null);
+  player.setQuality('auto');
+  assert.equal(player.pendingQualityHeight, null, 'Auto cancels a pending manual quality choice');
+}
+{
   const { player, video } = makePlayer();
   const dash = {
     auto: undefined,

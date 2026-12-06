@@ -328,12 +328,92 @@ export function normalizeManifestUriReference(rawRef: string): string {
   return rawRef.trim().replace(/\\([/_])/g, '$1');
 }
 
+function hlsAttribute(line: string, name: string): string | undefined {
+  const colon = line.indexOf(':');
+  if (colon < 0) return undefined;
+  const wanted = name.toUpperCase();
+  let cursor = colon + 1;
+  while (cursor < line.length) {
+    while (cursor < line.length && (line[cursor] === ',' || line[cursor].trim() === '')) cursor++;
+    const keyStart = cursor;
+    while (cursor < line.length && /[A-Za-z0-9-]/.test(line[cursor])) cursor++;
+    if (cursor === keyStart) {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    const key = line.slice(keyStart, cursor).toUpperCase();
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    if (line[cursor] !== '=') {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    cursor++;
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    let value = '';
+    const quote = line[cursor] === '"' || line[cursor] === "'" ? line[cursor] : '';
+    if (quote) {
+      cursor++;
+      while (cursor < line.length && line[cursor] !== quote) value += line[cursor++];
+      if (line[cursor] === quote) cursor++;
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+    } else {
+      const valueStart = cursor;
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      value = line.slice(valueStart, cursor).trim();
+    }
+    if (key === wanted) return value;
+  }
+  return undefined;
+}
+
+function isHlsMediaType(line: string, type: string): boolean {
+  return line.trimStart().toUpperCase().startsWith('#EXT-X-MEDIA:') &&
+    hlsAttribute(line, 'TYPE')?.toUpperCase() === type;
+}
+
+function replaceHlsAttribute(line: string, name: string, value: string): string {
+  const colon = line.indexOf(':');
+  if (colon < 0) return line;
+  const wanted = name.toUpperCase();
+  let cursor = colon + 1;
+  while (cursor < line.length) {
+    while (cursor < line.length && (line[cursor] === ',' || line[cursor].trim() === '')) cursor++;
+    const keyStart = cursor;
+    while (cursor < line.length && /[A-Za-z0-9-]/.test(line[cursor])) cursor++;
+    if (cursor === keyStart) {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    const key = line.slice(keyStart, cursor).toUpperCase();
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    if (line[cursor] !== '=') {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    cursor++;
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    const valueStart = cursor;
+    const quote = line[cursor] === '"' || line[cursor] === "'" ? line[cursor] : '';
+    if (quote) {
+      cursor++;
+      while (cursor < line.length && line[cursor] !== quote) cursor++;
+      if (line[cursor] === quote) cursor++;
+    } else {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      while (cursor > valueStart && line[cursor - 1].trim() === '') cursor--;
+    }
+    if (key === wanted) return `${line.slice(0, valueStart)}"${value}"${line.slice(cursor)}`;
+    while (cursor < line.length && line[cursor] !== ',') cursor++;
+  }
+  return `${line},${name}="${value}"`;
+}
+
 function inferChildKind(tagLine: string, resolvedUrl: string, expectVariantPlaylist: boolean): 'm' | 's' | 'a' | 'k' {
   if (expectVariantPlaylist) return 'm';
   if (/^#EXT-X-KEY:/i.test(tagLine)) return 'k';
   if (/^#EXT-X-I-FRAME-STREAM-INF/i.test(tagLine)) return 'm';
   if (/^#EXT-X-MEDIA:/i.test(tagLine)) {
-    if (/TYPE=SUBTITLES/i.test(tagLine) && /\.(?:vtt|srt|ass|ssa)(?:[?#]|$)/i.test(resolvedUrl)) return 's';
+    if (isHlsMediaType(tagLine, 'SUBTITLES') && /\.(?:vtt|srt|ass|ssa)(?:[?#]|$)/i.test(resolvedUrl)) return 's';
     return 'm';
   }
   if (/\.m3u8(?:[?#]|$)/i.test(resolvedUrl) || /[?&](?:m=1|p=)(?:&|$|[^&])/.test(resolvedUrl)) {
@@ -344,38 +424,52 @@ function inferChildKind(tagLine: string, resolvedUrl: string, expectVariantPlayl
   return 'a';
 }
 
-export function extractManifestAudioLangs(manifestText: string): string[] {
-  const out: string[] = [];
+export interface ManifestAudioRendition {
+  language?: string;
+  name?: string;
+  uri?: string;
+  default: boolean;
+}
+
+/** Parse each HLS audio rendition once, including quoted/whitespace-tolerant attributes. */
+export function extractManifestAudioRenditions(manifestText: string): ManifestAudioRendition[] {
+  const tracks: ManifestAudioRendition[] = [];
   for (const rawLine of manifestText.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
-    if (!/^#EXT-X-MEDIA:/i.test(trimmed) || !/TYPE=AUDIO\b/i.test(trimmed)) continue;
-    const langMatch = trimmed.match(/LANGUAGE=(?:"([^"]+)"|([^,\s]+))/i);
-    const rawLang = (langMatch?.[1] ?? langMatch?.[2] ?? '')
-      .trim()
-      .replace(/[.\-_]*\[[^\]]*\]/g, '');
-    const nameMatch = trimmed.match(/NAME="([^"]*)"/i);
-    const rawName = (nameMatch?.[1] ?? '').trim();
-    const unnumberedName = rawName.replace(/^\d+\s*[.)\-:]\s*/, '').trim();
+    if (!isHlsMediaType(trimmed, 'AUDIO')) continue;
+    const rawLang = hlsAttribute(trimmed, 'LANGUAGE') ?? '';
+    const name = hlsAttribute(trimmed, 'NAME')?.trim() ?? '';
     const languageCodes = extractLanguageCodes(rawLang);
-    const nameCodes = extractLanguageCodes(unnumberedName);
-    const code = languageCodes.length === 1 ? languageCodes[0] : nameCodes.length === 1 ? nameCodes[0] : null;
-    if (code && !out.includes(code)) out.push(code);
+    const nameCodes = extractLanguageCodes(name);
+    const language = languageCodes.length === 1 ? languageCodes[0] : nameCodes.length === 1 ? nameCodes[0] : undefined;
+    const uri = hlsAttribute(trimmed, 'URI')?.trim() || undefined;
+    tracks.push({
+      ...(language ? { language } : {}),
+      ...(name ? { name } : {}),
+      ...(uri ? { uri } : {}),
+      default: hlsAttribute(trimmed, 'DEFAULT')?.toUpperCase() === 'YES',
+    });
   }
-  return out;
+  return tracks;
+}
+
+export function extractManifestAudioLangs(manifestText: string): string[] {
+  return [...new Set(extractManifestAudioRenditions(manifestText)
+    .map(track => track.language)
+    .filter((language): language is string => !!language))];
 }
 
 function sanitizeExtXMediaLines(lines: string[], hintAudioLang?: string): string[] {
-  // First pass: check which AUDIO GROUP-IDs already have a DEFAULT=YES track + count total AUDIO renditions
+  // First pass: check which AUDIO GROUP-IDs already have a DEFAULT=YES track + count total AUDIO renditions.
   const audioGroupHasDefault = new Map<string, boolean>();
   let totalAudioTracks = 0;
   for (const rawLine of lines) {
     const t = rawLine.trim();
-    if (!/^#EXT-X-MEDIA:/i.test(t) || !/TYPE=AUDIO\b/i.test(t)) continue;
+    if (!isHlsMediaType(t, 'AUDIO')) continue;
     totalAudioTracks++;
-    const gMatch = t.match(/GROUP-ID="([^"]+)"/i);
-    const gid = gMatch?.[1] ?? 'default';
+    const gid = hlsAttribute(t, 'GROUP-ID') ?? 'default';
     if (!audioGroupHasDefault.has(gid)) audioGroupHasDefault.set(gid, false);
-    if (/DEFAULT=YES\b/i.test(t)) audioGroupHasDefault.set(gid, true);
+    if (hlsAttribute(t, 'DEFAULT')?.toUpperCase() === 'YES') audioGroupHasDefault.set(gid, true);
   }
 
   const singleTrackHint =
@@ -388,39 +482,32 @@ function sanitizeExtXMediaLines(lines: string[], hintAudioLang?: string): string
 
   return lines.map((line) => {
     const trimmed = line.trim();
-    if (!/^#EXT-X-MEDIA:/i.test(trimmed)) return line;
-    const isAudio = /TYPE=AUDIO\b/i.test(trimmed);
-    const isSubs = /TYPE=SUBTITLES\b/i.test(trimmed);
+    if (!trimmed.toUpperCase().startsWith('#EXT-X-MEDIA:')) return line;
+    const isAudio = hlsAttribute(trimmed, 'TYPE')?.toUpperCase() === 'AUDIO';
+    const isSubs = hlsAttribute(trimmed, 'TYPE')?.toUpperCase() === 'SUBTITLES';
     if (!isAudio && !isSubs) return line;
 
-    const groupMatch = trimmed.match(/GROUP-ID="([^"]+)"/i);
-    const groupId = groupMatch?.[1] ?? 'default';
-    const langMatch = trimmed.match(/LANGUAGE=(?:"([^"]+)"|([^,\s]+))/i);
-    const rawLang = (langMatch?.[1] ?? langMatch?.[2] ?? '')
-      .trim()
-      .replace(/[.\-_]*\[[^\]]*\]/g, '');
-    const nameMatch = trimmed.match(/NAME="([^"]*)"/i);
-    const rawName = (nameMatch?.[1] ?? '').trim();
-    const unnumberedName = rawName.replace(/^\d+\s*[.)\-:]\s*/, '').trim();
-
+    const groupId = hlsAttribute(trimmed, 'GROUP-ID') ?? 'default';
+    const rawLang = hlsAttribute(trimmed, 'LANGUAGE') ?? '';
+    const rawName = hlsAttribute(trimmed, 'NAME')?.trim() ?? '';
     const languageCodes = extractLanguageCodes(rawLang);
-    const nameCodes = extractLanguageCodes(unnumberedName);
+    const nameCodes = extractLanguageCodes(rawName);
     const detectedCode = languageCodes.length === 1 ? languageCodes[0] : nameCodes.length === 1 ? nameCodes[0] : null;
-    let norm = detectedCode ? normalizeLang(detectedCode) : normalizeLang(rawLang || unnumberedName, unnumberedName);
+    let norm = detectedCode ? normalizeLang(detectedCode) : normalizeLang(rawLang || rawName, rawName);
     if (isAudio && norm.code === 'und' && singleTrackHint && singleTrackHint.code !== 'und') {
       norm = singleTrackHint;
     }
 
-    // Preserve meaningful subtitle qualifiers like Forced / SDH / CC
+    // Preserve meaningful subtitle qualifiers like Forced / SDH / CC.
     let qualifier = '';
-    if (/\bforced\b/i.test(rawName) || /FORCED=YES\b/i.test(trimmed)) qualifier = ' (Forced)';
+    if (/\bforced\b/i.test(rawName) || hlsAttribute(trimmed, 'FORCED')?.toUpperCase() === 'YES') qualifier = ' (Forced)';
     else if (/\bsdh\b|\bcc\b|\[cc\]/i.test(rawName)) qualifier = ' (SDH)';
 
     const baseCleanName =
       norm.code !== 'und'
         ? `${norm.label}${qualifier}`
-        : unnumberedName && !UPSTREAM_TRACK_WATERMARK_RE.test(unnumberedName)
-          ? unnumberedName
+        : rawName && !UPSTREAM_TRACK_WATERMARK_RE.test(rawName)
+          ? rawName
           : isAudio
             ? 'Original'
             : 'Subtitles';
@@ -431,32 +518,18 @@ function sanitizeExtXMediaLines(lines: string[], hintAudioLang?: string): string
     const finalName = nextIdx > 1 ? `${baseCleanName} #${nextIdx}` : baseCleanName;
 
     let updated = trimmed;
-
-    // Normalize LANGUAGE attribute to quoted canonical code (e.g. LANGUAGE=hin -> LANGUAGE="hi")
     if (norm.code && norm.code !== 'und') {
-      if (langMatch) {
-        updated = updated.replace(/LANGUAGE=(?:"[^"]*"|[^,\s]+)/i, `LANGUAGE="${norm.code}"`);
-      } else {
-        updated += `,LANGUAGE="${norm.code}"`;
-      }
+      updated = replaceHlsAttribute(updated, 'LANGUAGE', norm.code);
     }
-
-    // Replace watermark / inconsistent NAME with clean standardized label
     const safeName = finalName.replace(/"/g, '');
-    if (nameMatch) {
-      updated = updated.replace(/NAME="[^"]*"/i, `NAME="${safeName}"`);
-    } else {
-      updated += `,NAME="${safeName}"`;
-    }
+    updated = replaceHlsAttribute(updated, 'NAME', safeName);
 
     // Ensure every AUDIO group has at least one DEFAULT=YES track for browser compatibility.
     if (isAudio && !audioGroupHasDefault.get(groupId) && !promotedGroups.has(groupId)) {
       promotedGroups.add(groupId);
-      if (/DEFAULT=NO\b/i.test(updated)) {
-        updated = updated.replace(/DEFAULT=NO\b/i, 'DEFAULT=YES');
-      } else if (!/DEFAULT=/i.test(updated)) {
-        updated += ',DEFAULT=YES';
-      }
+      const defaultValue = hlsAttribute(updated, 'DEFAULT')?.toUpperCase();
+      if (defaultValue === 'NO') updated = replaceHlsAttribute(updated, 'DEFAULT', 'YES');
+      else if (defaultValue === undefined) updated += ',DEFAULT=YES';
     }
 
     return updated;
@@ -688,7 +761,7 @@ export function prepareHlsManifestLines(manifestText: string, hintAudioLang?: st
   // Provider subtitle renditions must never be offered or fetched. Subtitle
   // tracks are supplied exclusively by OpenSubtitles at the registry layer.
   const noProviderSubs = dedupedHeaderLines
-    .filter(line => !/^\s*#EXT-X-MEDIA:.*\bTYPE=SUBTITLES\b/i.test(line))
+    .filter(line => !isHlsMediaType(line, 'SUBTITLES'))
     .map(line => /^\s*#EXT-X-(?:I-FRAME-)?STREAM-INF:/i.test(line)
       ? line.replace(/,SUBTITLES=(?:"[^"]*"|[^,]*)/gi, '').replace(/(:)SUBTITLES=(?:"[^"]*"|[^,]*),?/i, '$1')
       : line);

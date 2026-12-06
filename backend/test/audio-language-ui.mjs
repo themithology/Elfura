@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
-import {buildTrackList, sourceLanguageLabel, trackLanguage} from '../../src/core/audio.ts';
+import {buildTrackList, extractHlsAudioRenditions, sourceLanguageLabel, trackLanguage} from '../../src/core/audio.ts';
 
 // Provider language claims keep an explicit source-row provenance badge, and
 // become selectable source-level choices when no measured language is known.
@@ -47,6 +47,17 @@ assert.equal(trackLanguage('und','1. English Audio'),'en');
 assert.equal(trackLanguage('und','हिन्दी 5.1'),'hi','localized HLS labels resolve through Intl.DisplayNames endonyms');
 assert.equal(trackLanguage('und','বাংলা Stereo'),'bn','script-localized HLS labels resolve without an English language name');
 assert.equal(trackLanguage('und','Hindi / English'),'und','mixed names are not guessed as one language');
+const flexibleAudioManifest=[
+ '#EXTM3U',
+ '#EXT-X-MEDIA: TYPE = "AUDIO", GROUP-ID = "a", NAME = "1. English, Stereo", LANGUAGE = eng, URI="en.m3u8", DEFAULT = "YES"',
+ '#EXT-X-MEDIA:LANGUAGE="und",TYPE="AUDIO",GROUP-ID="a",NAME="2. हिन्दी 5.1",URI="hi.m3u8",DEFAULT=NO',
+ '#EXT-X-MEDIA:TYPE="AUDIO",GROUP-ID="a",NAME="Hindi / English",URI="mixed.m3u8"',
+].join('\n');
+assert.deepEqual(extractHlsAudioRenditions(flexibleAudioManifest).map(({lang,uri,default:isDefault})=>({lang,uri,isDefault})),[
+ {lang:'en',uri:'en.m3u8',isDefault:true},
+ {lang:'hi',uri:'hi.m3u8',isDefault:false},
+ {lang:'und',uri:'mixed.m3u8',isDefault:false},
+],'the player pre-probe parses quoted types, ISO-639-2 tags, numbered Unicode labels, and ambiguous tracks consistently');
 const manifestTracks=buildTrackList({native:[
  {id:0,lang:'und',label:'1. English Audio',default:true},
  {id:1,lang:'und',label:'2. Japanese Audio'},

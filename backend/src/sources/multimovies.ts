@@ -256,6 +256,7 @@ function candidateFromStream(value: unknown, rank: number): RawStreamCandidate |
   const languageCodes = [...new Set(extractLanguageCodes(languageLabel)
     .map(language => normalizeLang(language).code)
     .filter(code => code && code !== 'und'))];
+  const multiAudioHint = /\b(?:multi[\s-]*audio|multilingual)\b/i.test(streamLabel);
   const fingerprint = createHash('sha256')
     .update(`${url.origin}${url.pathname}|${type}|${quality}`)
     .digest('hex');
@@ -269,7 +270,9 @@ function candidateFromStream(value: unknown, rank: number): RawStreamCandidate |
     ...(type === 'mp4' ? { probeMp4Audio: true } : {}),
     ...(languageCodes.length === 1 ? { claimedAudioLang: languageCodes[0] } :
       languageCodes.length > 1 ? { claimedAudioLangs: languageCodes } : {}),
-    ...(languageCodes.length === 1 ? { audioLabel: normalizeLang(languageCodes[0]).label } : {}),
+    ...(languageCodes.length === 1 ? { audioLabel: normalizeLang(languageCodes[0]).label } :
+      multiAudioHint ? { audioLabel: 'Multi-Audio' } : {}),
+    ...(multiAudioHint ? { audioLayoutHint: 'multi' as const } : {}),
     rank,
   };
 }

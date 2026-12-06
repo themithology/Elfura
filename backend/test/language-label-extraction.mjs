@@ -6,7 +6,7 @@ import { rowLanguages as nxshaRowLanguages } from '../../dist/backend/sources/nx
 import { vidlyCandidates } from '../../dist/backend/sources/vidly.js';
 import { candidateEvidence, extractDashAudioEvidence, extractDashAudioLangs, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
 import { selectPlaybackCandidates } from '../../dist/backend/sources/selection.js';
-import { extractManifestAudioLangs } from '../../dist/backend/relay.js';
+import { extractManifestAudioLangs, extractManifestAudioRenditions, rewriteHlsManifest } from '../../dist/backend/relay.js';
 
 const extractionCases = [
   ['1080p Hindi Audio', ['hi']],
@@ -167,6 +167,36 @@ const numberedHls = [
 ].join(String.fromCharCode(10));
 assert.deepEqual(extractManifestAudioLangs(numberedHls), ['en', 'ja'],
   'numbered HLS rendition names are recoverable even when LANGUAGE is absent');
+const flexibleAttributeMaster = [
+  '#EXTM3U',
+  '#EXT-X-MEDIA: TYPE = "AUDIO", GROUP-ID = "a", NAME = "1. English, Stereo", LANGUAGE = eng, URI="en.m3u8", DEFAULT = "YES"',
+  '#EXT-X-MEDIA:LANGUAGE="und",TYPE="AUDIO",GROUP-ID="a",NAME="2. हिन्दी 5.1",URI="hi.m3u8",DEFAULT=NO',
+  '#EXT-X-MEDIA:TYPE="AUDIO",GROUP-ID="a",NAME="Hindi / English",URI="mixed.m3u8"',
+  '#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="a"',
+  'video.m3u8',
+].join('\n');
+assert.deepEqual(extractManifestAudioLangs(flexibleAttributeMaster), ['en', 'hi'],
+  'quoted types, whitespace around attributes, ISO codes, comma-bearing labels, and Unicode names are parsed');
+const flexibleRenditions = extractManifestAudioRenditions(flexibleAttributeMaster);
+assert.equal(flexibleRenditions.length, 3, 'unknown/mixed tracks remain renditions without fabricated languages');
+assert.deepEqual(flexibleRenditions.slice(0, 2).map(track => [track.language, track.uri, track.default]), [
+  ['en', 'en.m3u8', true],
+  ['hi', 'hi.m3u8', false],
+]);
+const rewrittenFlexibleMaster = rewriteHlsManifest(
+  flexibleAttributeMaster,
+  'https://cdn.fixture.example/master.m3u8',
+  undefined,
+  Buffer.from('0123456789abcdef0123456789abcdef'),
+);
+assert.match(rewrittenFlexibleMaster, /LANGUAGE\s*=\s*"en"/i,
+  'the relay normalizes a quoted/unquoted LANGUAGE attribute without dropping the rendition');
+assert.match(rewrittenFlexibleMaster, /NAME\s*=\s*"English"/i,
+  'the relay preserves and cleans the name of an audio rendition with a comma-bearing label');
+assert.match(rewrittenFlexibleMaster, /DEFAULT\s*=\s*"YES"/i,
+  'the relay recognizes an already-default quoted audio rendition');
+assert.match(rewrittenFlexibleMaster, /Hindi \/ English/i,
+  'a mixed language label is retained rather than guessed or removed');
 
 const mpd = [
   '<MPD>',

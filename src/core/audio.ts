@@ -211,6 +211,71 @@ export function trackLanguage(lang?: string | null, label?: string | null): stri
   return candidates.size === 1 ? [...candidates][0] : 'und';
 }
 
+export interface HlsAudioRenditionMetadata {
+  lang: string;
+  name: string;
+  uri?: string;
+  default: boolean;
+}
+
+function hlsAttributeValue(line: string, name: string): string | undefined {
+  const colon = line.indexOf(':');
+  if (colon < 0) return undefined;
+  const wanted = name.toUpperCase();
+  let cursor = colon + 1;
+  while (cursor < line.length) {
+    while (cursor < line.length && (line[cursor] === ',' || line[cursor].trim() === '')) cursor++;
+    const start = cursor;
+    while (cursor < line.length && /[A-Za-z0-9-]/.test(line[cursor])) cursor++;
+    if (cursor === start) {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    const key = line.slice(start, cursor).toUpperCase();
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    if (line[cursor] !== '=') {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    cursor++;
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    let value = '';
+    const quote = line[cursor] === '"' || line[cursor] === "'" ? line[cursor] : '';
+    if (quote) {
+      cursor++;
+      while (cursor < line.length && line[cursor] !== quote) value += line[cursor++];
+      if (line[cursor] === quote) cursor++;
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+    } else {
+      const valueStart = cursor;
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      value = line.slice(valueStart, cursor).trim();
+    }
+    if (key === wanted) return value;
+  }
+  return undefined;
+}
+
+/** Parse actual HLS AUDIO rendition attributes using the same language-label rules as engine tracks. */
+export function extractHlsAudioRenditions(manifestText: string): HlsAudioRenditionMetadata[] {
+  const tracks: HlsAudioRenditionMetadata[] = [];
+  for (const rawLine of manifestText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.toUpperCase().startsWith('#EXT-X-MEDIA:') ||
+        hlsAttributeValue(line, 'TYPE')?.toUpperCase() !== 'AUDIO') continue;
+    const name = hlsAttributeValue(line, 'NAME')?.trim() ?? '';
+    const declaredLanguage = hlsAttributeValue(line, 'LANGUAGE');
+    const uri = hlsAttributeValue(line, 'URI')?.trim() || undefined;
+    tracks.push({
+      lang: trackLanguage(declaredLanguage, name),
+      name,
+      ...(uri ? { uri } : {}),
+      default: hlsAttributeValue(line, 'DEFAULT')?.toUpperCase() === 'YES',
+    });
+  }
+  return tracks;
+}
+
 /**
  * Language badge for a source row. Measured manifest/media languages win and
  * display normally. When only provider metadata is available, keep a `Reported:`

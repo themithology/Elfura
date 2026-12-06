@@ -22,9 +22,10 @@ const wrongRuntimeMultiLanguageMaster = [
 ].join('\n');
 const multiQualityMaster = [
   '#EXTM3U',
-  '#EXT-X-STREAM-INF:BANDWIDTH=700000,RESOLUTION=1280x720',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",DEFAULT=YES,URI="audio-hi.m3u8"',
+  '#EXT-X-STREAM-INF:BANDWIDTH=700000,RESOLUTION=1280x720,AUDIO="aud"',
   'video-720.m3u8',
-  '#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1920x1080',
+  '#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1920x1080,AUDIO="aud"',
   'video-1080.m3u8',
 ].join('\n');
 const measuredHindiMaster = [
@@ -37,6 +38,8 @@ const partialQualityMaster = [
   '#EXTM3U',
   '#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1920x1080',
   'slow-child.m3u8',
+  '#EXT-X-STREAM-INF:BANDWIDTH=700000,RESOLUTION=1280x720',
+  'video-720.m3u8',
 ].join('\n');
 const mediaPlaylist = '#EXTM3U\n#EXTINF:300,\nsegment.ts\n#EXT-X-ENDLIST\n';
 const wrongRuntimePlaylist = '#EXTM3U\n#EXTINF:120,\nsegment.ts\n#EXT-X-ENDLIST\n';
@@ -185,8 +188,10 @@ try {
   assert.equal(fixed?.qualityLadder, undefined);
   const partialProviderLadder = neutral.sources.find(option => sourceKey(option) === 'partial-provider-ladder');
   assert(partialProviderLadder?.livenessUnverified, 'a slow child stays an unverified fallback');
-  assert.equal(partialProviderLadder.qualityLadder, undefined, 'a provider ladder claim is not a measured ladder');
-  assert.equal(partialProviderLadder.qualityOptions, undefined, 'a provider option count is not measured quality evidence');
+  assert.deepEqual(partialProviderLadder.qualityLadder, [1080, 720],
+    'the readable HLS master preserves its measured ladder when a child is slow');
+  assert.equal(partialProviderLadder.qualityOptions, 2,
+    'quality evidence from the parent master is independent of child-playlist liveness');
   const providerLadder = neutral.sources.find(option => sourceKey(option) === 'unverified-provider-ladder');
   assert(providerLadder?.livenessUnverified);
   assert.equal(providerLadder.qualityLadder, undefined, 'unverified provider quality claims are not promoted to a real ladder');
@@ -196,25 +201,33 @@ try {
   assert.equal(reported?.audioLang, 'und');
   assert.deepEqual(reported?.reportedAudioLangs, ['hi']);
 
-  // A selected audio choice is considered before the structural quality tiers.
-  // Measured single-language evidence outranks a provider report; a reported
-  // version still outranks unrelated languages, while a measured Multi-Audio
-  // stream leads when it actually contains the requested language.
+  // The source hierarchy is explicit: a verified multilingual manifest remains
+  // first even when it does not contain the selected language; then a real ABR
+  // ladder in that language; then the best fixed-quality single-audio sources
+  // across providers; then the remaining language choices and unknown lanes.
   const hindi = await resolve('hi', 'priority-hindi');
   const hindiKeys = hindi.sources.map(sourceKey);
-  assert.equal(hindiKeys[0], 'measured-hi', `measured Hindi should lead: ${hindiKeys.join(' → ')}`);
-  assert.equal(hindiKeys[1], 'reported-hi', `reported Hindi should follow measured Hindi: ${hindiKeys.join(' → ')}`);
-  assert(hindiKeys.indexOf('reported-hi') < hindiKeys.indexOf('multi-language'),
-    'the selected language choice must outrank a measured Multi-Audio source that does not contain Hindi');
+  assert.equal(hindiKeys[0], 'multi-language', `measured multi-language should lead: ${hindiKeys.join(' → ')}`);
+  assert.equal(hindiKeys[1], 'multi-quality', `the measured Hindi quality ladder should follow: ${hindiKeys.join(' → ')}`);
+  assert(hindiKeys.indexOf('multi-quality') < hindiKeys.indexOf('fixed-2160'),
+    'a selected-language ABR ladder precedes fixed-quality single-audio lanes');
+  assert(hindiKeys.indexOf('fixed-2160') < hindiKeys.indexOf('fixed-1080') &&
+    hindiKeys.indexOf('fixed-1080') < hindiKeys.indexOf('fixed-720'),
+    'fixed-quality single-audio sources are ranked by best quality across providers');
+  assert(hindiKeys.indexOf('fixed-2160') < hindiKeys.indexOf('measured-hi'),
+    'global fixed-quality single-audio quality is not displaced by a lower-quality language-only choice');
   assert(hindiKeys.indexOf('unknown') < hindiKeys.indexOf('wrong-runtime-multilang'),
     'runtime-mismatched multi-language content remains behind title-matched sources');
 
   const japanese = await resolve('ja', 'priority-japanese');
   const japaneseKeys = japanese.sources.map(sourceKey);
   assert.equal(japaneseKeys[0], 'multi-language', `measured Multi-Audio Japanese should lead: ${japaneseKeys.join(' → ')}`);
-  assert.equal(japaneseKeys[1], 'reported-ja', `provider-reported Japanese stays a separate source choice: ${japaneseKeys.join(' → ')}`);
+  assert(japaneseKeys.indexOf('fixed-2160') < japaneseKeys.indexOf('multi-quality'),
+    'an ABR ladder in another language is retained as a fallback, not ranked as the selected-language tier');
+  assert(japaneseKeys.indexOf('reported-ja') < japaneseKeys.indexOf('reported-hi'),
+    'reported single-language choices remain separate and the matching report breaks equal-quality ties');
   assert(japaneseKeys.indexOf('reported-ja') < japaneseKeys.indexOf('wrong-runtime-multilang'),
-    'title-matched provider language choices still precede runtime-mismatched Japanese');
+    'runtime-mismatched multilingual content remains behind title-matched sources');
 
   // Exercise the live player comparator used by initial ordering, display
   // refreshes, audio-search candidates, and failover.
@@ -245,7 +258,9 @@ try {
     option('unknown'),
     option('fixed-720', { quality: '720p', qualityOptions: 4, animePriority: true }),
     option('fixed-2160', { quality: '2160p', qualityOptions: 8 }),
-    option('multi-quality', { qualityLadder: [1080, 720], qualityOptions: 2 }),
+    option('multi-quality', {
+      qualityLadder: [1080, 720], qualityOptions: 2, audioLang: 'hi', availableAudioLangs: ['hi'],
+    }),
     option('multi-language', { quality: '360p', multiAudio: true, availableAudioLangs: ['en', 'ja'] }),
     option('wrong-runtime-multilang', { multiAudio: true, availableAudioLangs: ['en', 'ja'], runtimeMatch: false }),
     option('reported-hi', { quality: '480p', reportedAudioLangs: ['hi'] }),
@@ -289,19 +304,24 @@ try {
   player.sources = [...playerOptions];
   player.reorderSourcesHierarchy('hi');
   const playerHindi = player.sources.map(source => source.id);
-  assert.equal(playerHindi[0], 'measured-hi');
-  assert.equal(playerHindi[1], 'reported-hi');
-  assert(playerHindi.indexOf('reported-hi') < playerHindi.indexOf('multi-language'),
-    'the selected audio choice wins over an unmatched measured Multi-Audio source');
+  assert.equal(playerHindi[0], 'multi-language', 'measured multilingual sources stay first even when Hindi is absent');
+  assert.equal(playerHindi[1], 'multi-quality', 'the measured Hindi quality ladder follows the multilingual tier');
+  assert(playerHindi.indexOf('fixed-2160') < playerHindi.indexOf('fixed-720'),
+    'fixed-quality single-audio sources rank by quality across providers');
+  assert(playerHindi.indexOf('fixed-720') < playerHindi.indexOf('reported-hi') &&
+    playerHindi.indexOf('reported-hi') < playerHindi.indexOf('measured-hi'),
+    'fixed-quality solo streams precede language-only choices and remain quality-ranked');
   assert.equal(playerHindi.at(-2), 'wrong-runtime-multilang', 'runtime mismatch remains a fallback under a language preference');
   assert.equal(playerHindi.at(-1), 'unverified-multi');
 
   player.sources = [...playerOptions];
   player.sortSourcesForDisplay('ja');
   const playerJapanese = player.sources.map(source => source.id);
-  assert.equal(playerJapanese[0], 'multi-language', 'a measured Japanese track leads the same-language source list');
+  assert.equal(playerJapanese[0], 'multi-language', 'measured multilingual sources lead the same-language source list');
+  assert(playerJapanese.indexOf('fixed-2160') < playerJapanese.indexOf('multi-quality'),
+    'a quality ladder in Hindi is retained as a fallback for a Japanese selection');
   assert(playerJapanese.indexOf('multi-language') < playerJapanese.indexOf('wrong-runtime-multilang'),
-    'runtime-mismatched Japanese remains a fallback behind the verified source');
+    'runtime-mismatched multilingual content remains a fallback behind the verified source');
 
   const lateOption = option('late-upgrade', { qualityOptions: 1, runtimeMatch: false });
   const lateEvidence = option('late-upgrade', {

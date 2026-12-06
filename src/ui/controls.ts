@@ -2659,15 +2659,26 @@ export class PlayerUI {
         this.renderPanelBody();
       }),
     );
-    // Only real, selectable renditions get a row: height-less levels are a
-    // single fixed rendition already covered by "Auto" (never a "0k" row).
+    // Only real renditions get a row: height-less levels are a single fixed
+    // rendition already covered by "Auto" (never a "0k" row). If the engine is
+    // still parsing the manifest, use the backend's measured master ladder as a
+    // temporary menu so a slow child request does not hide known quality choices.
+    const engineLevels = this.player.getQualityLevels().filter(level => level.height > 0);
+    const activeSource = this.player.getSources().find(source => source.id === st.source);
+    const measuredHeights = activeSource?.qualityLabelsUnreliable
+      ? []
+      : [...new Set((activeSource?.qualityLadder ?? [])
+        .filter(height => Number.isFinite(height) && height > 0))].sort((a, b) => b - a);
+    const choices = engineLevels.length
+      ? engineLevels
+      : measuredHeights.map(height => ({ height, label: `${height}p` }));
     const seenHeights = new Set<number>();
-    for (const l of this.player.getQualityLevels()) {
-      if (!l.height || l.height <= 0 || seenHeights.has(l.height)) continue;
-      seenHeights.add(l.height);
+    for (const level of choices) {
+      if (!level.height || level.height <= 0 || seenHeights.has(level.height)) continue;
+      seenHeights.add(level.height);
       this.panelBody.appendChild(
-        this.row(l.label || `${l.height}p`, '', st.qualityMode === String(l.height), () => {
-          this.player.setQuality(l.height);
+        this.row(level.label || `${level.height}p`, '', st.qualityMode === String(level.height), () => {
+          this.player.setQuality(level.height);
           this.renderPanelBody();
         }),
       );
@@ -2693,7 +2704,7 @@ export class PlayerUI {
         this.player.getQualityLevels().map((level) => level.height).filter((height) => height > 0),
       );
       const optionCount = s.id === st.source
-        ? (engineHeights.size || measuredHeights.size)
+        ? new Set([...engineHeights, ...measuredHeights]).size
         : measuredHeights.size;
       const quality = optionCount > 1
         ? `${qualityBadge ? `${qualityBadge} · ` : ''}${optionCount} QUALITIES`

@@ -41,6 +41,7 @@ function getDash(): Promise<typeof import('dashjs').MediaPlayer> {
 import {
   buildTrackList,
   canonLang,
+  extractHlsAudioRenditions,
   ExternalAudioSync,
   languageLabel,
   loadPreferredAudio,
@@ -413,6 +414,9 @@ export class ElfuraPlayer {
   private cues: Cue[] = [];
   private qualityLevels: QualityLevel[] = [];
   private qualityMode = 'auto';
+  /** A measured master ladder may arrive before the engine has selectable levels. */
+  private pendingQualityHeight: number | null = null;
+  private pendingQualitySourceId: string | null = null;
   private effectiveHeight = 0;
   private mediaInfo: TitleMediaInfo | null = null;
   private zoomMode: 'fit' | 'cover' = 'fit';
@@ -1337,11 +1341,24 @@ export class ElfuraPlayer {
     return 0;
   }
 
-  /** 0 = measured multi-language, 1 = real ABR ladder, 2 = known quality, 3 = rest. */
-  private sourcePriorityTier(opt: SourceOption): number {
+  /**
+   * 0 = measured multi-language; 1 = real ABR ladder in the selected language
+   * (or any language when none is selected); 2 = known fixed-quality solo lane;
+   * 3 = the rest. Provider multi-language claims stay in the fallback tier until
+   * their manifest has been measured.
+   */
+  private sourcePriorityTier(opt: SourceOption, preferredLang?: string | null): number {
     if (sourceHasMeasuredMultiLanguage(opt)) return 0;
-    if (sourceHasRealQualityLadder(opt)) return 1;
-    return this.qualityRank(opt) > 0 ? 2 : 3;
+    const hasPreferredLanguage = !!preferredLang && canonLang(preferredLang) !== 'und';
+    const languageTier = this.selectedLanguageTier(opt, preferredLang ? canonLang(preferredLang) : null);
+    if (sourceHasRealQualityLadder(opt) && (!hasPreferredLanguage || languageTier < 2)) return 1;
+
+    const measuredLanguages = [...new Set((opt.availableAudioLangs ?? [])
+      .map(canonLang).filter((lang) => lang !== 'und' && lang !== 'mul'))];
+    const reportedLanguages = reportedSourceLanguages(opt);
+    const providerClaimsMultipleLanguages = reportedLanguages.length > 1;
+    const singleAudio = opt.multiAudio !== true && measuredLanguages.length <= 1 && !providerClaimsMultipleLanguages;
+    return this.qualityRank(opt) > 0 && singleAudio ? 2 : 3;
   }
 
   private selectedLanguageTier(opt: SourceOption, preferredLang: string | null): number {
@@ -1354,6 +1371,20 @@ export class ElfuraPlayer {
     return 2;
   }
 
+  /** Ordering inside one priority class. Fixed-quality solo sources compete on
+   * quality first; other classes use the selected-language evidence first. */
+  private compareWithinSourcePriorityTier(
+    a: SourceOption,
+    b: SourceOption,
+    preferredLang: string | null,
+    tier: number,
+  ): number {
+    const qualityDiff = this.qualityRank(b) - this.qualityRank(a);
+    const languageDiff = this.selectedLanguageTier(a, preferredLang) -
+      this.selectedLanguageTier(b, preferredLang);
+    return tier === 2 ? qualityDiff || languageDiff : languageDiff || qualityDiff;
+  }
+
   private compareSourcePriority(a: SourceOption, b: SourceOption, preferredLang?: string | null): number {
     const failedDiff = Number(this.isCandidateFailed(a)) - Number(this.isCandidateFailed(b));
     if (failedDiff) return failedDiff;
@@ -1364,12 +1395,12 @@ export class ElfuraPlayer {
     if (runtimeDiff) return runtimeDiff;
 
     const lang = canonLang(preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? '');
-    const languageDiff = this.selectedLanguageTier(a, lang) - this.selectedLanguageTier(b, lang);
-    if (languageDiff) return languageDiff;
-    const structureDiff = this.sourcePriorityTier(a) - this.sourcePriorityTier(b);
-    if (structureDiff) return structureDiff;
-    const qualityDiff = this.qualityRank(b) - this.qualityRank(a);
-    if (qualityDiff) return qualityDiff;
+    const priorityTierA = this.sourcePriorityTier(a, lang);
+    const priorityTierB = this.sourcePriorityTier(b, lang);
+    const tierDiff = priorityTierA - priorityTierB;
+    if (tierDiff) return tierDiff;
+    const withinTierDiff = this.compareWithinSourcePriorityTier(a, b, lang, priorityTierA);
+    if (withinTierDiff) return withinTierDiff;
 
     const currentDiff = Number(b.id === this.currentSource?.id) - Number(a.id === this.currentSource?.id);
     if (currentDiff) return currentDiff;
@@ -1465,64 +1496,35 @@ export class ElfuraPlayer {
       this.recordMeasuredLatency(opt, rtt);
 
       let matchedAudioUri: string | null = null;
-      let defaultAudioUri: string | null = null;
-      const discoveredManifestLangs: string[] = [];
-      const audioMediaLines = lines.filter((l) => /^#EXT-X-MEDIA:.*TYPE=AUDIO\b/i.test(l.trim()));
-      for (const al of audioMediaLines) {
-        const langAttr = al.match(/\bLANGUAGE="([^"]*)"/i)?.[1] ?? '';
-        const nameAttr = al.match(/\bNAME="([^"]*)"/i)?.[1] ?? '';
-        const uriAttr = al.match(/\bURI="([^"]*)"/i)?.[1] ?? '';
-        const cLang = canonLang(langAttr) !== 'und' ? canonLang(langAttr) : canonLang(nameAttr);
-        if (cLang !== 'und' && !discoveredManifestLangs.includes(cLang)) {
-          discoveredManifestLangs.push(cLang);
-        }
-        if (uriAttr) {
-          if (!defaultAudioUri) defaultAudioUri = uriAttr;
-          if (/DEFAULT=YES\b/i.test(al)) defaultAudioUri = uriAttr;
-        }
-      }
+      const audioRenditions = extractHlsAudioRenditions(text);
+      const discoveredManifestLangs = [...new Set(audioRenditions
+        .map(track => track.lang)
+        .filter(lang => lang !== 'und'))];
+      const defaultAudioUri = audioRenditions.find(track => track.default && track.uri)?.uri ??
+        audioRenditions.find(track => track.uri)?.uri ?? null;
       if (discoveredManifestLangs.length > 0) {
         this.recordDiscoveredAudioLangs(opt, discoveredManifestLangs);
       }
 
       if (targetLang && targetLang !== 'und') {
         const hasSidecarMatch = (opt.audioTracks ?? []).some((a) => matchScore(targetLang, a.lang) >= 0);
-        if (!hasSidecarMatch) {
-          if (audioMediaLines.length > 0) {
-            let foundInManifest = false;
-            for (const al of audioMediaLines) {
-              const langAttr = al.match(/\bLANGUAGE="([^"]*)"/i)?.[1] ?? '';
-              const nameAttr = al.match(/\bNAME="([^"]*)"/i)?.[1] ?? '';
-              const uriAttr = al.match(/\bURI="([^"]*)"/i)?.[1] ?? '';
-              const candidateCanon = canonLang(langAttr || nameAttr);
-              const nameCanon = canonLang(nameAttr);
-              if (
-                (candidateCanon !== 'und' && matchScore(targetLang, candidateCanon) >= 0) ||
-                (nameCanon !== 'und' && matchScore(targetLang, nameCanon) >= 0)
-              ) {
-                foundInManifest = true;
-                if (uriAttr && !matchedAudioUri) matchedAudioUri = uriAttr;
-                break;
-              }
-            }
-            const hasTaggedAudio = audioMediaLines.some((line) => {
-              const lang = line.match(/\bLANGUAGE="([^"]*)"/i)?.[1] ?? '';
-              const name = line.match(/\bNAME="([^"]*)"/i)?.[1] ?? '';
-              return canonLang(lang) !== 'und' || canonLang(name) !== 'und';
-            });
-            const measuredLanguageMatches = matchScore(targetLang, sourceSingleAudioLang(opt)) >= 0;
-            const reportedLanguageMatches = sourceHasReportedLanguageMatch(opt, targetLang);
-            // Explicit manifest tags win. When audio entries are untagged, a
-            // provider report can still select this source-language lane; it
-            // does not map or synthesize a native engine track.
-            if (!foundInManifest && (hasTaggedAudio || (!measuredLanguageMatches && !reportedLanguageMatches))) {
-              return { ok: false, loadFailed: false, rttMs: rtt, languageRejected: true };
-            }
+        if (!hasSidecarMatch && audioRenditions.length > 0) {
+          const matchingRendition = audioRenditions.find(track => matchScore(targetLang, track.lang) >= 0);
+          if (matchingRendition?.uri) matchedAudioUri = matchingRendition.uri;
+          const foundInManifest = !!matchingRendition;
+          const hasTaggedAudio = audioRenditions.some(track => track.lang !== 'und');
+          const measuredLanguageMatches = matchScore(targetLang, sourceSingleAudioLang(opt)) >= 0;
+          const reportedLanguageMatches = sourceHasReportedLanguageMatch(opt, targetLang);
+          // Explicit manifest tags win. When audio entries are untagged, a
+          // provider report can still select this source-language lane; it
+          // does not map or synthesize a native engine track.
+          if (!foundInManifest && (hasTaggedAudio || (!measuredLanguageMatches && !reportedLanguageMatches))) {
+            return { ok: false, loadFailed: false, rttMs: rtt, languageRejected: true };
           }
-          // No EXT-X-MEDIA language/name is inconclusive, not an explicit
-          // rejection. Keep this candidate eligible for the real HLS/DASH
-          // engine probe, which can discover tracks after parsing the manifest.
         }
+        // No EXT-X-MEDIA language/name is inconclusive, not an explicit
+        // rejection. Keep this candidate eligible for the real HLS/DASH
+        // engine probe, which can discover tracks after parsing the manifest.
       }
 
       // Backend `/api/v1/stream` playlists were already deep-verified (including child playlists)
@@ -1619,9 +1621,7 @@ export class ElfuraPlayer {
       };
 
       batch.forEach((opt, idx) => {
-        const optLanguageTier = this.selectedLanguageTier(opt, targetLang);
-        const optStructureTier = this.sourcePriorityTier(opt);
-        const optQuality = this.qualityRank(opt);
+        const optPriorityTier = this.sourcePriorityTier(opt, targetLang);
         const optConfidence = Number(Boolean(opt.livenessUnverified || opt.animeUnverified));
         const optRuntimeFallback = Number(opt.runtimeMatch === false);
         void this.probeCandidateViaFetch(opt, targetLang, controllers[idx].signal, probeTimeoutMs).then((res) => {
@@ -1642,26 +1642,25 @@ export class ElfuraPlayer {
               if (otherConfidence !== optConfidence) return otherConfidence < optConfidence;
               const otherRuntimeFallback = Number(other.runtimeMatch === false);
               if (otherRuntimeFallback !== optRuntimeFallback) return otherRuntimeFallback < optRuntimeFallback;
-              const otherLanguageTier = this.selectedLanguageTier(other, targetLang);
-              if (otherLanguageTier !== optLanguageTier) return otherLanguageTier < optLanguageTier;
-              return this.sourcePriorityTier(other) < optStructureTier;
+              return this.sourcePriorityTier(other, targetLang) < optPriorityTier;
             });
-            const hasHigherQualityInFlight = batch.some((other, j) =>
-              hasPendingCandidate(other, j) &&
-              Number(Boolean(other.livenessUnverified || other.animeUnverified)) === optConfidence &&
-              Number(other.runtimeMatch === false) === optRuntimeFallback &&
-              this.selectedLanguageTier(other, targetLang) === optLanguageTier &&
-              this.sourcePriorityTier(other) === optStructureTier &&
-              this.qualityRank(other) > optQuality,
-            );
-            // A higher reachability/runtime/audio/layout class must settle
-            // before a lower class can win. Same-class higher quality gets a
-            // small, bounded chance to join.
-            if (pending === 0 || (!hasHigherClassInFlight && !hasHigherQualityInFlight)) {
+            const hasHigherPriorityInFlight = batch.some((other, j) => {
+              if (!hasPendingCandidate(other, j) ||
+                  Number(Boolean(other.livenessUnverified || other.animeUnverified)) !== optConfidence ||
+                  Number(other.runtimeMatch === false) !== optRuntimeFallback) return false;
+              const otherTier = this.sourcePriorityTier(other, targetLang);
+              return otherTier === optPriorityTier &&
+                this.compareWithinSourcePriorityTier(other, opt, targetLang, optPriorityTier) < 0;
+            });
+            // A higher reachability/runtime/source class must settle before a
+            // lower class can win. Within one class, wait only a short bounded
+            // grace for a better language/quality choice so a slow lane cannot
+            // make playback feel stuck.
+            if (pending === 0 || (!hasHigherClassInFlight && !hasHigherPriorityInFlight)) {
               finish();
               return;
             }
-            if (!hasHigherClassInFlight && hasHigherQualityInFlight && !graceTimer) {
+            if (!hasHigherClassInFlight && hasHigherPriorityInFlight && !graceTimer) {
               graceTimer = setTimeout(() => finish(), 25);
             }
           } else {
@@ -2523,7 +2522,8 @@ export class ElfuraPlayer {
     };
 
     // Keep the user's manually selected provider family first; within it, use
-    // the same selected-language/layout/quality hierarchy as the source list.
+    // the same multilingual → selected-language quality ladder → best fixed
+    // single-audio quality hierarchy as the source list.
     const candidates = this.sources
       .filter((s) => !this.isCandidateFailed(s) && !excludeIds.has(s.id) && matchesOrCanCarryLang(s))
       .sort((a, b) =>
@@ -2851,6 +2851,8 @@ export class ElfuraPlayer {
   setQuality(mode: string | number): void {
     const want = String(mode);
     if (want === 'auto' || want === '-1') {
+      this.pendingQualityHeight = null;
+      this.pendingQualitySourceId = null;
       this.qualityMode = 'auto';
       if (this.hls) this.hls.currentLevel = -1;
       else if (this.dash) this.dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
@@ -2858,11 +2860,25 @@ export class ElfuraPlayer {
       return;
     }
     const height = Number(want);
-    if (!Number.isFinite(height)) return;
+    if (!Number.isFinite(height) || height <= 0) return;
+    const selectableLevels = this.qualityLevels.filter(level => level.height > 0);
     const level =
-      this.qualityLevels.find((l) => l.height === height) ??
-      [...this.qualityLevels].sort((a, b) => Math.abs(a.height - height) - Math.abs(b.height - height))[0];
-    if (!level) return;
+      selectableLevels.find((l) => l.height === height) ??
+      [...selectableLevels].sort((a, b) => Math.abs(a.height - height) - Math.abs(b.height - height))[0];
+    if (!level) {
+      const measuredLadder = this.currentSource?.qualityLabelsUnreliable
+        ? []
+        : this.currentSource?.qualityLadder ?? [];
+      if (!selectableLevels.length && measuredLadder.includes(height)) {
+        this.pendingQualityHeight = height;
+        this.pendingQualitySourceId = this.currentSource?.id ?? null;
+        this.qualityMode = String(height);
+        this.emit('qualityChange', { mode: this.qualityMode, effectiveHeight: this.effectiveHeight });
+      }
+      return;
+    }
+    this.pendingQualityHeight = null;
+    this.pendingQualitySourceId = null;
     // Manual selection cuts over immediately: the forward buffer is flushed and
     // re-loaded at the chosen rendition. Fragment-boundary switching (nextLevel /
     // replace=false) was tried and reverted — on fully buffered VOD no further
@@ -2877,6 +2893,28 @@ export class ElfuraPlayer {
     this.qualityMode = String(level.height);
     // The rendered height is updated by the engine switch event, not by the click.
     this.emit('qualityChange', { mode: this.qualityMode, effectiveHeight: this.effectiveHeight });
+  }
+
+  /** Apply a menu choice made from measured master evidence once the engine publishes selectable levels. */
+  private applyPendingQuality(): void {
+    const height = this.pendingQualityHeight;
+    if (height === null) return;
+    if (!this.currentSource || this.currentSource.id !== this.pendingQualitySourceId) {
+      this.pendingQualityHeight = null;
+      this.pendingQualitySourceId = null;
+      if (this.qualityMode === String(height)) this.qualityMode = 'auto';
+      return;
+    }
+    const selectable = this.qualityLevels.filter(level => level.height > 0);
+    if (!selectable.length) return;
+    this.pendingQualityHeight = null;
+    this.pendingQualitySourceId = null;
+    if (!selectable.some(level => level.height === height)) {
+      this.qualityMode = 'auto';
+      this.emit('qualityChange', { mode: 'auto', effectiveHeight: this.effectiveHeight });
+      return;
+    }
+    this.setQuality(height);
   }
 
   async togglePip(): Promise<boolean> {
@@ -3779,6 +3817,7 @@ export class ElfuraPlayer {
         .sort((a, b) => b.height - a.height);
       this.emit('qualityLevels', this.qualityLevels);
       this.applyQualityCap();
+      this.applyPendingQuality();
 
       const probe = this.activeProbe;
       if (probe && this.currentSource?.id === probe.opt.id) {
@@ -3963,6 +4002,7 @@ export class ElfuraPlayer {
       this.mergeNativeAudio(mappedDashAudio);
       this.updateDashQualityLevels(player);
       this.applyQualityCap();
+      this.applyPendingQuality();
 
       player.setTextTrack(-1);
       this.subtitleTracks = [];
