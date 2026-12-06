@@ -20,7 +20,13 @@ import { candidateEvidence, cachedCandidateEvidence, cachedCandidateEvidenceAgeM
 import { durationFits, durationToleranceSec } from './duration.js';
 import { installNetTap, summarizeNet, tapRequests } from './net-tap.js';
 import { createResolverDiscoveryFetch } from './dumb-broker.js';
-import { orderCandidatesForAudioDiscovery, selectPlaybackCandidates, MAX_LISTED_SOURCES, MAX_SEPARATE_DUBS } from './selection.js';
+import {
+    comparePlaybackOptionPriority,
+    orderCandidatesForAudioDiscovery,
+    selectPlaybackCandidates,
+    MAX_LISTED_SOURCES,
+    MAX_SEPARATE_DUBS,
+} from './selection.js';
 // Raised for a 4 GB container (was 256). One row is a resolved title's
 // candidates; 1024 of those is the difference between every viewer in a
 // spike re-resolving the same episode and the first one paying for it.
@@ -1082,7 +1088,8 @@ export class SourceRegistry {
                 counts.set(adapter.id, new Map());
             const seq = (sequences.get(adapter.id) ?? 0) + 1;
             sequences.set(adapter.id, seq);
-            const option = this.sealCandidate(adapter, candidate, seq, counts.get(adapter.id), streamBase);
+            const runtimeMatch = expectedRuntimeSec !== null ? rankHint(candidate.url) === 0 : undefined;
+            const option = this.sealCandidate(adapter, candidate, seq, counts.get(adapter.id), streamBase, runtimeMatch);
             const evidence = candidateEvidence(candidate);
             const duration = evidence?.durationSec ?? null;
             if (!evidence?.alive)
@@ -1146,59 +1153,25 @@ export class SourceRegistry {
                 }
             }
         }
-        // Hierarchy: genuine multi-audio streams (several languages muxed in one
-        // manifest) lead, then multi-quality ABR streams (a real rendition
-        // ladder), then known single-quality streams, and only then streams
-        // whose quality is unknown. Stable within each tier.
-        const qualityTierOf = (o) => {
-            const n = o.qualityLadder?.length ?? o.qualityOptions ?? 0;
-            if (n > 1)
-                return 0;
-            if (n === 1 || (o.quality && o.quality !== 'auto'))
-                return 1;
-            return 2;
-        };
-        if (!params.preferredLang) {
-            uniformOptions.sort((a, b) => Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
-                Number(!!b.animePriority) - Number(!!a.animePriority) ||
-                Number(!!b.multiAudio) - Number(!!a.multiAudio) ||
-                qualityTierOf(a) - qualityTierOf(b));
-        }
-        // When a language is requested, measured matches lead, followed by
-        // selectable provider-reported choices; unknown sources remain fallback.
-        // Quality, size and speed are considered within each language tier.
-        if (params.preferredLang) {
-            const prefCode = normalizeLang(params.preferredLang).code;
-            if (prefCode && prefCode !== 'und') {
-                const prefPrimary = prefCode.split('-')[0];
-                // Manifest/media matches outrank provider-reported source choices;
-                // both are preferable to an unknown language when the viewer asked.
-                const scoreOpt = (opt) => {
-                    const direct = opt.audioLang?.split('-')[0] === prefPrimary;
-                    const multi = !!opt.availableAudioLangs?.some((l) => l.split('-')[0] === prefPrimary);
-                    const reported = !candidateHasMeasuredAudioLanguage(opt) &&
-                        !!opt.reportedAudioLangs?.some((l) => l.split('-')[0] === prefPrimary);
-                    return direct || multi ? 0 : reported ? 1 : 2;
-                };
-                const effectiveSpeedMs = (opt) => {
-                    const base = opt.latencyHintMs ?? 550;
-                    return opt.multiAudio ? base - 65 : base;
-                };
-                // Size is part of this sort, not only of the earlier one. This pass used
-                // to run purely on latency and silently overwrite the size order, which
-                // is how a 400MB stream became primary over a 1376MB one in the same
-                // language. A stream with no measurement sorts below a measured one.
-                const sizeDesc = (opt) => typeof opt.measuredBytes === 'number' && opt.measuredBytes > 0 ? opt.measuredBytes : -1;
-                // Reachability confidence precedes language and quality preference;
-                // unknown candidates remain fallbacks without receiving a language match.
-                uniformOptions.sort((a, b) => Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
-                    scoreOpt(a) - scoreOpt(b) ||
-                    Number(!!b.animePriority) - Number(!!a.animePriority) ||
-                    sizeDesc(b) - sizeDesc(a) ||
-                    qualityTierOf(a) - qualityTierOf(b) ||
-                    effectiveSpeedMs(a) - effectiveSpeedMs(b));
-            }
-        }
+        // Reachability and title correctness remain hard gates. Within those,
+        // selected audio wins first, followed by measured multi-language, a real
+        // multi-quality ladder, the highest known fixed quality, and the rest.
+        // Provider-reported language choices and fixed-quality labels remain
+        // distinct from measured multi-audio tracks and measured ABR ladders.
+        const preferredSortLanguage = params.preferredLang && normalizeLang(params.preferredLang).code !== 'und'
+            ? params.preferredLang
+            : null;
+        const sizeDesc = (opt) => typeof opt.measuredBytes === 'number' && opt.measuredBytes > 0
+            ? opt.measuredBytes
+            : -1;
+        const effectiveSpeedMs = (opt) => opt.latencyHintMs ?? 550;
+        uniformOptions.sort((a, b) =>
+            Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
+            Number(a.runtimeMatch === false) - Number(b.runtimeMatch === false) ||
+            comparePlaybackOptionPriority(a, b, preferredSortLanguage) ||
+            Number(!!b.animePriority) - Number(!!a.animePriority) ||
+            sizeDesc(b) - sizeDesc(a) ||
+            effectiveSpeedMs(a) - effectiveSpeedMs(b));
         const resolveMs = Date.now() - resolveStartedAt;
         if (resolveMs > 8000) {
             console.warn(`[elfura-resolve] SLOW ${resolveMs}ms type=${params.type} tmdb=${params.tmdbId} options=${uniformOptions.length}`);
@@ -1315,7 +1288,7 @@ export class SourceRegistry {
     lateResponseCacheSnapshot() {
         return { ...this.lateResponseStats, size: this.lateResponseCache.size };
     }
-    sealCandidate(adapter, cand, seq, labelCounts, streamBase) {
+    sealCandidate(adapter, cand, seq, labelCounts, streamBase, runtimeMatch) {
         // Source labels carry only source/quality descriptors. Measured codes
         // remain distinct from provider reports; reports are source-level choices
         // only when this candidate has no measured language to use instead.
@@ -1392,6 +1365,7 @@ export class SourceRegistry {
                 ...(proxyOptions.audioLang ? { l: proxyOptions.audioLang } : {}),
             }))}`,
             quality: cand.quality || 'auto',
+            ...(runtimeMatch !== undefined ? { runtimeMatch } : {}),
             ...(cand.qualityLabelsUnreliable ? { qualityLabelsUnreliable: true } : {}),
             ...(cand.qualityLadder?.length ? { qualityLadder: cand.qualityLadder } : {}),
             ...((cand.qualityOptions ?? cand.qualityLadder?.length) !== undefined

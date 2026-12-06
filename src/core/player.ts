@@ -96,13 +96,15 @@ export interface SourceOption {
   quality: string;
   /** Distinct rendition heights (desc) for multi-quality ABR streams. */
   qualityLadder?: number[];
-  /** Number of quality options when known (>1 ranks above single/unknown). */
+  /** Measured quality-option count; not enough by itself to establish a real ladder. */
   qualityOptions?: number;
   qualityLabelsUnreliable?: boolean;
   fingerprint?: string;
   latencyHintMs?: number;
   /** Backend has not confirmed this candidate reachable; it remains a fallback. */
   livenessUnverified?: boolean;
+  /** True only for a measured runtime match; false means unmeasured/mismatched fallback. */
+  runtimeMatch?: boolean;
   /** Backend-confirmed anime lane, with reachable manifest. */
   animePriority?: boolean;
   /** Anime lane not confirmed reachable by the liveness probe. */
@@ -145,6 +147,22 @@ function sourceHasMeasuredAudioLanguage(source: Pick<SourceOption, 'audioLang' |
       const code = lang ? canonLang(lang) : 'und';
       return code !== 'und' && code !== 'mul';
     });
+}
+
+/** Only distinct manifest/media-measured languages qualify as the top source layout. */
+function sourceHasMeasuredMultiLanguage(source: SourceOption): boolean {
+  if (source.multiAudio !== true) return false;
+  const codes = (source.availableAudioLangs ?? [])
+    .map(canonLang)
+    .filter((lang) => lang !== 'und' && lang !== 'mul');
+  return new Set(codes).size > 1;
+}
+
+/** A provider's quality count is not a ladder; require distinct measured heights. */
+function sourceHasRealQualityLadder(source: SourceOption): boolean {
+  if (source.qualityLabelsUnreliable) return false;
+  const heights = (source.qualityLadder ?? []).filter((height) => Number.isFinite(height) && height > 0);
+  return new Set(heights).size > 1;
 }
 
 /** Provider claims stay distinct from measured tracks, but may be source choices when no measured language exists. */
@@ -694,105 +712,26 @@ export class ElfuraPlayer {
   private effectiveSpeedScore(opt: SourceOption): number {
     const fp = opt.fingerprint || opt.id;
     const measured = this.measuredRttByFp.get(fp);
-    if (measured !== undefined) {
-      // Measured live RTT wins directly, with a slight 20ms ABR edge bonus for Multi-Audio CDNs
-      return measured - (opt.multiAudio ? 20 : 0);
-    }
-    const hint = opt.latencyHintMs ?? 480;
-    // Before live measurement, Multi-Audio ABR CDNs get a -65ms priority edge over single-dub hints
-    return hint - (opt.multiAudio ? 65 : 0);
+    return measured ?? opt.latencyHintMs ?? 480;
   }
 
   /**
-   * Dynamically re-ranks sources for the selected language. Compatible
-   * multi-audio sources are a strict tier above direct single-language sources;
-   * measured speed and quality rank candidates within each tier.
+   * Rank sources consistently: preserve verified playback, honor the selected
+   * audio choice, then prefer measured multi-language, a real quality ladder,
+   * highest fixed quality, and finally unknown-quality fallbacks.
    */
   reorderSourcesHierarchy(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
-    const lang = canonLang(
-      preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? '',
-    );
-
-    const tierFor = (s: SourceOption): number => {
-      if (this.isCandidateFailed(s)) return 9;
-      if (lang && lang !== 'und') {
-        if (this.currentSource?.id === s.id && this.desiredAudioLang === lang) return -1;
-        const hasMeasuredOrSidecarMatch = sourceHasMeasuredLanguageMatch(s, lang) ||
-          (s.audioTracks ?? []).some((track) => matchScore(lang, track.lang) >= 0);
-        const hasReportedMatch = sourceHasReportedLanguageMatch(s, lang);
-        const unverified = Boolean(s.livenessUnverified || s.animeUnverified);
-        // Measured/sidecar evidence leads, provider-reported choices stay
-        // selectable just behind it, and unknown lanes remain last.
-        if (hasMeasuredOrSidecarMatch || s.multiAudio) return unverified ? 4 : 0;
-        if (hasReportedMatch) return unverified ? 5 : 1;
-        return unverified ? 6 : 2;
-      }
-      if (s.livenessUnverified || s.animeUnverified) return 4;
-      if (s.multiAudio || s.animePriority) return 0;
-      const c = canonLang(sourceSingleAudioLang(s));
-      if (c === 'und' || c === 'en') return 0;
-      return 1;
-    };
-
-    this.sources.sort((a, b) => {
-      const tDiff = tierFor(a) - tierFor(b);
-      if (tDiff !== 0) return tDiff;
-      const unverifiedDiff = Number(Boolean(a.livenessUnverified || a.animeUnverified)) -
-        Number(Boolean(b.livenessUnverified || b.animeUnverified));
-      if (unverifiedDiff !== 0) return unverifiedDiff;
-      const animeDiff = Number(Boolean(b.animePriority)) - Number(Boolean(a.animePriority));
-      if (animeDiff !== 0) return animeDiff;
-      const multiDiff = Number(Boolean(b.multiAudio)) - Number(Boolean(a.multiAudio));
-      if (multiDiff !== 0) return multiDiff;
-      const qDiff = this.qualityTier(a) - this.qualityTier(b);
-      if (qDiff !== 0) return qDiff;
-      const sDiff = this.effectiveSpeedScore(a) - this.effectiveSpeedScore(b);
-      if (Math.abs(sDiff) > 4) return sDiff;
-      return this.qualityRank(b) - this.qualityRank(a);
-    });
-
+    const lang = preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? null;
+    this.sources.sort((a, b) => this.compareSourcePriority(a, b, lang));
     this.emit('sources', this.sources);
   }
 
   /** Same ranking as {@link reorderSourcesHierarchy}, without the list-reset event. */
   private sortSourcesForDisplay(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
-    const lang = canonLang(preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? '');
-    const tierFor = (s: SourceOption): number => {
-      if (this.isCandidateFailed(s)) return 9;
-      if (lang && lang !== 'und') {
-        if (this.currentSource?.id === s.id && this.desiredAudioLang === lang) return -1;
-        const hasMeasuredOrSidecarMatch = sourceHasMeasuredLanguageMatch(s, lang) ||
-          (s.audioTracks ?? []).some((track) => matchScore(lang, track.lang) >= 0);
-        const hasReportedMatch = sourceHasReportedLanguageMatch(s, lang);
-        const unverified = Boolean(s.livenessUnverified || s.animeUnverified);
-        if (hasMeasuredOrSidecarMatch || s.multiAudio) return unverified ? 4 : 0;
-        if (hasReportedMatch) return unverified ? 5 : 1;
-        return unverified ? 6 : 2;
-      }
-      if (s.livenessUnverified || s.animeUnverified) return 4;
-      if (s.multiAudio || s.animePriority) return 0;
-      const c = canonLang(sourceSingleAudioLang(s));
-      if (c === 'und' || c === 'en') return 0;
-      return 1;
-    };
-    this.sources.sort((a, b) => {
-      const tDiff = tierFor(a) - tierFor(b);
-      if (tDiff !== 0) return tDiff;
-      const unverifiedDiff = Number(Boolean(a.livenessUnverified || a.animeUnverified)) -
-        Number(Boolean(b.livenessUnverified || b.animeUnverified));
-      if (unverifiedDiff !== 0) return unverifiedDiff;
-      const animeDiff = Number(Boolean(b.animePriority)) - Number(Boolean(a.animePriority));
-      if (animeDiff !== 0) return animeDiff;
-      const multiDiff = Number(Boolean(b.multiAudio)) - Number(Boolean(a.multiAudio));
-      if (multiDiff !== 0) return multiDiff;
-      const qDiff = this.qualityTier(a) - this.qualityTier(b);
-      if (qDiff !== 0) return qDiff;
-      const sDiff = this.effectiveSpeedScore(a) - this.effectiveSpeedScore(b);
-      if (Math.abs(sDiff) > 4) return sDiff;
-      return this.qualityRank(b) - this.qualityRank(a);
-    });
+    const lang = preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? null;
+    this.sources.sort((a, b) => this.compareSourcePriority(a, b, lang));
   }
 
   /** Find a measured/sidecar language match safe to open without another probe. */
@@ -820,6 +759,36 @@ export class ElfuraPlayer {
       existing.animePriority = true;
       delete existing.animeUnverified;
       changed = true;
+    }
+    if (candidate.runtimeMatch === true && existing.runtimeMatch !== true) {
+      existing.runtimeMatch = true;
+      changed = true;
+    } else if (candidate.runtimeMatch === false && existing.runtimeMatch === undefined) {
+      existing.runtimeMatch = false;
+      changed = true;
+    }
+    if (candidate.qualityLabelsUnreliable === true && existing.qualityLabelsUnreliable !== true) {
+      existing.qualityLabelsUnreliable = true;
+      delete existing.qualityLadder;
+      changed = true;
+    }
+    if (candidate.qualityOptions !== undefined) {
+      if (existing.qualityOptions !== candidate.qualityOptions) {
+        existing.qualityOptions = candidate.qualityOptions;
+        changed = true;
+      }
+      if (!candidate.qualityLadder?.length && existing.qualityLadder?.length) {
+        delete existing.qualityLadder;
+        changed = true;
+      }
+    }
+    if (candidate.qualityLadder?.length && !existing.qualityLabelsUnreliable) {
+      const ladder = [...new Set(candidate.qualityLadder.filter(height => Number.isFinite(height) && height > 0))]
+        .sort((a, b) => b - a);
+      if (ladder.length && JSON.stringify(existing.qualityLadder ?? []) !== JSON.stringify(ladder)) {
+        existing.qualityLadder = ladder;
+        changed = true;
+      }
     }
     const candidateHasMeasuredLayout = candidate.audioLang !== undefined ||
       candidate.availableAudioLangs !== undefined || candidate.multiAudio === true;
@@ -1012,9 +981,7 @@ export class ElfuraPlayer {
           if (nothingPlaying) {
             const next = [...pushedOptions]
               .filter(option => !this.isCandidateFailed(option))
-              .sort((a, b) =>
-                Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
-                Number(!!b.multiAudio) - Number(!!a.multiAudio))[0];
+              .sort((a, b) => this.compareSourcePriority(a, b, this.desiredAudioLang))[0];
             if (next) {
               this.attemptPulseAt = Date.now();
               void this.activateSourceOption(next, false);
@@ -1254,27 +1221,65 @@ export class ElfuraPlayer {
     return dashHevcDefinitelyUnsupported(manifest, mime => this.supportsMimeType(mime, 'mse'));
   }
 
-  /** 0 = multi-quality ABR ladder, 1 = known single quality, 2 = unknown quality. */
-  private qualityTier(opt: SourceOption): number {
-    // A declared ladder's real height count wins over any options counter.
-    const n = opt.qualityLadder?.length ?? opt.qualityOptions ?? 0;
-    if (n > 1) return 0;
-    if (n === 1 || (opt.quality && opt.quality !== 'auto')) return 1;
+  /** Highest measured rendition or explicitly labelled fixed quality; auto/unknown has no rank. */
+  private qualityRank(opt: SourceOption): number {
+    if (opt.qualityLabelsUnreliable) return 0;
+    const heights = (opt.qualityLadder ?? []).filter((height) => Number.isFinite(height) && height > 0);
+    if (heights.length) return Math.max(...heights);
+    const label = (opt.quality || '').trim().toLowerCase();
+    if (!label || label === 'auto') return 0;
+    if (label.includes('8k') || label.includes('4320')) return 4320;
+    if (label.includes('4k') || label.includes('2160')) return 2160;
+    for (const height of [1440, 1080, 960, 720, 576, 540, 480, 360, 240]) {
+      if (label.includes(String(height))) return height;
+    }
+    return 0;
+  }
+
+  /** 0 = measured multi-language, 1 = real ABR ladder, 2 = known quality, 3 = rest. */
+  private sourcePriorityTier(opt: SourceOption): number {
+    if (sourceHasMeasuredMultiLanguage(opt)) return 0;
+    if (sourceHasRealQualityLadder(opt)) return 1;
+    return this.qualityRank(opt) > 0 ? 2 : 3;
+  }
+
+  private selectedLanguageTier(opt: SourceOption, preferredLang: string | null): number {
+    const lang = preferredLang ? canonLang(preferredLang) : 'und';
+    if (!lang || lang === 'und') return 0;
+    const measuredMatch = sourceHasMeasuredLanguageMatch(opt, lang) ||
+      (opt.audioTracks ?? []).some((track) => matchScore(lang, track.lang) >= 0);
+    if (measuredMatch) return 0;
+    if (sourceHasReportedLanguageMatch(opt, lang)) return 1;
     return 2;
   }
 
-  private qualityRank(opt: SourceOption): number {
-    const q = (opt.quality || '').toLowerCase();
-    let res = 720;
-    if (q.includes('4k') || q.includes('2160')) res = 2160;
-    else if (q.includes('1440')) res = 1440;
-    else if (q.includes('1080')) res = 1080;
-    else if (q.includes('720')) res = 720;
-    else if (q.includes('480')) res = 480;
-    else if (q.includes('360')) res = 360;
-    else if (q === 'auto') res = 960;
-    // A real multi-quality ladder outranks any fixed rendition at the same tier.
-    return res + (opt.multiAudio ? 250 : 0) + (this.qualityTier(opt) === 0 ? 180 : 0);
+  private compareSourcePriority(a: SourceOption, b: SourceOption, preferredLang?: string | null): number {
+    const failedDiff = Number(this.isCandidateFailed(a)) - Number(this.isCandidateFailed(b));
+    if (failedDiff) return failedDiff;
+    const unverifiedDiff = Number(Boolean(a.livenessUnverified || a.animeUnverified)) -
+      Number(Boolean(b.livenessUnverified || b.animeUnverified));
+    if (unverifiedDiff) return unverifiedDiff;
+    const runtimeDiff = Number(a.runtimeMatch === false) - Number(b.runtimeMatch === false);
+    if (runtimeDiff) return runtimeDiff;
+
+    const lang = canonLang(preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? '');
+    const languageDiff = this.selectedLanguageTier(a, lang) - this.selectedLanguageTier(b, lang);
+    if (languageDiff) return languageDiff;
+    const structureDiff = this.sourcePriorityTier(a) - this.sourcePriorityTier(b);
+    if (structureDiff) return structureDiff;
+    const qualityDiff = this.qualityRank(b) - this.qualityRank(a);
+    if (qualityDiff) return qualityDiff;
+
+    const currentDiff = Number(b.id === this.currentSource?.id) - Number(a.id === this.currentSource?.id);
+    if (currentDiff) return currentDiff;
+    const animeDiff = Number(Boolean(b.animePriority)) - Number(Boolean(a.animePriority));
+    if (animeDiff) return animeDiff;
+    const bytesA = typeof a.measuredBytes === 'number' && a.measuredBytes > 0 ? a.measuredBytes : -1;
+    const bytesB = typeof b.measuredBytes === 'number' && b.measuredBytes > 0 ? b.measuredBytes : -1;
+    const sizeDiff = bytesB - bytesA;
+    if (sizeDiff) return sizeDiff;
+    const speedDiff = this.effectiveSpeedScore(a) - this.effectiveSpeedScore(b);
+    return Math.abs(speedDiff) > 4 ? speedDiff : 0;
   }
 
   /**
@@ -1469,9 +1474,9 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Concurrently races candidates. Multi-audio responses win their class first;
-   * direct streams cannot abort an unanswered multi-audio probe merely by being
-   * faster. Quality receives only a short 25ms tie-break inside each class.
+   * Race candidates without letting a lower source class abort a preferred
+   * audio/layout probe. Within one class, the highest known quality gets a
+   * short grace window before a faster lower-quality stream can win.
    */
   private async raceCandidatesBatch(
     batch: SourceOption[],
@@ -1483,7 +1488,7 @@ export class ElfuraPlayer {
     const controllers = batch.map(() => new AbortController());
     const failed: SourceOption[] = [];
     const rejected: SourceOption[] = [];
-    const successes: { opt: SourceOption; rttMs: number; rank: number }[] = [];
+    const successes: { opt: SourceOption; rttMs: number }[] = [];
     let pending = batch.length;
     let settled = false;
     let graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1491,15 +1496,10 @@ export class ElfuraPlayer {
     return new Promise((resolve) => {
       const rankSuccesses = (): SourceOption[] => {
         if (!successes.length) return [];
-        successes.sort((a, b) => {
-          // Multi-audio is a strict product priority; speed ranks candidates within each class.
-          const multiDiff = Number(Boolean(b.opt.multiAudio)) - Number(Boolean(a.opt.multiAudio));
-          if (multiDiff !== 0) return multiDiff;
-          const rttGap = a.rttMs - b.rttMs;
-          if (Math.abs(rttGap) > 30) return rttGap;
-          return b.rank - a.rank || rttGap;
-        });
-        return successes.map((s) => s.opt);
+        successes.sort((a, b) =>
+          this.compareSourcePriority(a.opt, b.opt, targetLang) || a.rttMs - b.rttMs,
+        );
+        return successes.map((success) => success.opt);
       };
 
       const finish = () => {
@@ -1518,44 +1518,49 @@ export class ElfuraPlayer {
       };
 
       batch.forEach((opt, idx) => {
-        const optRank = this.qualityRank(opt);
+        const optLanguageTier = this.selectedLanguageTier(opt, targetLang);
+        const optStructureTier = this.sourcePriorityTier(opt);
+        const optQuality = this.qualityRank(opt);
+        const optConfidence = Number(Boolean(opt.livenessUnverified || opt.animeUnverified));
+        const optRuntimeFallback = Number(opt.runtimeMatch === false);
         void this.probeCandidateViaFetch(opt, targetLang, controllers[idx].signal, probeTimeoutMs).then((res) => {
           pending--;
           if (settled) return;
 
           if (res.ok) {
-            successes.push({ opt, rttMs: res.rttMs, rank: optRank });
-            // If this winner is already >= 960 rank (1080p / Auto / Multi-Audio), settle in 0ms!
-            // Only wait 25ms if a low-res (<720p) stream beat a still-in-flight HD/Multi-Audio stream.
-            const isFastHdOrMulti = optRank >= 960;
-            const hasMultiInFlight =
-              !opt.multiAudio &&
-              batch.some(
-                (other, j) =>
-                  j !== idx &&
-                  other.multiAudio &&
-                  !controllers[j].signal.aborted &&
-                  !failed.includes(other) &&
-                  !rejected.includes(other) &&
-                  !successes.some((s) => s.opt.id === other.id),
-              );
-            const hasHigherInFlight =
-              !isFastHdOrMulti &&
-              batch.some(
-                (other, j) =>
-                  j !== idx &&
-                  !controllers[j].signal.aborted &&
-                  this.qualityRank(other) > optRank &&
-                  !failed.includes(other) &&
-                  !successes.some((s) => s.opt.id === other.id),
-              );
-            // Never let a single-language result abort a compatible multi-audio
-            // probe merely because the single-language manifest answered first.
-            if (pending === 0 || (!hasMultiInFlight && !hasHigherInFlight)) {
+            successes.push({ opt, rttMs: res.rttMs });
+            const hasPendingCandidate = (other: SourceOption, j: number) =>
+              j !== idx &&
+              !controllers[j].signal.aborted &&
+              !failed.includes(other) &&
+              !rejected.includes(other) &&
+              !successes.some((success) => success.opt.id === other.id);
+            const hasHigherClassInFlight = batch.some((other, j) => {
+              if (!hasPendingCandidate(other, j)) return false;
+              const otherConfidence = Number(Boolean(other.livenessUnverified || other.animeUnverified));
+              if (otherConfidence !== optConfidence) return otherConfidence < optConfidence;
+              const otherRuntimeFallback = Number(other.runtimeMatch === false);
+              if (otherRuntimeFallback !== optRuntimeFallback) return otherRuntimeFallback < optRuntimeFallback;
+              const otherLanguageTier = this.selectedLanguageTier(other, targetLang);
+              if (otherLanguageTier !== optLanguageTier) return otherLanguageTier < optLanguageTier;
+              return this.sourcePriorityTier(other) < optStructureTier;
+            });
+            const hasHigherQualityInFlight = batch.some((other, j) =>
+              hasPendingCandidate(other, j) &&
+              Number(Boolean(other.livenessUnverified || other.animeUnverified)) === optConfidence &&
+              Number(other.runtimeMatch === false) === optRuntimeFallback &&
+              this.selectedLanguageTier(other, targetLang) === optLanguageTier &&
+              this.sourcePriorityTier(other) === optStructureTier &&
+              this.qualityRank(other) > optQuality,
+            );
+            // A higher reachability/runtime/audio/layout class must settle
+            // before a lower class can win. Same-class higher quality gets a
+            // small, bounded chance to join.
+            if (pending === 0 || (!hasHigherClassInFlight && !hasHigherQualityInFlight)) {
               finish();
               return;
             }
-            if (!hasMultiInFlight && !graceTimer) {
+            if (!hasHigherClassInFlight && hasHigherQualityInFlight && !graceTimer) {
               graceTimer = setTimeout(() => finish(), 25);
             }
           } else {
@@ -2369,16 +2374,14 @@ export class ElfuraPlayer {
       return false;
     };
 
-    // Multi-audio candidates always precede direct single-language streams.
+    // Keep the user's manually selected provider family first; within it, use
+    // the same selected-language/layout/quality hierarchy as the source list.
     const candidates = this.sources
       .filter((s) => !this.isCandidateFailed(s) && !excludeIds.has(s.id) && matchesOrCanCarryLang(s))
-      .sort(
-        (a, b) =>
-          Number(Boolean(this.manualSourceGroup && b.sourceId === this.manualSourceGroup)) -
-            Number(Boolean(this.manualSourceGroup && a.sourceId === this.manualSourceGroup)) ||
-          Number(Boolean(b.multiAudio)) - Number(Boolean(a.multiAudio)) ||
-          this.effectiveSpeedScore(a) - this.effectiveSpeedScore(b) ||
-          this.qualityRank(b) - this.qualityRank(a),
+      .sort((a, b) =>
+        Number(Boolean(this.manualSourceGroup && b.sourceId === this.manualSourceGroup)) -
+          Number(Boolean(this.manualSourceGroup && a.sourceId === this.manualSourceGroup)) ||
+        this.compareSourcePriority(a, b, targetLang),
       );
 
     if (candidates.length > 0) {
@@ -4120,27 +4123,15 @@ export class ElfuraPlayer {
       // just one row. Try its remaining options before crossing to another one.
       const selectedManualGroup = this.currentSource?.sourceId === this.manualSourceGroup
         ? this.manualSourceGroup : null;
-      // Once the language gauntlet dead-ends, plain failover takes over — but
-      // the requested language still leads: lanes most likely to carry it rank
-      // first (multi-audio, then labelled/claimed carriers), so the viewer gets
-      // Hindi where it exists instead of an arbitrary fast lane.
+      // After a requested-language search dead-ends, keep that choice first
+      // where evidence allows, then use the same measured layout/quality order.
       const lang = this.desiredAudioLang;
-      const langRank = lang
-        ? (s: SourceOption): number => {
-            if (s.multiAudio) return 0;
-            if (sourceHasMeasuredLanguageMatch(s, lang)) return 1;
-            if (sourceHasReportedLanguageMatch(s, lang)) return 3;
-            return 5;
-          }
-        : null;
       const manualRank = (s: SourceOption): number =>
         selectedManualGroup
           ? Number(s.sourceId === selectedManualGroup)
           : Number(s.sourceId === this.currentSource?.sourceId);
       ordered.sort((a, b) =>
-        manualRank(b) - manualRank(a) ||
-        (langRank ? langRank(a) - langRank(b) : 0) ||
-        (a.latencyHintMs ?? 600) - (b.latencyHintMs ?? 600));
+        manualRank(b) - manualRank(a) || this.compareSourcePriority(a, b, lang));
       const next = ordered[0];
       if (selectedManualGroup && next?.sourceId !== selectedManualGroup) this.manualSourceGroup = null;
       if (!next) {

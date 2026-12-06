@@ -57,7 +57,7 @@ export interface LivenessProbeOutcome {
   manifestVideoVariants?: number;
   /** Distinct rendition heights (desc) for multi-quality ABR streams. */
   qualityLadder?: number[];
-  /** Number of quality options when known (1 = single fixed quality). */
+  /** Measured quality-option count; it does not establish a multi-quality ladder by itself. */
   qualityOptions?: number;
   /** Total runtime of the stream when it can be measured from a VOD playlist. */
   durationSec?: number;
@@ -165,6 +165,7 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
   const measured = candidate.measuredThisRequest;
   const remembered = cachedCandidateEvidence(candidate);
   if (!measured) return remembered;
+  const hasCurrentQualityEvidence = measured.qualityOptions !== undefined || measured.qualityLadder !== undefined;
   return {
     alive: measured.alive,
     confirmedDead: measured.confirmedDead ?? !measured.alive,
@@ -190,7 +191,16 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
       : remembered?.manifestVideoVariants !== undefined
         ? { manifestVideoVariants: remembered.manifestVideoVariants }
         : {}),
-    ...(remembered?.qualityLadder !== undefined ? { qualityLadder: remembered.qualityLadder } : {}),
+    ...(measured.qualityLadder !== undefined
+      ? { qualityLadder: measured.qualityLadder }
+      : !hasCurrentQualityEvidence && remembered?.qualityLadder !== undefined
+        ? { qualityLadder: remembered.qualityLadder }
+        : {}),
+    ...(measured.qualityOptions !== undefined
+      ? { qualityOptions: measured.qualityOptions }
+      : !hasCurrentQualityEvidence && remembered?.qualityOptions !== undefined
+        ? { qualityOptions: remembered.qualityOptions }
+        : {}),
   };
 }
 
@@ -907,6 +917,7 @@ export async function verifyAndFilterCandidatesDetailed(
       };
     }
 
+    const hasQualityMeasurement = outcome.qualityOptions !== undefined || outcome.qualityLadder !== undefined;
     // Carry what was just measured with the candidate so ranking works with no
     // cache at all (see RawStreamCandidate.measuredThisRequest).
     return {
@@ -920,6 +931,8 @@ export async function verifyAndFilterCandidatesDetailed(
         ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
         ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),
         ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
+        ...(hasQualityMeasurement && updated.qualityLadder?.length ? { qualityLadder: updated.qualityLadder } : {}),
+        ...(hasQualityMeasurement && updated.qualityOptions !== undefined ? { qualityOptions: updated.qualityOptions } : {}),
       },
     };
   };

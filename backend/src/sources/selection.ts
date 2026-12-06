@@ -18,6 +18,80 @@ export const MAX_LISTED_SOURCES = 500;
 export const MAX_SINGLE_TRACK_FALLBACKS = MAX_LISTED_SOURCES;
 export const MAX_SEPARATE_DUBS = 24;
 
+export interface PlaybackPriorityOption {
+  audioLang?: string;
+  availableAudioLangs?: string[];
+  reportedAudioLangs?: string[];
+  multiAudio?: boolean;
+  quality?: string;
+  qualityLadder?: number[];
+  qualityLabelsUnreliable?: boolean;
+}
+
+function measuredLanguageCodes(option: PlaybackPriorityOption): string[] {
+  return [...new Set([option.audioLang, ...(option.availableAudioLangs ?? [])]
+    .filter((language): language is string => typeof language === 'string')
+    .map(language => normalizeLang(language).code)
+    .filter(language => language !== 'und' && language !== 'mul'))];
+}
+
+/** Only a manifest-measured language set qualifies as a multi-language source tier. */
+export function isMeasuredMultiLanguageOption(option: PlaybackPriorityOption): boolean {
+  return option.multiAudio === true && new Set(measuredLanguageCodes(option)).size > 1;
+}
+
+/** The source must have a real, distinct-height ladder; provider counts/labels are insufficient. */
+export function hasRealQualityLadder(option: PlaybackPriorityOption): boolean {
+  if (option.qualityLabelsUnreliable) return false;
+  const heights = (option.qualityLadder ?? []).filter(height => Number.isFinite(height) && height > 0);
+  return new Set(heights).size > 1;
+}
+
+/** Highest measured ladder height or an explicitly labelled fixed quality; unknown/auto is zero. */
+export function playbackQualityRank(option: PlaybackPriorityOption): number {
+  if (option.qualityLabelsUnreliable) return 0;
+  const heights = (option.qualityLadder ?? []).filter(height => Number.isFinite(height) && height > 0);
+  if (heights.length) return Math.max(...heights);
+  const label = String(option.quality ?? '').trim().toLowerCase();
+  if (!label || label === 'auto') return 0;
+  if (label.includes('8k') || label.includes('4320')) return 4320;
+  if (label.includes('4k') || label.includes('2160')) return 2160;
+  for (const height of [1440, 1080, 960, 720, 576, 540, 480, 360, 240]) {
+    if (label.includes(String(height))) return height;
+  }
+  return 0;
+}
+
+/** 0 = measured multi-language, 1 = real multi-quality, 2 = known fixed quality, 3 = rest. */
+export function playbackOptionTier(option: PlaybackPriorityOption): number {
+  if (isMeasuredMultiLanguageOption(option)) return 0;
+  if (hasRealQualityLadder(option)) return 1;
+  return playbackQualityRank(option) > 0 ? 2 : 3;
+}
+
+/** The viewer's selected language takes precedence; measured tracks outrank provider-reported source choices. */
+export function playbackLanguageTier(option: PlaybackPriorityOption, preferredLang?: string | null): number {
+  const preferred = preferredLang ? normalizeLang(preferredLang).code : 'und';
+  if (preferred === 'und') return 0;
+  const wantedBase = preferred.split('-')[0];
+  const measured = measuredLanguageCodes(option);
+  if (measured.some(language => language.split('-')[0] === wantedBase)) return 0;
+  if (!measured.length && (option.reportedAudioLangs ?? []).some(language =>
+    normalizeLang(language).code.split('-')[0] === wantedBase)) return 1;
+  return 2;
+}
+
+/** Shared backend ordering: selected audio, measured layout, then actual/fixed quality. */
+export function comparePlaybackOptionPriority(
+  a: PlaybackPriorityOption,
+  b: PlaybackPriorityOption,
+  preferredLang?: string | null,
+): number {
+  return playbackLanguageTier(a, preferredLang) - playbackLanguageTier(b, preferredLang) ||
+    playbackOptionTier(a) - playbackOptionTier(b) ||
+    playbackQualityRank(b) - playbackQualityRank(a);
+}
+
 function isAudioDiscoveryHint(candidate: RawStreamCandidate): boolean {
   return candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true ||
     candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1 ||
@@ -164,6 +238,8 @@ export function selectPlaybackCandidates(
         claimedAudioLang: undefined,
         claimedAudioLangs: undefined,
         reportedAudioLangs: undefined,
+        qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
+        qualityOptions: evidence?.qualityOptions,
         audioLabel: undefined,
         audioLayoutHint: undefined,
       };
@@ -189,6 +265,8 @@ export function selectPlaybackCandidates(
         claimedAudioLang: undefined,
         claimedAudioLangs: undefined,
         reportedAudioLangs,
+        qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
+        qualityOptions: evidence?.qualityOptions,
         audioLabel: undefined,
         audioLayoutHint: undefined,
       },
@@ -199,33 +277,17 @@ export function selectPlaybackCandidates(
       tier: rankHint ? rankHint(c.url) : 0,
     });
   }
-  const preferred = preferredLang ? normalizeLang(preferredLang).code : 'und';
-  // Compute once per lane; the old version ran this inside the comparator,
-  // paying the normalization work O(n log n) times per resolve. Measured
-  // matches rank first, reported source-language choices next, then unknowns.
-  const languageMatchTier = new Map<object, number>();
-  const matchTier = (item: typeof single[number]): number => {
-    const hit = languageMatchTier.get(item);
-    if (hit !== undefined) return hit;
-    let value = 2;
-    if (preferred !== 'und') {
-      const preferredBase = preferred.split('-')[0];
-      const measured = [
-        singleAudioLanguage(item.candidate),
-        ...(item.candidate.availableAudioLangs ?? []),
-      ].some(lang => lang && normalizeLang(lang).code.split('-')[0] === preferredBase);
-      const reported = !measured && (item.candidate.reportedAudioLangs ?? []).some(lang =>
-        normalizeLang(lang).code.split('-')[0] === preferredBase);
-      value = measured ? 0 : reported ? 1 : 2;
-    }
-    languageMatchTier.set(item, value);
-    return value;
-  };
-  // Correctness before speed: a duration-verified lane outranks an unmeasured
-  // one, and latency only decides between lanes of equal standing. Provider
-  // reports are selectable evidence for the source path, but remain below a
-  // manifest/media-measured match.
-  single.sort((a,b)=>Number(b.alive)-Number(a.alive)||matchTier(a)-matchTier(b)||a.tier-b.tier||a.latency-b.latency||a.order-b.order);
+  const preferred = preferredLang ? normalizeLang(preferredLang).code : null;
+  // Correctness and liveness precede presentation priority. Within those hard
+  // gates, the selected language leads; measured multi-language, real ABR, and
+  // the highest known fixed quality then follow in that order.
+  single.sort((a, b) =>
+    Number(b.alive) - Number(a.alive) ||
+    a.tier - b.tier ||
+    comparePlaybackOptionPriority(a.candidate, b.candidate, preferred) ||
+    a.latency - b.latency ||
+    a.order - b.order,
+  );
   const ordinarySingle = single.filter(item => !item.candidate.audioVariant);
   const ordered: typeof single = [];
   const orderedSet = new Set<typeof single[number]>();
@@ -293,8 +355,21 @@ export function selectPlaybackCandidates(
   // Variant-labelled streams remain independent source choices, not synthetic
   // audio tracks. Their source-mode label does not rank or select a language.
   const separateVariants = single.filter(item => !!item.candidate.audioVariant);
-  // A parsed HLS master can preserve measured language data even when a child
-  // playlist timed out. Keep such fallbacks behind fully reachable candidates.
-  return [...multi, ...selected, ...unverifiedMulti, ...separateVariants]
-    .map(({ adapter, candidate }) => ({ adapter, candidate }));
+  // Emit one consistent ranking across the verified multilingual set, ordinary
+  // source versions, and unverified fallbacks. Provider reports remain source
+  // choices; they never become measured multi-audio or quality-ladder evidence.
+  const finalEntries = [...multi, ...selected, ...unverifiedMulti, ...separateVariants];
+  const stableOrder = new Map(finalEntries.map((entry, index) => [entry, index]));
+  const evidenceOf = (entry: CandidateEntry) => candidateEvidence(entry.candidate);
+  const correctnessTier = (entry: CandidateEntry) => rankHint?.(entry.candidate.url) ?? 0;
+  const latencyOf = (entry: CandidateEntry) =>
+    evidenceOf(entry)?.rttMs ?? entry.candidate.latencyMs ?? Number.POSITIVE_INFINITY;
+  finalEntries.sort((a, b) =>
+    Number(!evidenceOf(a)?.alive) - Number(!evidenceOf(b)?.alive) ||
+    correctnessTier(a) - correctnessTier(b) ||
+    comparePlaybackOptionPriority(a.candidate, b.candidate, preferred) ||
+    latencyOf(a) - latencyOf(b) ||
+    (stableOrder.get(a) ?? 0) - (stableOrder.get(b) ?? 0),
+  );
+  return finalEntries.map(({ adapter, candidate }) => ({ adapter, candidate }));
 }
