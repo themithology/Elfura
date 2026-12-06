@@ -244,7 +244,9 @@ async function qualifyVidboltMp4Fixture({ type, tmdbId, title, year, season, epi
   const adapter = createMultimoviesAdapter({
     enabled: () => true,
     fetchImpl: fetchFixture,
-    getStreams: getMultimoviesProviderStreams,
+    // Keep optional wreq-js browser traffic behind the fixture's injected fetch;
+    // otherwise network-enabled CI runners can leak live Vidrift streams into this offline test.
+    getStreams: (meta, options) => getMultimoviesProviderStreams(meta, { ...options, browserFetch: null }),
   });
   const result = await adapter.resolve({
     type,

@@ -737,7 +737,11 @@ function mmBrowserFetchText(url, headers, opts) {
     },
     headers || {}
   );
-  return mmBrowserFetch().then(function (browserFetch) {
+  var requestContext = NAMA_REQUEST_CONTEXT.getStore();
+  var browserFetchPromise = requestContext && requestContext.browserFetch !== undefined
+    ? Promise.resolve(requestContext.browserFetch)
+    : mmBrowserFetch();
+  return browserFetchPromise.then(function (browserFetch) {
     var plain = function () {
       return namaFetchText(url, { headers: h, method: opts.method, body: opts.body }).then(function (text) {
         return { url: url, text: text };
@@ -1719,7 +1723,11 @@ export function getStreams(meta, options) {
     tmdbId: String(meta.tmdbId),
     altTitles: Array.isArray(meta.altTitles) ? meta.altTitles.slice(0, 3) : [],
   });
-  return NAMA_REQUEST_CONTEXT.run({ fetchImpl: options.fetchImpl, diag: options.diag }, function () {
+  return NAMA_REQUEST_CONTEXT.run({
+    fetchImpl: options.fetchImpl,
+    browserFetch: options.browserFetch,
+    diag: options.diag,
+  }, function () {
     return getStreamsForMeta(providerMeta);
   }).then(function (streams) {
     namaDiag({ stage: "get-streams-final", streams: (streams || []).length });
