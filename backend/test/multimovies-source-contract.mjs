@@ -31,10 +31,31 @@ const exactIdFallbacks = [
   { name: 'Filmu', url: 'https://embed.filmu.in/movie/27205' },
   { name: 'VidBolt direct', url: 'https://vidbolt.xyz/movie/27205' },
 ];
+const interstellarIdentity = { type: 'movie', tmdbId: '27205', season: 1, episode: 1 };
 assert.deepEqual(
-  mergeMissingKnownExtractors(partialExactServerList, exactIdFallbacks).map(server => server.name),
+  mergeMissingKnownExtractors(partialExactServerList, exactIdFallbacks, interstellarIdentity).map(server => server.name),
   ['Nexus', 'VidBolt', 'Vidrift', 'VIDOUT', 'Filmu'],
   'a confirmed exact-ID page may advertise a partial server set; fill missing known extractors without duplicating hosts',
+);
+const nonExactVidoutPage = [
+  ...partialExactServerList,
+  { name: 'VIDOUT search link', url: 'https://vidout.pages.dev/watch/interstellar' },
+];
+assert.deepEqual(
+  mergeMissingKnownExtractors(nonExactVidoutPage, exactIdFallbacks, interstellarIdentity).map(server => server.name),
+  ['Nexus', 'VidBolt', 'VIDOUT search link', 'Vidrift', 'VIDOUT', 'Filmu'],
+  'a same-host title/search link does not suppress the provider’s direct TMDB-ID extractor route',
+);
+const narutoEpisodeIdentity = { type: 'tv', tmdbId: '46260', season: 1, episode: 1 };
+const wrongEpisodeServer = [{ name: 'VidBolt S1E2', url: 'https://vidbolt.xyz/tv/46260/1/2' }];
+const narutoEpisodeFallbacks = [
+  { name: 'Nexus S1E1', url: 'https://www.moviesnexus.fun/tv/46260/1/1' },
+  { name: 'VidBolt S1E1', url: 'https://vidbolt.xyz/tv/46260/1/1' },
+];
+assert.deepEqual(
+  mergeMissingKnownExtractors(wrongEpisodeServer, narutoEpisodeFallbacks, narutoEpisodeIdentity).map(server => server.name),
+  ['VidBolt S1E2', 'Nexus S1E1', 'VidBolt S1E1'],
+  'an extractor link for another episode does not suppress the exact requested episode route',
 );
 
 const providerSource = await fs.readFile(new URL('../src/sources/multimovies-provider.ts', import.meta.url), 'utf8');

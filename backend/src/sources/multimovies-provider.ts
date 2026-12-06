@@ -1473,15 +1473,52 @@ function mmDirectServers(meta) {
   ];
 }
 
+function mmServerMatchesMeta(server, meta) {
+  var raw = String((server && server.url) || "");
+  var url;
+  try { url = new URL(raw); } catch (_) { return false; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+  var segments = url.pathname.split("/").filter(Boolean).map(function (part) {
+    try { return decodeURIComponent(part).toLowerCase(); } catch (_) { return part.toLowerCase(); }
+  });
+  var id = String(meta.tmdbId).toLowerCase();
+  for (var i = 0; i < segments.length; i++) {
+    if (segments[i] !== id) continue;
+    if (meta.type === "movie") {
+      if (segments[i - 1] === "movie" || segments[i - 1] === "movies") return true;
+      continue;
+    }
+    var season = String(meta.season);
+    var episode = String(meta.episode);
+    if (segments[i + 1] === season && segments[i + 2] === episode) return true;
+    if (segments[i + 1] === "s" + season && segments[i + 2] === "e" + episode) return true;
+    if (segments[i + 1] === "season" && segments[i + 2] === season &&
+        segments[i + 3] === "episode" && segments[i + 4] === episode) return true;
+  }
+  var queryId = ["id", "tmdb", "tmdbid", "tmdb_id"].map(function (key) {
+    return url.searchParams.get(key);
+  }).find(function (value) { return value === String(meta.tmdbId); });
+  if (!queryId) return false;
+  var pathType = segments.some(function (part) {
+    return meta.type === "movie" ? part === "movie" || part === "movies"
+      : part === "tv" || part === "show" || part === "shows" || part === "series";
+  });
+  var queryType = (url.searchParams.get("type") || url.searchParams.get("mediaType") || "").toLowerCase();
+  if (!pathType && queryType !== meta.type) return false;
+  if (meta.type === "movie") return true;
+  var querySeason = url.searchParams.get("season") || url.searchParams.get("s");
+  var queryEpisode = url.searchParams.get("episode") || url.searchParams.get("e");
+  return querySeason === String(meta.season) && queryEpisode === String(meta.episode);
+}
+
 /** Complete a confirmed TMDB server list with other known exact-ID extractors. */
-export function mergeMissingKnownExtractors(servers, directFallbacks) {
+export function mergeMissingKnownExtractors(servers, directFallbacks, meta) {
   var merged = (servers || []).slice();
   var present = new Set();
   merged.forEach(function (server) {
-    var index = MM_EXTRACTORS.findIndex(function (extractor) {
-      return extractor.test.test(String((server && server.url) || ""));
-    });
-    if (index >= 0) present.add(index);
+    var raw = String((server && server.url) || "");
+    var index = MM_EXTRACTORS.findIndex(function (extractor) { return extractor.test.test(raw); });
+    if (index >= 0 && mmServerMatchesMeta(server, meta)) present.add(index);
   });
   (directFallbacks || []).forEach(function (server) {
     var index = MM_EXTRACTORS.findIndex(function (extractor) {
@@ -1644,7 +1681,7 @@ function getStreamsForMeta(meta) {
       settled = true;
       clearTimeout(timer);
       var servers = out.servers && out.servers.length
-        ? mergeMissingKnownExtractors(out.servers, mmDirectServers(meta))
+        ? mergeMissingKnownExtractors(out.servers, mmDirectServers(meta), meta)
         : mmDirectServers(meta);
       resolveAll(mmExtractServers(out.site, servers, meta));
     }, function () {
