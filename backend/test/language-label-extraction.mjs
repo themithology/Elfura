@@ -5,6 +5,7 @@ import { rowLanguage as citadelRowLanguage, citadelCandidates, citadelCandidates
 import { rowLanguages as nxshaRowLanguages } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates } from '../../dist/backend/sources/vidly.js';
 import { candidateEvidence, extractDashAudioEvidence, extractDashAudioLangs, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
+import { selectPlaybackCandidates } from '../../dist/backend/sources/selection.js';
 import { extractManifestAudioLangs } from '../../dist/backend/relay.js';
 
 const extractionCases = [
@@ -77,10 +78,18 @@ const citadelAmbiguous = citadel.find(candidate => candidate.url.includes('index
 assert(citadelAmbiguous);
 assert.equal(citadelAmbiguous.claimedAudioLang, undefined);
 const citadelConflict = citadel.find(candidate => candidate.url.includes('index_conflict.'));
-assert(citadelConflict, 'conflicting metadata for a shared signed path becomes one unknown candidate, not a dropped stream');
+assert(citadelConflict, 'conflicting metadata for a shared signed path becomes one candidate, not a dropped stream');
 assert.equal(citadelConflict.claimedAudioLang, undefined);
-// Conflicting provider labels for one signed rendition remain unknown until its
-// own HLS master identifies the actual tracks; manifest truth then restores them.
+assert.deepEqual(citadelConflict.claimedAudioLangs, ['hi', 'en'],
+  'conflicting provider languages stay available as source-level reports, not measured tracks');
+const citadelAdapter = { id: 'source-1', label: 'Source 1' };
+const citadelReported = selectPlaybackCandidates([{ adapter: citadelAdapter, candidate: citadelConflict }])[0].candidate;
+assert.deepEqual(citadelReported.reportedAudioLangs, ['hi', 'en']);
+assert.equal(citadelReported.multiAudio, false);
+assert.equal(citadelReported.availableAudioLangs, undefined,
+  'catalogue conflicts are selectable reports, never a fabricated multi-audio manifest');
+// Conflicting provider labels for one signed rendition remain reported until its
+// own HLS master identifies the actual tracks; measured evidence then supersedes them.
 const originalFetch = globalThis.fetch;
 try {
   const master = [
@@ -106,6 +115,11 @@ try {
   assert.deepEqual(candidateEvidence(recovered)?.discoveredAudioLangs, ['hi', 'en']);
   assert.equal(recovered.multiAudio, true);
   assert.deepEqual(recovered.availableAudioLangs, ['hi', 'en']);
+  const citadelMeasured = selectPlaybackCandidates([{ adapter: citadelAdapter, candidate: recovered }])[0].candidate;
+  assert.equal(citadelMeasured.multiAudio, true);
+  assert.deepEqual(citadelMeasured.availableAudioLangs, ['hi', 'en']);
+  assert.equal(citadelMeasured.reportedAudioLangs, undefined,
+    'manifest-measured languages replace conflicting provider reports for the same rendition');
 } finally {
   globalThis.fetch = originalFetch;
 }
