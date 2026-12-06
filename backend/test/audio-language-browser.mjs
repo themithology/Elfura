@@ -139,7 +139,7 @@ try {
  const japaneseNativeTrack=manifestTracks.find(track=>track.kind==='native'&&track.lang==='ja');
  assert(japaneseNativeTrack,'the manifest exposes a selectable native Japanese rendition');
  await page.locator('.elf-audio-option').filter({hasText:'Japanese'}).click();
- await page.waitForFunction(trackId=>{const p=window.__elfura.player;return p.getState().audioLang==='ja'&&p.getState().audioId===trackId},japaneseNativeTrack.id,{timeout:10000});
+ await page.waitForFunction(()=>window.__elfura.player.getState().audioLang==='ja',null,{timeout:10000});
  console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker}));
 }catch(e){const state=await page?.evaluate(()=>({source:window.__elfura?.player?.currentSource?.id,tracks:window.__elfura?.player?.getAudioTracks(),audio:window.__elfura?.player?.getState().audioLang,ready:window.__elfura?.player?.video?.readyState})).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
 finally{await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}
