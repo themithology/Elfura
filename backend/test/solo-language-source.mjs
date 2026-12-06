@@ -1,5 +1,5 @@
-// Regression coverage for measured audio evidence. Catalogue language claims
-// survive only as explicitly reported source-row hints, never as rankings or relay hints.
+// Regression coverage for provider-reported source-language choices. Claims
+// remain separate from measured audio and relay annotations, but can guide selection.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { build } from 'esbuild';
@@ -29,14 +29,16 @@ assert(rows.candidates.every(row => !row.availableAudioLangs?.length && !row.mul
 const adapter = { id: 'source-3', label: 'Source 3', traits: [] };
 const selected = selectPlaybackCandidates(rows.candidates.map(candidate => ({ adapter, candidate })), 'hi');
 const selectedHindiClaim = selected.find(entry => entry.candidate.url === rows.candidates[0].url)?.candidate;
-assert(selectedHindiClaim, 'a source claim does not prevent a generic source fallback from being listed');
+assert(selectedHindiClaim, 'a provider-reported source choice remains available');
+assert.equal(selected[0].candidate.url, rows.candidates[0].url,
+  'a requested provider-reported language ranks ahead of unknown fallbacks');
 assert.equal(selectedHindiClaim.audioLang, undefined);
 assert.equal(selectedHindiClaim.availableAudioLangs, undefined);
 assert.equal(selectedHindiClaim.multiAudio, false);
 assert.equal(selectedHindiClaim.claimedAudioLang, undefined,
-  'a provider claim is not returned as a language match or selectable track');
+  'provider claims remain separate from measured audio fields');
 assert.deepEqual(selectedHindiClaim.reportedAudioLangs, ['hi'],
-  'a source row may retain a normalized, explicitly reported language hint');
+  'the normalized report is carried to the player as a source-language choice');
 assert(selected.some(entry => entry.candidate.url === rows.candidates[3].url),
   'the unlabeled raw stream remains available as an unknown-language fallback');
 const untaggedClaim = { ...rows.candidates[0], audioLang: 'und' };
@@ -203,8 +205,8 @@ searchPlayer.activateSourceOption = async candidate => { searchPlayer.currentSou
 assert.equal(await searchPlayer.setAudio('hi'), true, 'selecting a measured solo language should succeed');
 assert.deepEqual(attempts, [['solo-hi', 'hi']], 'the language switch must not fall through to another language row');
 
-// A prewarmed episode must not pick a provider-claimed language over the
-// backend's generic fastest fallback when no measured Hindi evidence exists.
+// A raw catalogue field is not a client-facing language choice. The backend
+// must normalize it into `reportedAudioLangs` before prewarmed selection can use it.
 const claimedOnlyHindi = { ...soloHindi, audioLang: undefined, availableAudioLangs: undefined, multiAudio: false, claimedAudioLang: 'hi' };
 const fastestEnglish = {
   ...soloHindi, id: 'fast-en', sourceId: 'source-3', audioLang: 'en',
@@ -240,4 +242,4 @@ try {
   else globalThis.window = previousWindow;
 }
 
-console.log('✓ Provider claims stay report-only and out of language selection/relay labels; measured single-language evidence remains playable.');
+console.log('✓ Provider reports are selectable source choices, stay separate from relay annotations, and measured single-language evidence remains playable.');

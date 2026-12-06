@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {buildTrackList, sourceLanguageLabel, trackLanguage} from '../../src/core/audio.ts';
 
-// Provider language claims can inform a source row only through an explicit
-// Reported badge; they never become measured languages or selectable tracks.
+// Provider language claims keep an explicit source-row provenance badge, and
+// become selectable source-level choices when no measured language is known.
 assert.equal(sourceLanguageLabel({claimedAudioLangs:['en','ja']}),'',
   'raw internal catalogue fields are not consumed by the display helper');
 assert.equal(sourceLanguageLabel({claimedAudioLang:'hi',audioLabel:'Hindi'}),'');
@@ -28,6 +28,13 @@ assert.equal(tracks.filter(t=>t.lang==='ja').length,1);
 assert.equal(tracks.filter(t=>t.lang==='en').length,1);
 assert.equal(tracks.some(t=>Object.hasOwn(t,'providerHint')),false,
   'audio-track entries do not carry provider provenance labels');
+const reportedTracks=buildTrackList({native:[{id:0,lang:'und',label:'Audio',default:true}],discoveredSourceLangs:[
+ {lang:'fr',active:true,reported:true},{lang:'de',reported:true},
+]});
+assert.deepEqual(reportedTracks.filter(t=>t.kind==='source').map(t=>t.lang).sort(),['de','fr'],
+  'provider reports produce selectable source-language choices');
+assert.equal(reportedTracks.find(t=>t.kind==='native')?.lang,'und',
+  'a provider report never relabels an unknown native track or fabricates a native switch');
 const confirmed=buildTrackList({native:[{id:0,lang:'en',label:'English'}],discoveredSourceLangs:[{lang:'en'}]});
 assert.equal(confirmed.length,1);
 assert.deepEqual(buildTrackList({discoveredSourceLangs:[{lang:'und',active:true}]}),[],
@@ -58,7 +65,7 @@ Object.assign(player,{input:{config:{api:'/api/v1/playback',audioTracks:[],persi
 const ingress=player.resolveSourceOption({
  ...primary,
  claimedAudioLang:'hi',claimedAudioLangs:['hi','en'],audioLabel:'Hindi',audioLayoutHint:'multi',audioVariant:'dub',animeSubtitleMode:'hard',
- audioLang:'ja',availableAudioLangs:['en','ja'],multiAudio:true,traits:['hardSubtitle','animeEpisode'],
+ audioLang:'ja',availableAudioLangs:['en','ja'],multiAudio:true,reportedAudioLangs:['fr'],traits:['hardSubtitle','animeEpisode'],
  audioTracks:[{lang:'fr',label:'French',url:'https://fixture.test/fr.m4a',providerHint:'catalogue label'}],
 });
 for(const field of ['claimedAudioLang','claimedAudioLangs','audioLabel','audioLayoutHint','audioVariant','animeSubtitleMode'])
@@ -68,6 +75,8 @@ assert.equal(ingress.audioTracks[0].providerHint,undefined);
 assert.equal(ingress.audioLang,'ja','measured manifest language survives normalization');
 assert.deepEqual(ingress.availableAudioLangs,['en','ja']);
 assert.equal(ingress.multiAudio,true);
+assert.equal(ingress.reportedAudioLangs,undefined,
+  'measured manifest languages supersede conflicting provider reports');
 const reportedIngress=player.resolveSourceOption({
  ...primary,id:'fixture-reported:1',audioLang:undefined,availableAudioLangs:undefined,multiAudio:false,
  reportedAudioLangs:['French','German','und','mul'],audioTracks:[],subtitles:[],
@@ -78,7 +87,31 @@ assert.equal(sourceLanguageLabel(reportedIngress),'Reported: French + German');
 assert.equal(reportedIngress.audioLang,undefined);
 assert.equal(reportedIngress.availableAudioLangs,undefined);
 assert.equal(reportedIngress.audioTracks.length,0,
-  'reported language hints do not create selectable track entries');
+  'reported languages remain separate from sidecar audio assets');
+player.sources=[reportedIngress];player.currentSource=reportedIngress;player.audioTracks=[];player.currentAudio=null;
+player.mergeNativeAudio([]);
+assert.deepEqual(player.getAudioTracks().map(({kind,lang,label})=>({kind,lang,label})).sort((a,b)=>a.lang.localeCompare(b.lang)),[
+ {kind:'source',lang:'de',label:'German'},
+ {kind:'source',lang:'fr',label:'French'},
+],'reported provider languages populate selectable source-level choices, not native tracks');
+const reportedSearch=Object.create(ElfuraPlayer.prototype);
+Object.assign(reportedSearch,{
+ input:{config:{persistAudio:false}},sources:[reportedIngress],currentSource:null,currentAudio:null,
+ audioTracks:player.getAudioTracks(),failedFingerprints:new Set(),failedSourceIds:new Set(),
+ measuredRttByFp:new Map(),desiredAudioLang:null,audioSearchSeq:0,audioRequestSeq:0,
+ activeProbe:null,manualSourceGroup:null,languageSearchDeadended:false,destroyed:false,
+ video:{currentTime:0,paused:true,readyState:0},shell:{dataset:{}},qualityLevels:[],
+ emit:()=>{},reorderSourcesHierarchy:()=>{},canPreProbeViaFetch:()=>false,
+ probeRawCandidateForLanguage:async candidate=>{reportedSearch.currentSource=candidate;return {ok:true};},
+});
+assert.equal(await reportedSearch.setAudio('source:fr'),true,
+  'selecting a reported language searches the source-language candidate path');
+assert.equal(reportedSearch.currentSource.id,'fixture-reported:1');
+assert.deepEqual({kind:reportedSearch.currentAudio.kind,lang:reportedSearch.currentAudio.lang},
+ {kind:'source',lang:'fr'},'the selected claim remains a source choice instead of a fabricated native track');
+assert.equal(reportedSearch.currentSource.audioLang,undefined,
+  'selecting a source report never rewrites it as measured manifest evidence');
+player.sources=[listedSource];player.currentSource=primary;player.audioTracks=[];player.currentAudio=null;
 assert.equal(player.dashAudioLang({lang:'und',labels:[{text:'1. English Audio'}]}),'en','DASH labels use the same manifest-name recovery');
 assert.equal(player.dashAudioLang({lang:'und',labels:[{text:'2. Japanese Audio'}]}),'ja');
 player.recordDiscoveredAudioLangs(primary,['en','ja']);
@@ -94,4 +127,4 @@ assert.deepEqual(player.getAudioTracks().map(({kind,lang,label})=>({kind,lang,la
  {kind:'native',lang:'en',label:'English'},
  {kind:'native',lang:'ja',label:'Japanese'},
 ],'the actual player picker list contains the manifest languages, without an Original ghost row');
-console.log('audio labels: reported claims stay distinct; measured manifest languages populate the picker');
+console.log('audio labels: reported languages switch through source choices; measured manifest languages remain native tracks');

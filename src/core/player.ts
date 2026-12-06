@@ -107,8 +107,9 @@ export interface SourceOption {
   animePriority?: boolean;
   /** Anime lane not confirmed reachable by the liveness probe. */
   animeUnverified?: boolean;
+  /** Primary language measured from this stream's manifest/media metadata. */
   audioLang?: string;
-  /** Provider-reported languages for source-row display only; not measured or selectable. */
+  /** Provider-reported languages exposed as source-level choices when no measured language is available. */
   reportedAudioLangs?: string[];
   /**
    * Whole-stream size measured by the backend, in bytes. Present when the
@@ -116,7 +117,9 @@ export interface SourceOption {
    * which is not the same as a small stream.
    */
   measuredBytes?: number;
+  /** Languages measured from this stream's manifest/media tracks, not provider reports. */
   availableAudioLangs?: string[];
+  /** True only for a manifest/media-measured multi-language stream. */
   multiAudio?: boolean;
   audioTracks: { lang: string; label: string; url: string }[];
   subtitles: { lang: string; label: string; url: string }[];
@@ -129,16 +132,47 @@ export interface SourceOption {
   traits?: string[];
 }
 
-/** A source row's language is usable only after manifest/media evidence measured it. */
+/** A source row's measured single language comes only from manifest/media evidence. */
 function sourceSingleAudioLang(source: Pick<SourceOption, 'audioLang'>): string {
   const measured = source.audioLang;
-  return measured && canonLang(measured) !== 'und' ? measured : 'und';
+  const code = measured ? canonLang(measured) : 'und';
+  return code !== 'und' && code !== 'mul' ? measured! : 'und';
+}
+
+function sourceHasMeasuredAudioLanguage(source: Pick<SourceOption, 'audioLang' | 'availableAudioLangs'>): boolean {
+  return [source.audioLang, ...(source.availableAudioLangs ?? [])]
+    .some((lang) => {
+      const code = lang ? canonLang(lang) : 'und';
+      return code !== 'und' && code !== 'mul';
+    });
+}
+
+/** Provider claims stay distinct from measured tracks, but may be source choices when no measured language exists. */
+function reportedSourceLanguages(source: Pick<SourceOption, 'audioLang' | 'availableAudioLangs' | 'reportedAudioLangs'>): string[] {
+  if (sourceHasMeasuredAudioLanguage(source)) return [];
+  return [...new Set((source.reportedAudioLangs ?? []).map(canonLang)
+    .filter((lang) => lang !== 'und' && lang !== 'mul'))];
+}
+
+function sourceHasMeasuredLanguageMatch(source: SourceOption, wanted: string): boolean {
+  return matchScore(wanted, sourceSingleAudioLang(source)) >= 0 ||
+    (source.availableAudioLangs ?? []).some((lang) => matchScore(wanted, lang) >= 0);
+}
+
+function sourceHasReportedLanguageMatch(source: SourceOption, wanted: string): boolean {
+  return reportedSourceLanguages(source).some((lang) => matchScore(wanted, lang) >= 0);
+}
+
+function sourceOptionMatchesLanguage(source: SourceOption, wanted: string): boolean {
+  return sourceHasMeasuredLanguageMatch(source, wanted) ||
+    (source.audioTracks ?? []).some((track) => matchScore(wanted, track.lang) >= 0) ||
+    sourceHasReportedLanguageMatch(source, wanted);
 }
 
 /**
  * Defend the player boundary as well as the backend boundary. Raw catalogue
- * fields are stripped; only normalized `reportedAudioLangs` survive as a
- * source-row hint, separate from measured metadata and selectable tracks.
+ * fields are stripped; normalized provider reports remain separate from
+ * measured metadata and become source-level choices, never fabricated native tracks.
  */
 function stripCatalogAudioHints(option: SourceOption): SourceOption {
   const clean = { ...option } as SourceOption & Record<string, unknown>;
@@ -153,7 +187,8 @@ function stripCatalogAudioHints(option: SourceOption): SourceOption {
   const reported = [...new Set((Array.isArray(clean.reportedAudioLangs)
     ? clean.reportedAudioLangs.filter((lang): lang is string => typeof lang === 'string')
     : []).map(canonLang).filter((lang) => lang !== 'und' && lang !== 'mul'))];
-  if (reported.length) clean.reportedAudioLangs = reported;
+  if (sourceHasMeasuredAudioLanguage(clean)) delete clean.reportedAudioLangs;
+  else if (reported.length) clean.reportedAudioLangs = reported;
   else delete clean.reportedAudioLangs;
   if (Array.isArray(clean.traits)) {
     clean.traits = clean.traits.filter((trait): trait is string => trait !== 'hardSubtitle');
@@ -606,8 +641,7 @@ export class ElfuraPlayer {
       this.desiredAudioLang = canonLang(optionAudioLang);
     } else if (
       this.desiredAudioLang &&
-      (opt.multiAudio ||
-        (opt.availableAudioLangs ?? []).some((l) => matchScore(this.desiredAudioLang!, l) >= 0))
+      (opt.multiAudio || sourceOptionMatchesLanguage(opt, this.desiredAudioLang))
     ) {
       // Preserve active desired language (e.g. Hindi) when switching manually to a Multi-Audio server!
     } else {
@@ -642,6 +676,8 @@ export class ElfuraPlayer {
       if (source.id === opt.id || (fp && source.fingerprint === fp)) targets.add(source);
     }
     for (const s of targets) {
+      // Positive engine evidence supersedes provider reports for this exact stream.
+      delete s.reportedAudioLangs;
       if (langs.length > 1 || s.multiAudio) {
         const merged = [...(s.availableAudioLangs ?? [])];
         for (const code of langs) {
@@ -682,15 +718,14 @@ export class ElfuraPlayer {
       if (this.isCandidateFailed(s)) return 9;
       if (lang && lang !== 'und') {
         if (this.currentSource?.id === s.id && this.desiredAudioLang === lang) return -1;
-        const hasConfirmedMatch =
-          (this.currentSource?.id === s.id && this.desiredAudioLang === lang) ||
-          (s.audioLang && matchScore(lang, s.audioLang) >= 0) ||
-          (s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0) ||
-          (s.audioTracks ?? []).some((a) => matchScore(lang, a.lang) >= 0);
+        const hasMeasuredOrSidecarMatch = sourceHasMeasuredLanguageMatch(s, lang) ||
+          (s.audioTracks ?? []).some((track) => matchScore(lang, track.lang) >= 0);
+        const hasReportedMatch = sourceHasReportedLanguageMatch(s, lang);
         const unverified = Boolean(s.livenessUnverified || s.animeUnverified);
-        // Keep confidence ahead of language labels: matching unknown lanes remain
-        // selectable, but behind confirmed lanes (including a known-language fallback).
-        if (hasConfirmedMatch || s.multiAudio) return unverified ? 4 : 0;
+        // Measured/sidecar evidence leads, provider-reported choices stay
+        // selectable just behind it, and unknown lanes remain last.
+        if (hasMeasuredOrSidecarMatch || s.multiAudio) return unverified ? 4 : 0;
+        if (hasReportedMatch) return unverified ? 5 : 1;
         return unverified ? 6 : 2;
       }
       if (s.livenessUnverified || s.animeUnverified) return 4;
@@ -728,13 +763,12 @@ export class ElfuraPlayer {
       if (this.isCandidateFailed(s)) return 9;
       if (lang && lang !== 'und') {
         if (this.currentSource?.id === s.id && this.desiredAudioLang === lang) return -1;
-        const hasConfirmedMatch =
-          (this.currentSource?.id === s.id && this.desiredAudioLang === lang) ||
-          (s.audioLang && matchScore(lang, s.audioLang) >= 0) ||
-          (s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0) ||
-          (s.audioTracks ?? []).some((a) => matchScore(lang, a.lang) >= 0);
+        const hasMeasuredOrSidecarMatch = sourceHasMeasuredLanguageMatch(s, lang) ||
+          (s.audioTracks ?? []).some((track) => matchScore(lang, track.lang) >= 0);
+        const hasReportedMatch = sourceHasReportedLanguageMatch(s, lang);
         const unverified = Boolean(s.livenessUnverified || s.animeUnverified);
-        if (hasConfirmedMatch || s.multiAudio) return unverified ? 4 : 0;
+        if (hasMeasuredOrSidecarMatch || s.multiAudio) return unverified ? 4 : 0;
+        if (hasReportedMatch) return unverified ? 5 : 1;
         return unverified ? 6 : 2;
       }
       if (s.livenessUnverified || s.animeUnverified) return 4;
@@ -761,12 +795,11 @@ export class ElfuraPlayer {
     });
   }
 
-  /** Find a language-matching option safe to open without another probe. */
+  /** Find a measured/sidecar language match safe to open without another probe. */
   private findLivenessVerifiedLanguageMatch(preferredLang: string): SourceOption | null {
     return this.sources.find(s =>
       !s.livenessUnverified && !s.animeUnverified &&
-      ((s.audioLang && matchScore(preferredLang, s.audioLang) >= 0) ||
-        (s.availableAudioLangs ?? []).some(lang => matchScore(preferredLang, lang) >= 0) ||
+      (sourceHasMeasuredLanguageMatch(s, preferredLang) ||
         (s.audioTracks ?? []).some(track => matchScore(preferredLang, track.lang) >= 0)),
     ) ?? null;
   }
@@ -786,6 +819,18 @@ export class ElfuraPlayer {
     if (candidate.animePriority && !existing.animePriority) {
       existing.animePriority = true;
       delete existing.animeUnverified;
+      changed = true;
+    }
+    const candidateHasMeasuredLayout = candidate.audioLang !== undefined ||
+      candidate.availableAudioLangs !== undefined || candidate.multiAudio === true;
+    const reportedSuperseded = sourceHasMeasuredAudioLanguage(candidate) ||
+      (!candidateHasMeasuredLayout && sourceHasMeasuredAudioLanguage(existing));
+    const reported = reportedSuperseded
+      ? []
+      : [...new Set([...(existing.reportedAudioLangs ?? []), ...reportedSourceLanguages(candidate)])];
+    if (JSON.stringify(existing.reportedAudioLangs ?? []) !== JSON.stringify(reported)) {
+      if (reported.length) existing.reportedAudioLangs = reported;
+      else delete existing.reportedAudioLangs;
       changed = true;
     }
     const hasMeasuredAudioLayout = candidate.audioLang !== undefined ||
@@ -888,10 +933,7 @@ export class ElfuraPlayer {
         let languageEvidenceArrived = false;
         const wantedLang = this.desiredAudioLang;
         const carriesWanted = (s: SourceOption): boolean =>
-          (!!wantedLang && (
-            (s.audioLang && matchScore(wantedLang, s.audioLang) >= 0) ||
-            (s.availableAudioLangs ?? []).some(lang => matchScore(wantedLang, lang) >= 0) ||
-            (s.audioTracks ?? []).some(track => matchScore(wantedLang, track.lang) >= 0)));
+          !!wantedLang && sourceOptionMatchesLanguage(s, wantedLang);
         for (const incoming of payload.sources ?? []) {
           if (!incoming?.url) continue;
           // Same-fingerprint metadata upgrades are source ingress too: normalize
@@ -939,11 +981,11 @@ export class ElfuraPlayer {
         const wanted = this.desiredAudioLang;
         if (pushed > 0 || languageEvidenceArrived) {
           if (wanted && wanted !== 'und') {
-            // Match the existing recovery behavior: only a confirmed language
-            // can satisfy an explicit preference, never a provider SUB/DUB hint.
+            // A report can make a new source eligible, but merely listing it
+            // does not make the active source's language selection complete.
             const currentMatches = (
-              (this.currentAudio?.kind === 'native' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
-              (this.currentAudio?.kind === 'external' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
+              ((this.currentAudio?.kind === 'native' || this.currentAudio?.kind === 'external' || this.currentAudio?.kind === 'source') &&
+                matchScore(wanted, this.currentAudio.lang) >= 0) ||
               (!!this.currentSource && !this.currentSource.multiAudio &&
                 matchScore(wanted, sourceSingleAudioLang(this.currentSource)) >= 0));
             if (!currentMatches && this.sources.some(s =>
@@ -1281,6 +1323,7 @@ export class ElfuraPlayer {
           const matches =
             matchScore(targetLang, sourceSingleAudioLang(opt)) >= 0 ||
             (opt.audioTracks ?? []).some((a) => matchScore(targetLang, a.lang) >= 0) ||
+            sourceHasReportedLanguageMatch(opt, targetLang) ||
             !!opt.multiAudio;
           if (!matches) return { ok: false, loadFailed: false, rttMs: rtt, languageRejected: true };
         }
@@ -1362,9 +1405,11 @@ export class ElfuraPlayer {
               return canonLang(lang) !== 'und' || canonLang(name) !== 'und';
             });
             const measuredLanguageMatches = matchScore(targetLang, sourceSingleAudioLang(opt)) >= 0;
-            // The manifest or an earlier measured media probe must substantiate a
-            // single-language fallback; source-mode labels never imply a language.
-            if (!foundInManifest && (hasTaggedAudio || !measuredLanguageMatches)) {
+            const reportedLanguageMatches = sourceHasReportedLanguageMatch(opt, targetLang);
+            // Explicit manifest tags win. When audio entries are untagged, a
+            // provider report can still select this source-language lane; it
+            // does not map or synthesize a native engine track.
+            if (!foundInManifest && (hasTaggedAudio || (!measuredLanguageMatches && !reportedLanguageMatches))) {
               return { ok: false, loadFailed: false, rttMs: rtt, languageRejected: true };
             }
           }
@@ -1782,13 +1827,7 @@ export class ElfuraPlayer {
 
       const storedMatchesAny =
         storedLang &&
-        this.sources.some(
-          (s) =>
-            !!s.multiAudio ||
-            (s.audioLang && matchScore(storedLang, s.audioLang) >= 0) ||
-            (s.availableAudioLangs ?? []).some((l) => matchScore(storedLang, l) >= 0) ||
-            (s.audioTracks ?? []).some((a) => matchScore(storedLang, a.lang) >= 0),
-        );
+        this.sources.some((s) => !!s.multiAudio || sourceOptionMatchesLanguage(s, storedLang));
 
       const effectiveBootLang = episodeLang ?? (cfg.lang
         ? String(cfg.lang)
@@ -1862,17 +1901,15 @@ export class ElfuraPlayer {
               // was unavailable, retry it only when the newly visible list
               // actually reports that language. Never relabel current audio.
               const wanted = this.desiredAudioLang;
-              // A discovered source-level language is not proof the current
-              // engine is actually playing it; only native tracks or a known
-              // single-dub current source can satisfy the preference.
+              // Merely discovering a source-level report is not enough; an
+              // already selected source track is, because setAudio completed
+              // its source-language search for that choice.
               const currentLanguageMatches = !!wanted && (
-                (this.currentAudio?.kind === 'native' && matchScore(wanted, this.currentAudio.lang) >= 0) ||
+                (!!this.currentAudio && matchScore(wanted, this.currentAudio.lang) >= 0) ||
                 (!!this.currentSource && !this.currentSource.multiAudio &&
                   matchScore(wanted, sourceSingleAudioLang(this.currentSource)) >= 0));
               if (wanted && wanted !== 'und' && !currentLanguageMatches &&
-                  this.sources.some((s) => s.sourceId === recoveryId &&
-                    ((s.audioLang && matchScore(wanted, s.audioLang) >= 0) ||
-                    (s.availableAudioLangs ?? []).some((lang) => matchScore(wanted, lang) >= 0)))) {
+                  this.sources.some((s) => s.sourceId === recoveryId && sourceOptionMatchesLanguage(s, wanted))) {
                 void this.setAudio(wanted);
               }
             }
@@ -2229,12 +2266,20 @@ export class ElfuraPlayer {
         // External file failed — fall through and search all other raw sources for targetLang!
       }
 
-      // 3) Check if current healthy single-dub stream already matches targetLang
+      // 3) Check if current healthy single-language source already matches.
+      // Provider reports are usable here only when the active engine has not
+      // exposed a contradictory, explicitly tagged native track.
+      const activeNativeLanguages = this.audioTracks
+        .filter((track) => track.kind === 'native' && canonLang(track.lang) !== 'und')
+        .map((track) => track.lang);
+      const reportedCurrentMatch = !!this.currentSource &&
+        sourceHasReportedLanguageMatch(this.currentSource, targetLang) &&
+        (!activeNativeLanguages.length || activeNativeLanguages.some(lang => matchScore(targetLang, lang) >= 0));
       if (
         !nativeSwitchFailed &&
         this.currentSource &&
         !this.currentSource.multiAudio &&
-        matchScore(targetLang, sourceSingleAudioLang(this.currentSource)) >= 0 &&
+        (matchScore(targetLang, sourceSingleAudioLang(this.currentSource)) >= 0 || reportedCurrentMatch) &&
         (this.video.readyState >= 1 || this.qualityLevels.length > 0)
       ) {
         const activeTrack =
@@ -2317,9 +2362,7 @@ export class ElfuraPlayer {
       if (targetLang === 'und') {
         return !s.multiAudio && canonLang(s.audioLang) === 'und';
       }
-      if (s.audioLang && matchScore(targetLang, s.audioLang) >= 0) return true;
-      if ((s.availableAudioLangs ?? []).some((l) => matchScore(targetLang, l) >= 0)) return true;
-      if ((s.audioTracks ?? []).some((a) => matchScore(targetLang, a.lang) >= 0)) return true;
+      if (sourceOptionMatchesLanguage(s, targetLang)) return true;
       // A measured multilingual source remains eligible for an unlisted target
       // until the active manifest/engine rejects it.
       if (s.multiAudio) return true;
@@ -2368,17 +2411,20 @@ export class ElfuraPlayer {
         void this.play();
       }
 
-      const realTrack = this.audioTracks.find((t) => matchScore(targetLang, t.lang) >= 0);
-      // Never announce a language the engine did not expose when it enumerated
-      // native tracks. A multi-language manifest must actually switch to the
-      // requested track before the player records that language as active.
-      const nativeTracks = this.audioTracks.filter((t) => t.kind === 'native');
+      const selectedChoice = this.audioTracks.find((track) => matchScore(targetLang, track.lang) >= 0);
+      const nativeMatch = this.audioTracks.find((track) =>
+        track.kind === 'native' && matchScore(targetLang, track.lang) >= 0);
+      const externalMatch = this.audioTracks.find((track) =>
+        track.kind === 'external' && matchScore(targetLang, track.lang) >= 0);
+      // A provider-reported choice is a source-level selection, not evidence
+      // that the engine exposed or switched to a native track.
+      const nativeTracks = this.audioTracks.filter((track) => track.kind === 'native');
       const measuredSingleLanguageMatches = matchScore(targetLang, sourceSingleAudioLang(cand)) >= 0;
-      if (!realTrack && cand.multiAudio && nativeTracks.length > 0 && !measuredSingleLanguageMatches) return false;
-      if (realTrack && realTrack.lang !== 'und') this.recordDiscoveredAudioLangs(cand, [realTrack.lang]);
+      if (!nativeMatch && !externalMatch && cand.multiAudio && nativeTracks.length > 0 && !measuredSingleLanguageMatches) return false;
+      if (nativeMatch && nativeMatch.lang !== 'und') this.recordDiscoveredAudioLangs(cand, [nativeMatch.lang]);
       else if (measuredSingleLanguageMatches) this.recordDiscoveredAudioLangs(cand, [targetLang]);
       const matchedTrack =
-        realTrack ?? {
+        selectedChoice ?? {
           id: `source:${targetLang}`,
           kind: 'source' as const,
           lang: targetLang,
@@ -3255,11 +3301,7 @@ export class ElfuraPlayer {
       // Activate an actual source for the new episode first. Calling setAudio
       // while the old episode is active can short-circuit on its tracks or
       // carry its ending timestamp into the new episode's language search.
-      const matches = (s: SourceOption) => Boolean(keepLang && (
-        (s.audioLang && matchScore(keepLang, s.audioLang) >= 0) ||
-        (s.availableAudioLangs ?? []).some(lang => matchScore(keepLang, lang) >= 0) ||
-        (s.audioTracks ?? []).some(track => matchScore(keepLang, track.lang) >= 0)
-      ));
+      const matches = (s: SourceOption) => Boolean(keepLang && sourceOptionMatchesLanguage(s, keepLang));
       const initial = (keepLang && keepLang !== 'und' ? this.sources.find(matches) : null) ?? pre.fastest;
       if (keepLang && keepLang !== 'und') {
         this.initialAudioApplied = true;
@@ -3413,6 +3455,7 @@ export class ElfuraPlayer {
     );
     const measuredSingleLanguageMatches =
       matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0;
+    const reportedLanguageMatches = sourceHasReportedLanguageMatch(probe.opt, probe.targetLang);
     // This list contains only languages measured from this stream's manifest/media.
     const hasMeasuredMultipleLanguages = !!probe.opt.multiAudio ||
       ((probe.opt.availableAudioLangs?.length ?? 0) > 1 && !measuredSingleLanguageMatches);
@@ -3420,10 +3463,10 @@ export class ElfuraPlayer {
     const hasTaggedTrack = manifestAudioTracks.some(
       track => canonLang(track.lang) !== 'und' || canonLang(track.name) !== 'und',
     );
-    const hasOnlyUnlabelledManifest = manifestAudioTracks.length <= 1 && !hasTaggedTrack;
+    const hasOnlyUnlabelledManifest = !hasTaggedTrack;
     return (
       (hasSidecarMatch && manifestAudioTracks.length <= 1) ||
-      (hasOnlyUnlabelledManifest && measuredSingleLanguageMatches)
+      (hasOnlyUnlabelledManifest && (measuredSingleLanguageMatches || reportedLanguageMatches))
     );
   }
 
@@ -3783,12 +3826,16 @@ export class ElfuraPlayer {
               probe.settle({ ok, loadFailed: false });
             }
           });
-        } else if (probe.opt.multiAudio || dashAudio.length > 1) {
-          probe.settle({ ok: false, loadFailed: false });
-        } else if (matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0) {
-          probe.settle({ ok: true });
         } else {
-          probe.settle({ ok: false, loadFailed: false });
+          const hasTaggedDashLanguage = dashAudio.some((track: MediaInfo) => this.dashAudioLang(track) !== 'und');
+          const reportedMatch = sourceHasReportedLanguageMatch(probe.opt, probe.targetLang);
+          const measuredSingleMatch = matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0;
+          // Never override an explicit DASH language. Untagged tracks may use a
+          // provider-reported source choice, but no native track index is guessed.
+          const sourceChoiceMatches = !hasTaggedDashLanguage && !probe.opt.multiAudio && (
+            reportedMatch || (dashAudio.length <= 1 && measuredSingleMatch)
+          );
+          probe.settle({ ok: sourceChoiceMatches, loadFailed: false });
         }
       }
     });
@@ -3850,8 +3897,9 @@ export class ElfuraPlayer {
           (track) => matchScore(probe.targetLang, track.lang) >= 0);
         const claimListMatch = (probe.opt.availableAudioLangs ?? []).some(
           (lang) => matchScore(probe.targetLang, lang) >= 0);
-        const multiCarries = !!probe.opt.multiAudio && (sidecarMatch || claimListMatch);
-        if (singleMatch || sidecarMatch || multiCarries) {
+        const reportedMatch = sourceHasReportedLanguageMatch(probe.opt, probe.targetLang);
+        const multiCarries = !!probe.opt.multiAudio && (sidecarMatch || claimListMatch || reportedMatch);
+        if (singleMatch || sidecarMatch || claimListMatch || reportedMatch || multiCarries) {
           probe.settle({ ok: true });
         } else {
           probe.settle({ ok: false, loadFailed: false });
@@ -4080,9 +4128,8 @@ export class ElfuraPlayer {
       const langRank = lang
         ? (s: SourceOption): number => {
             if (s.multiAudio) return 0;
-            const single = sourceSingleAudioLang(s);
-            if (single && matchScore(lang, single) >= 0) return 1;
-            if ((s.availableAudioLangs ?? []).some((l) => matchScore(lang, l) >= 0)) return 3;
+            if (sourceHasMeasuredLanguageMatch(s, lang)) return 1;
+            if (sourceHasReportedLanguageMatch(s, lang)) return 3;
             return 5;
           }
         : null;
@@ -4159,12 +4206,18 @@ export class ElfuraPlayer {
           ]
         : native;
 
-    // Only manifest/media and concrete sidecar-track evidence contributes
-    // source-level language choices. Catalog mode labels are never languages.
-    const discoveredSourceLangs: { lang: string; label?: string; active?: boolean }[] = [];
+    // Measured manifest/media and concrete sidecar languages contribute
+    // normally. Provider reports are separate source choices; their `reported`
+    // marker prevents an untagged native track from being relabelled as measured.
+    const discoveredSourceLangs: { lang: string; label?: string; active?: boolean; reported?: boolean }[] = [];
     if (this.currentSource && !this.currentSource.multiAudio) {
       const measured = sourceSingleAudioLang(this.currentSource);
       if (measured !== 'und') discoveredSourceLangs.push({ lang: measured, active: true });
+    }
+    if (this.currentSource) {
+      for (const lang of reportedSourceLanguages(this.currentSource)) {
+        discoveredSourceLangs.push({ lang, reported: true });
+      }
     }
     for (const s of this.sources) {
       if (this.isCandidateFailed(s)) continue;
@@ -4173,6 +4226,7 @@ export class ElfuraPlayer {
         discoveredSourceLangs.push({ lang: measured, active: s.id === this.currentSource?.id });
       }
       for (const lang of s.availableAudioLangs ?? []) discoveredSourceLangs.push({ lang });
+      for (const lang of reportedSourceLanguages(s)) discoveredSourceLangs.push({ lang, reported: true });
       for (const track of s.audioTracks ?? []) discoveredSourceLangs.push({ lang: track.lang, label: track.label });
     }
 

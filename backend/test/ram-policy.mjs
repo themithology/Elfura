@@ -124,7 +124,7 @@ try {
   assert.deepEqual(singleSelected.candidate.availableAudioLangs, ['en']);
   assert.equal(singleSelected.candidate.audioLang, 'en');
   assert.equal(singleSelected.candidate.claimedAudioLangs, undefined,
-    'provider language claims never survive selection as selectable evidence');
+    'raw provider claim fields never survive; normalized reports are used for source choices');
 
   const untaggedClaim = {
     key: 'untagged-claim',

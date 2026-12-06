@@ -194,8 +194,8 @@ export function trackLanguage(lang?: string | null, label?: string | null): stri
 
 /**
  * Language badge for a source row. Measured manifest/media languages win and
- * display normally. With no measured language, provider claims are shown only
- * with an explicit `Reported:` prefix; they never enter the track picker.
+ * display normally. When only provider metadata is available, keep a `Reported:`
+ * provenance prefix here; the same language is separately selectable as a source choice.
  */
 export function sourceLanguageLabel(source: {
   audioLang?: string | null;
@@ -477,7 +477,7 @@ export function savePreferredAudio(lang: string): void {
 export function buildTrackList(input: {
   native?: { lang: string; label?: string; id: number; default?: boolean; codec?: string; channels?: number }[];
   external?: { lang: string; label?: string; url: string }[];
-  discoveredSourceLangs?: { lang: string; label?: string; active?: boolean }[];
+  discoveredSourceLangs?: { lang: string; label?: string; active?: boolean; reported?: boolean }[];
 }): AudioTrack[] {
   const out: AudioTrack[] = [];
   const labelCounts = new Map<string, number>();
@@ -522,11 +522,14 @@ export function buildTrackList(input: {
     const activeSourceEntry = discovered.find((d) => d.active);
     if (out.length === 1 && out[0].lang === 'und' && activeSourceEntry) {
       const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
-      if (activeLang !== 'und') {
+      // Only measured source metadata can relabel an engine-native track. A
+      // provider report remains a separate `source` choice and never invents
+      // an in-manifest language switch.
+      if (activeLang !== 'und' && !activeSourceEntry.reported) {
         out[0].lang = activeLang;
         out[0].label = languageLabel(activeLang, activeSourceEntry.label);
+        out[0].default = true;
       }
-      out[0].default = true;
     } else if (out.length === 0 && activeSourceEntry) {
       const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
       if (activeLang !== 'und') {

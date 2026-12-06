@@ -21,7 +21,7 @@ export const MAX_SEPARATE_DUBS = 24;
 function isAudioDiscoveryHint(candidate: RawStreamCandidate): boolean {
   return candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true ||
     candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1 ||
-    (candidate.availableAudioLangs?.length ?? 0) > 1;
+    (candidate.reportedAudioLangs?.length ?? 0) > 1 || (candidate.availableAudioLangs?.length ?? 0) > 1;
 }
 
 /**
@@ -102,7 +102,7 @@ function singleAudioLanguage(candidate: RawStreamCandidate): string {
   return verified || 'und';
 }
 
-/** Provider language claims may be shown as reported labels, never as evidence. */
+/** Keep provider language claims separate from measured evidence; the client exposes these as source-level choices. */
 function reportedAudioLanguages(candidate: RawStreamCandidate): string[] {
   return [...new Set([
     ...(candidate.reportedAudioLangs ?? []),
@@ -150,9 +150,10 @@ export function selectPlaybackCandidates(
       .map(lang => normalizeLang(lang).code)
       .filter(lang => lang !== 'und' && lang !== 'mul'))];
     const measuredMulti = langs.length > 1;
-    // Keep provider claims only as an explicitly reported display fallback
-    // when the manifest has not identified any language. A real measured
-    // language set always replaces contradictory claims.
+    // Keep provider claims separately when the manifest has not identified a
+    // language. The player can expose them as source-level choices without
+    // pretending they were measured native tracks. A measured language set
+    // always replaces contradictory claims.
     const reportedAudioLangs = langs.length === 0 ? reportedAudioLanguages(c) : undefined;
     if (measuredMulti) {
       const measuredCandidate = {
@@ -172,10 +173,9 @@ export function selectPlaybackCandidates(
       continue;
     }
 
-    // A source claim never becomes measured audio or a selectable track and
-    // never affects language ranking. If no language was measured, keep only a
-    // normalized, explicitly reported source-row hint while the lane remains a
-    // generic stream for any later manifest inspection.
+    // A source claim never becomes measured audio or a native in-manifest
+    // track. If no language was measured, keep the normalized report as a
+    // source-level choice that can participate in language ranking/search.
     let host = '';
     try { host = new URL(c.url).hostname.toLowerCase(); } catch { continue; }
     const singleLang = langs.length === 1 ? langs[0] : undefined;
@@ -201,25 +201,31 @@ export function selectPlaybackCandidates(
   }
   const preferred = preferredLang ? normalizeLang(preferredLang).code : 'und';
   // Compute once per lane; the old version ran this inside the comparator,
-  // paying the normalization work O(n log n) times per resolve.
-  const matchCache = new Map<object, boolean>();
-  const matches = (item: typeof single[number]) => {
-    const hit = matchCache.get(item);
+  // paying the normalization work O(n log n) times per resolve. Measured
+  // matches rank first, reported source-language choices next, then unknowns.
+  const languageMatchTier = new Map<object, number>();
+  const matchTier = (item: typeof single[number]): number => {
+    const hit = languageMatchTier.get(item);
     if (hit !== undefined) return hit;
-    let value = false;
+    let value = 2;
     if (preferred !== 'und') {
-      const direct = singleAudioLanguage(item.candidate);
       const preferredBase = preferred.split('-')[0];
-      value = (!!direct && normalizeLang(direct).code.split('-')[0] === preferredBase) ||
-        (item.candidate.availableAudioLangs ?? []).some(lang =>
-          normalizeLang(lang).code.split('-')[0] === preferredBase);
+      const measured = [
+        singleAudioLanguage(item.candidate),
+        ...(item.candidate.availableAudioLangs ?? []),
+      ].some(lang => lang && normalizeLang(lang).code.split('-')[0] === preferredBase);
+      const reported = !measured && (item.candidate.reportedAudioLangs ?? []).some(lang =>
+        normalizeLang(lang).code.split('-')[0] === preferredBase);
+      value = measured ? 0 : reported ? 1 : 2;
     }
-    matchCache.set(item, value);
+    languageMatchTier.set(item, value);
     return value;
   };
   // Correctness before speed: a duration-verified lane outranks an unmeasured
-  // one, and latency only decides between lanes of equal standing.
-  single.sort((a,b)=>Number(b.alive)-Number(a.alive)||Number(matches(b))-Number(matches(a))||a.tier-b.tier||a.latency-b.latency||a.order-b.order);
+  // one, and latency only decides between lanes of equal standing. Provider
+  // reports are selectable evidence for the source path, but remain below a
+  // manifest/media-measured match.
+  single.sort((a,b)=>Number(b.alive)-Number(a.alive)||matchTier(a)-matchTier(b)||a.tier-b.tier||a.latency-b.latency||a.order-b.order);
   const ordinarySingle = single.filter(item => !item.candidate.audioVariant);
   const ordered: typeof single = [];
   const orderedSet = new Set<typeof single[number]>();

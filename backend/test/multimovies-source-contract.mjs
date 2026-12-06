@@ -94,7 +94,7 @@ assert.deepEqual(reportedLanguageList.claimedAudioLangs, ['hi', 'en'],
   'provider-reported language lists remain available for explicitly marked source-row hints');
 assert.equal(reportedLanguageList.availableAudioLangs, undefined);
 assert.equal(reportedLanguageList.multiAudio, undefined,
-  'multiple claimed languages do not become measured/selectable tracks');
+  'multiple provider claims do not become measured/native tracks; the report list feeds source-level choices');
 assert.equal(parsed.candidates[2].type, 'mp4');
 assert.equal(parsed.candidates[2].probeMp4Audio, true);
 assert.equal(parsed.rejected.duplicate, 1);

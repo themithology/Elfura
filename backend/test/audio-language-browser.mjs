@@ -18,9 +18,9 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.
 const sub={id:'fixture-audio-primary:1',sourceId:'fixture-audio-primary',label:'Fixture · Japanese',type:'hls',url:'/fixture/ja.m3u8',quality:'auto',fingerprint:'sub-fixture-1',audioLang:'ja',availableAudioLangs:['ja'],audioTracks:[],subtitles:[{lang:'en',label:'English',url:'/fixture/sub.vtt'}]};
 const dub={...sub,id:'fixture-audio-primary:2',label:'Fixture · English',url:'/fixture/en.m3u8',fingerprint:'dub-fixture-1',audioLang:'en',availableAudioLangs:['en']};
 const duplicate={...sub,id:'fixture-audio-duplicate:1',sourceId:'fixture-audio-duplicate',fingerprint:'sub-fixture-duplicate'};
-// The backend exports only normalized provider hints under an explicit,
-// display-only field. Raw catalogue fields below simulate a stale/malformed
-// response and must still be stripped by the player.
+// The backend keeps normalized provider reports separate from measured
+// metadata; the player exposes them as source-level choices. Raw catalogue
+// fields below simulate a stale/malformed response and must still be stripped.
 const nxshaClaim={id:'source-3:claim',sourceId:'source-3',label:'Source 3 · 1080P #3',type:'hls',url:'/fixture/ja.m3u8',quality:'1080p',reportedAudioLangs:['fr','de'],claimedAudioLang:'fr',claimedAudioLangs:['fr','de'],audioLabel:'Provider',audioVariant:'dub',audioTracks:[],subtitles:[]};
 const nxshaVerified={id:'source-3:verified',sourceId:'source-3-verified',label:'Source 3 · Multi-Audio · 1080P #4',type:'hls',url:'/fixture/en.m3u8',quality:'1080p',multiAudio:true,availableAudioLangs:['en','ja'],audioTracks:[],subtitles:[]};
 const fixedQualitySource={id:'fixture-quality:1',sourceId:'fixture-quality',label:'Fixture · Fixed quality source',type:'hls',url:'/fixture/en.m3u8',quality:'720p',qualityOptions:4,audioTracks:[],subtitles:[]};
@@ -49,15 +49,23 @@ try {
  const labels=await page.locator('.elf-audio-option').allTextContents();
  assert.equal(labels.filter(s=>s.includes('Japanese')).length,1,'Japanese should appear only once');
  assert.equal(labels.filter(s=>s.includes('English')).length,1,'English should appear only once');
- assert(!labels.some(s=>/SUB|DUB|French|German|Provider|Unverified/i.test(s)),
-  'catalogue-only language and mode claims never create visible audio choices');
+ assert.equal(labels.filter(s=>s.includes('French')).length,1,'reported French should be selectable once');
+ assert.equal(labels.filter(s=>s.includes('German')).length,1,'reported German should be selectable once');
+ assert(!labels.some(s=>/SUB|DUB|Provider|Unverified/i.test(s)),
+  'provider mode labels stay hidden while reported languages become source choices');
  step='switch to English';await page.locator('.elf-audio-option').filter({hasText:'English'}).click();
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='fixture-audio-primary:2'&&p.video.readyState>=2&&p.getState().audioLang==='en'},null,{timeout:20000});
  assert(requests.includes('en.ts'),'dub media must be loaded');
  step='switch to Japanese';await page.locator('.elf-audio-option').filter({hasText:'Japanese'}).click();
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='fixture-audio-primary:1'&&p.video.readyState>=2&&p.getState().audioLang==='ja'},null,{timeout:20000});
  assert(requests.includes('ja.ts'),'sub media must be loaded');
- const state=await page.evaluate(()=>{const p=window.__elfura.player;const mismatch=p.applyHlsProbeAudioSelection({opt:p.getSources().find(s=>s.id==='fixture-audio-primary:1'),targetLang:'ja'},[{id:0,lang:'en',name:'English'}],{audioTrack:-1});return {mismatch,sources:p.getSources().map(s=>({id:s.id,lang:s.audioLang,variant:s.audioVariant,claimed:s.claimedAudioLangs,reported:s.reportedAudioLangs})),tracks:p.getAudioTracks().map(t=>({lang:t.lang,label:t.label,providerHint:t.providerHint})),subtitleCount:p.getSubtitleTracks().length}});
+ step='switch to reported French';
+ const reportedTrack=await page.evaluate(()=>window.__elfura.player.getAudioTracks().find(t=>t.lang==='fr'));
+ assert.equal(reportedTrack?.kind,'source','provider reports create source-level choices, not native engine tracks');
+ await page.getByRole('button',{name:'Change audio and subtitles'}).evaluate(button=>button.click());
+ await page.locator('.elf-audio-option').filter({hasText:'French'}).click();
+ await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='source-3:claim'&&p.video.readyState>=2&&p.getState().audioLang==='fr'},null,{timeout:20000});
+ const state=await page.evaluate(()=>{const p=window.__elfura.player;const mismatch=p.applyHlsProbeAudioSelection({opt:p.getSources().find(s=>s.id==='fixture-audio-primary:1'),targetLang:'ja'},[{id:0,lang:'en',name:'English'}],{audioTrack:-1});return {mismatch,sources:p.getSources().map(s=>({id:s.id,lang:s.audioLang,variant:s.audioVariant,claimed:s.claimedAudioLangs,reported:s.reportedAudioLangs})),tracks:p.getAudioTracks().map(t=>({kind:t.kind,lang:t.lang,label:t.label,providerHint:t.providerHint})),subtitleCount:p.getSubtitleTracks().length}});
  assert.equal(state.mismatch,false,'a contradictory measured manifest must override the stream-level language');
  assert.equal(state.sources.find(s=>s.id==='fixture-audio-primary:1')?.lang,'ja');
  assert.equal(state.sources.find(s=>s.id==='fixture-audio-primary:2')?.lang,'en');
@@ -68,8 +76,10 @@ try {
  assert.deepEqual(state.sources.find(s=>s.id==='source-3:claim')?.reported,['fr','de'],
   'only the explicitly reported display field carries provider languages');
  assert(state.tracks.some(t=>t.lang==='ja')&&state.tracks.some(t=>t.lang==='en'));
- assert(!state.tracks.some(t=>t.lang==='fr'||t.lang==='de'),
-  'reported source languages never become selectable audio tracks');
+ assert(state.tracks.some(t=>t.kind==='source'&&t.lang==='fr')&&state.tracks.some(t=>t.kind==='source'&&t.lang==='de'),
+  'reported languages are selectable source choices without being fabricated native tracks');
+ assert(!state.tracks.some(t=>t.kind==='native'&&(t.lang==='fr'||t.lang==='de')),
+  'provider reports never invent engine-native language tracks');
  assert(state.tracks.every(t=>t.providerHint===undefined),'tracks do not expose provider provenance labels');
  assert(state.subtitleCount>0,'subtitle choices remain available');
  step='source language labels';

@@ -94,6 +94,13 @@ function candidateSingleAudioLang(candidate) {
     const measured = candidate.audioLang;
     return measured && normalizeLang(measured).code !== 'und' ? measured : 'und';
 }
+function candidateHasMeasuredAudioLanguage(candidate) {
+    return [candidate.audioLang, ...(candidate.availableAudioLangs ?? [])]
+        .some(language => {
+        const code = normalizeLang(language).code;
+        return code !== 'und' && code !== 'mul';
+    });
+}
 export class SourceRegistry {
     adapters;
     cfg;
@@ -1157,18 +1164,21 @@ export class SourceRegistry {
                 Number(!!b.multiAudio) - Number(!!a.multiAudio) ||
                 qualityTierOf(a) - qualityTierOf(b));
         }
-        // When a language is requested, only a measured matching language may
-        // promote a source. Quality, size and speed are considered within that set.
+        // When a language is requested, measured matches lead, followed by
+        // selectable provider-reported choices; unknown sources remain fallback.
+        // Quality, size and speed are considered within each language tier.
         if (params.preferredLang) {
             const prefCode = normalizeLang(params.preferredLang).code;
             if (prefCode && prefCode !== 'und') {
                 const prefPrimary = prefCode.split('-')[0];
-                // Rank only measured language matches. Catalog hints affect
-                // inspection order upstream but never response preference.
+                // Manifest/media matches outrank provider-reported source choices;
+                // both are preferable to an unknown language when the viewer asked.
                 const scoreOpt = (opt) => {
                     const direct = opt.audioLang?.split('-')[0] === prefPrimary;
                     const multi = !!opt.availableAudioLangs?.some((l) => l.split('-')[0] === prefPrimary);
-                    return direct || multi ? 0 : 1;
+                    const reported = !candidateHasMeasuredAudioLanguage(opt) &&
+                        !!opt.reportedAudioLangs?.some((l) => l.split('-')[0] === prefPrimary);
+                    return direct || multi ? 0 : reported ? 1 : 2;
                 };
                 const effectiveSpeedMs = (opt) => {
                     const base = opt.latencyHintMs ?? 550;
@@ -1219,7 +1229,10 @@ export class SourceRegistry {
                     return false;
                 if (lang.split('-')[0] === requestedPrimary)
                     return true;
-                return !!option.availableAudioLangs?.some((l) => l.split('-')[0] === requestedPrimary);
+                if (option.availableAudioLangs?.some((l) => l.split('-')[0] === requestedPrimary))
+                    return true;
+                return !candidateHasMeasuredAudioLanguage(option) &&
+                    !!option.reportedAudioLangs?.some((l) => l.split('-')[0] === requestedPrimary);
             };
             const anyCarries = uniformOptions.some(carries);
             const primaryCarries = carries(uniformOptions[0]);
@@ -1303,9 +1316,9 @@ export class SourceRegistry {
         return { ...this.lateResponseStats, size: this.lateResponseCache.size };
     }
     sealCandidate(adapter, cand, seq, labelCounts, streamBase) {
-        // Source labels carry only source/quality descriptors. Language is
-        // separate metadata: measured codes are evidence; reported codes remain
-        // explicitly display-only when no manifest language was discovered.
+        // Source labels carry only source/quality descriptors. Measured codes
+        // remain distinct from provider reports; reports are source-level choices
+        // only when this candidate has no measured language to use instead.
         let trait = '';
         if (cand.multiAudio && (cand.availableAudioLangs?.length ?? 0) > 1) {
             trait = 'Multi-Audio';
@@ -1326,7 +1339,7 @@ export class SourceRegistry {
         const singleDubHint = !cand.multiAudio && candidateAudioHint && candidateAudioHint !== 'und'
             ? candidateAudioHint
             : undefined;
-        const reportedAudioLangs = [...new Set((cand.reportedAudioLangs ?? [])
+        const reportedAudioLangs = candidateHasMeasuredAudioLanguage(cand) ? [] : [...new Set((cand.reportedAudioLangs ?? [])
             .map(language => normalizeLang(language).code)
             .filter(language => language !== 'und' && language !== 'mul'))];
         const proxyOptions = {

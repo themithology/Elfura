@@ -68,7 +68,7 @@ assert.equal(parsed.duplicateRows, 1, 'same-lane duplicate URLs are merged, not 
 const multi = parsed.candidates.find(candidate => candidate.url.endsWith('/multi/master.m3u8'));
 assert.deepEqual(multi.claimedAudioLangs, ['hi', 'en', 'ta']);
 assert.equal(multi.availableAudioLangs, undefined,
-  'provider multi-language labels remain claims until a manifest verifies the tracks');
+  'provider multi-language labels stay unmeasured while their report list remains available as source choices');
 assert.equal(multi.audioLayoutHint, 'multi',
   'catalogue multi-audio wording prioritizes inspection without becoming a display label');
 assert.equal(multi.audioLabel, undefined);
@@ -78,13 +78,15 @@ const nxshaFilename = parsed.candidates.find(candidate => candidate.url.endsWith
 assert.deepEqual(nxshaFilename.claimedAudioLangs, ['en', 'ja'],
   'the live Nxsha filename label [EN+JA] yields explicit provider language claims');
 assert.equal(nxshaFilename.availableAudioLangs, undefined,
-  'filename language claims are not misrepresented as verified selectable audio tracks');
+  'filename language claims are not misrepresented as measured/native audio tracks');
 const nxshaFilenameSelected = selectPlaybackCandidates([
   { adapter: { id: 'source-3', label: 'Source 3' }, candidate: nxshaFilename },
 ], 'ja');
 assert.equal(nxshaFilenameSelected.length, 1);
 assert.equal(nxshaFilenameSelected[0].candidate.claimedAudioLangs, undefined,
-  'provider filename language claims are stripped before the client-facing selection');
+  'raw provider filename language fields are stripped before the client-facing selection');
+assert.deepEqual(nxshaFilenameSelected[0].candidate.reportedAudioLangs, ['en', 'ja'],
+  'normalized report languages reach the client as source-level choices');
 assert.equal(nxshaFilenameSelected[0].candidate.availableAudioLangs, undefined);
 assert.equal(nxshaFilenameSelected[0].candidate.audioLang, undefined);
 assert.equal(nxshaFilenameSelected[0].candidate.multiAudio, false,
@@ -230,7 +232,7 @@ const mergedShared = resolved.candidates.find(candidate => candidate.url.endsWit
 assert.deepEqual(mergedShared.diagnosticLanes, ['raw-lane', 'same-url-lane']);
 assert.deepEqual(mergedShared.claimedAudioLangs, ['hi', 'en', 'te']);
 assert.equal(mergedShared.availableAudioLangs, undefined,
-  'cross-lane filename/provider claims do not become selectable tracks before manifest verification');
+  'cross-lane filename/provider claims stay unmeasured and separate from native tracks before manifest verification');
 assert.equal(laneResult('unknown-dub-lane').crossLaneDuplicateRows, 0);
 assert.equal(laneResult('unknown-sub-lane').crossLaneDuplicateRows, 1);
 assert.equal(laneResult('unknown-dub-later-lane').crossLaneDuplicateRows, 1);
@@ -302,7 +304,7 @@ const sealedNxshaFilename = capRegistry.sealCandidate(
 assert.equal(sealedNxshaFilename.claimedAudioLangs, undefined,
   'the Source 3 API response never exposes provider filename language claims');
 assert.equal(sealedNxshaFilename.availableAudioLangs, undefined,
-  'unmeasured claims do not advertise selectable multi-audio tracks');
+  'unmeasured claims do not advertise native multi-audio tracks; reported source choices remain separate');
 assert.equal(sealedNxshaFilename.audioLang, undefined);
 const lateWave = { expiresAt: Date.now() + 60_000, entries: new Map(), bytes: 0 };
 capRegistry.finishedLate.set('nxsha-cap-fixture', lateWave);
