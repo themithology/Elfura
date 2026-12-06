@@ -59,7 +59,7 @@ jobs:
       - name: ZIP contract — approved sources
         run: node backend/test/approved-source-contract.mjs
       - name: ZIP contract — MultiMovies identity and candidate safety
-        run: node backend/test/multimovies-source-contract.mjs
+        run: node scripts/run-ci-fixture.mjs backend/test/multimovies-source-contract.mjs
       - name: ZIP contract — MultiMovies research utilities
         run: node backend/test/multimovies-research-utils.mjs
       - name: ZIP contract — language labels
