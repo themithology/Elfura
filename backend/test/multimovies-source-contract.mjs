@@ -266,8 +266,11 @@ async function qualifyVidboltMp4Fixture({ type, tmdbId, title, year, season, epi
   }], `${title}: the provider requests the exact movie or episode from VidBolt`);
   assert(result.candidates.length > 0, `${title}: VidBolt MP4-only payloads must produce Source 2 candidates`);
   assert(result.candidates.every(candidate => candidate.type === 'mp4'), `${title}: MP4 fallback retains direct-stream type`);
-  assert(result.candidates.every(candidate => candidate.headers.Referer === 'https://vidbolt.xyz/'),
-    `${title}: MP4 fallback keeps only the sanitized VidBolt referer`);
+  assert.deepEqual(
+    result.candidates.map(candidate => candidate.headers?.Referer ?? null),
+    result.candidates.map(() => 'https://vidbolt.xyz/'),
+    `${title}: MP4 fallback keeps only the sanitized VidBolt referer`,
+  );
   return result;
 }
 
