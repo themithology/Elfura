@@ -6,7 +6,10 @@ import {
   multimoviesCandidates,
   MULTIMOVIES_SOURCE_ID,
 } from '../../dist/backend/sources/multimovies.js';
-import { getStreams as getMultimoviesProviderStreams } from '../../dist/backend/sources/multimovies-provider.js';
+import {
+  getStreams as getMultimoviesProviderStreams,
+  mergeMissingKnownExtractors,
+} from '../../dist/backend/sources/multimovies-provider.js';
 
 const expectedIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 assert.deepEqual(approvedSourceIds(), expectedIds);
@@ -16,6 +19,23 @@ assert.equal(APPROVED_SOURCES[1].envFlag, 'ELFURA_MULTIMOVIES_ENABLED');
 assert.equal(APPROVED_SOURCES[1].website.name, 'MultiMovies (NAMA)');
 assert.equal(APPROVED_SOURCES[1].website.url, 'https://multimovies.wtf');
 assert.deepEqual(APPROVED_SOURCES.slice(2).map(source => source.id), ['source-3', 'source-4', 'source-5', 'source-6']);
+
+const partialExactServerList = [
+  { name: 'Nexus', url: 'https://www.moviesnexus.fun/movie/27205' },
+  { name: 'VidBolt', url: 'https://vidbolt.xyz/movie/27205' },
+];
+const exactIdFallbacks = [
+  { name: 'Nexus direct', url: 'https://www.moviesnexus.fun/movie/27205?sv=multi-audio' },
+  { name: 'Vidrift', url: 'https://embed.vidrift.net/embed/movie/27205' },
+  { name: 'VIDOUT', url: 'https://vidout.pages.dev/movie/27205' },
+  { name: 'Filmu', url: 'https://embed.filmu.in/movie/27205' },
+  { name: 'VidBolt direct', url: 'https://vidbolt.xyz/movie/27205' },
+];
+assert.deepEqual(
+  mergeMissingKnownExtractors(partialExactServerList, exactIdFallbacks).map(server => server.name),
+  ['Nexus', 'VidBolt', 'Vidrift', 'VIDOUT', 'Filmu'],
+  'a confirmed exact-ID page may advertise a partial server set; fill missing known extractors without duplicating hosts',
+);
 
 const providerSource = await fs.readFile(new URL('../src/sources/multimovies-provider.ts', import.meta.url), 'utf8');
 const notice = await fs.readFile(new URL('../../THIRD-PARTY-NOTICES.md', import.meta.url), 'utf8');

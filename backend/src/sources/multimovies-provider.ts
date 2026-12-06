@@ -1473,6 +1473,27 @@ function mmDirectServers(meta) {
   ];
 }
 
+/** Complete a confirmed TMDB server list with other known exact-ID extractors. */
+export function mergeMissingKnownExtractors(servers, directFallbacks) {
+  var merged = (servers || []).slice();
+  var present = new Set();
+  merged.forEach(function (server) {
+    var index = MM_EXTRACTORS.findIndex(function (extractor) {
+      return extractor.test.test(String((server && server.url) || ""));
+    });
+    if (index >= 0) present.add(index);
+  });
+  (directFallbacks || []).forEach(function (server) {
+    var index = MM_EXTRACTORS.findIndex(function (extractor) {
+      return extractor.test.test(String((server && server.url) || ""));
+    });
+    if (index < 0 || present.has(index)) return;
+    present.add(index);
+    merged.push(server);
+  });
+  return merged;
+}
+
 function mmWatchServers(pageUrl) {
   return namaFetchText(pageUrl).then(function (html) {
     var cfg = mmJsonAfter(html, "const watchConfig =");
@@ -1545,9 +1566,10 @@ function mmFindServers(base, meta) {
 // The site path (mirror resolution + catalogue search + watch page) stalls
 // hard when the mirror rotator is parked or challenged. The direct TMDB-id
 // embeds need no site at all, so they are dispatched the moment the site
-// path has not produced servers within a bounded head start — previously they
-// ran only after the whole site path had finished or died, which is why
-// Source 2 missed the 20 s adapter window most of the time.
+// path has not produced servers within a bounded head start. Even when a
+// confirmed exact-ID page returns servers, its list can be partial; the
+// completed list below adds other known exact-ID extractors so one denied host
+// does not hide independent fallbacks.
 var MM_SITE_HEADSTART_MS = 4500;
 
 function mmExtractServers(site, servers, meta) {
@@ -1621,7 +1643,9 @@ function getStreamsForMeta(meta) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      var servers = out.servers && out.servers.length ? out.servers : mmDirectServers(meta);
+      var servers = out.servers && out.servers.length
+        ? mergeMissingKnownExtractors(out.servers, mmDirectServers(meta))
+        : mmDirectServers(meta);
       resolveAll(mmExtractServers(out.site, servers, meta));
     }, function () {
       if (settled) return;
