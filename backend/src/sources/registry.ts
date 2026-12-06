@@ -23,6 +23,7 @@ import { createResolverDiscoveryFetch } from './dumb-broker.js';
 import {
     comparePlaybackOptionPriority,
     orderCandidatesForAudioDiscovery,
+    sampleCandidatesForAudioDiscovery,
     selectPlaybackCandidates,
     MAX_LISTED_SOURCES,
     MAX_SEPARATE_DUBS,
@@ -818,14 +819,15 @@ export class SourceRegistry {
             });
             const tagged = [];
             for (let adapterIdx = 0; adapterIdx < perAdapter.length; adapterIdx += 1) {
-                for (let i = 0; i < breadths[adapterIdx]; i += 1) {
-                    const cand = perAdapter[adapterIdx][i];
-                    if (cand)
-                        tagged.push({ ...cand, key: `${adapterIdx}::${cand.key}` });
+                const sample = sampleCandidatesForAudioDiscovery(perAdapter[adapterIdx], breadths[adapterIdx]);
+                for (const cand of sample) {
+                    tagged.push({ ...cand, key: `${adapterIdx}::${cand.key}` });
                 }
             }
             const priorityProbeUrls = new Set(tagged
-                .filter(candidate => candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true || candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1)
+                .filter(candidate => candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true ||
+                    candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1 ||
+                    (candidate.reportedAudioLangs?.length ?? 0) > 1 || (candidate.availableAudioLangs?.length ?? 0) > 1)
                 .map(candidate => candidate.url));
             if (isPriorityAnime()) {
                 for (const candidate of tagged) {

@@ -811,7 +811,8 @@ export async function verifyAndFilterCandidatesDetailed(
     // Catalog metadata is only an inspection-order hint. Manifest/media evidence
     // alone determines the languages and multi-audio state sent to the player.
     const multiLayoutHint = c.audioLayoutHint === 'multi' || c.multiAudio === true ||
-      c.audioLabel === 'Multi-Audio' || (c.claimedAudioLangs?.length ?? 0) > 1;
+      c.audioLabel === 'Multi-Audio' || (c.claimedAudioLangs?.length ?? 0) > 1 ||
+      (c.reportedAudioLangs?.length ?? 0) > 1 || (c.availableAudioLangs?.length ?? 0) > 1;
     const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (multiLayoutHint ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
     const prev = uniqueTargets.get(pKey);
     if (!prev || candPrio < prev.priority) {

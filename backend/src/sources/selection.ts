@@ -203,6 +203,53 @@ export function orderCandidatesForAudioDiscovery(candidates: RawStreamCandidate[
   return ordered;
 }
 
+/**
+ * Choose a bounded but representative slice of the ordered lanes for manifest
+ * inspection. Taking only the prefix means an unlabelled multi-audio master
+ * late in an adapter's catalogue can never be discovered. Keep explicit layout
+ * hints in the sample, then spread remaining probes across the full broad list
+ * (including its tail) without increasing the configured probe budget.
+ */
+export function sampleCandidatesForAudioDiscovery(
+  ordered: RawStreamCandidate[],
+  limit: number,
+): RawStreamCandidate[] {
+  const count = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  if (!count || !ordered.length) return [];
+  if (ordered.length <= count) return ordered.slice();
+
+  const hinted = ordered.filter(isAudioDiscoveryHint);
+  const broad = ordered.filter(candidate => !isAudioDiscoveryHint(candidate));
+  let hintedCount = Math.min(hinted.length, Math.ceil(count / 2));
+  let broadCount = Math.min(broad.length, count - hintedCount);
+  const remaining = count - hintedCount - broadCount;
+  if (remaining > 0) {
+    const extraHints = Math.min(remaining, hinted.length - hintedCount);
+    hintedCount += extraHints;
+    broadCount += Math.min(remaining - extraHints, broad.length - broadCount);
+  }
+
+  const evenlySpaced = <T>(entries: T[], sampleCount: number): T[] => {
+    if (sampleCount <= 0 || !entries.length) return [];
+    if (entries.length <= sampleCount) return entries.slice();
+    if (sampleCount === 1) return [entries[0]];
+    const selected: T[] = [];
+    const last = entries.length - 1;
+    for (let index = 0; index < sampleCount; index += 1) {
+      selected.push(entries[Math.round(index * last / (sampleCount - 1))]);
+    }
+    return selected;
+  };
+
+  const chosen = new Set([
+    ...evenlySpaced(hinted, hintedCount),
+    ...evenlySpaced(broad, broadCount),
+  ]);
+  // Preserve the established adapter order inside the chosen sample. The
+  // verifier independently raises hinted URLs to its first probe wave.
+  return ordered.filter(candidate => chosen.has(candidate));
+}
+
 function singleAudioLanguage(candidate: RawStreamCandidate): string {
   const verified = candidate.audioLang;
   if (verified && normalizeLang(verified).code !== 'und') return verified;
