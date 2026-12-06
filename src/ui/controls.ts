@@ -2680,12 +2680,21 @@ export class PlayerUI {
       const qualityBadge = s.quality && s.quality !== 'auto' && !s.label.toUpperCase().includes(s.quality.toUpperCase()) ? s.quality.toUpperCase() : '';
       const audioBadge = sourceLanguageLabel(s);
       const languageSuffix = audioBadge && !s.label.toLowerCase().includes(audioBadge.toLowerCase()) ? audioBadge : '';
-      // Only the active engine knows which manifest representations the
-      // current browser can actually select. Do not promise a ladder for an
-      // unloaded source based solely on backend manifest metadata.
+      // Show manifest-measured ladders on inactive source rows so viewers can
+      // identify multi-quality sources before switching. For the active source,
+      // prefer the browser engine's selectable levels; fall back to the measured
+      // ladder only while its manifest is still loading. Never trust a provider's
+      // bare qualityOptions count, and never surface unreliable quality labels.
+      const measuredHeights = new Set(
+        (s.qualityLabelsUnreliable ? [] : s.qualityLadder ?? [])
+          .filter((height) => Number.isFinite(height) && height > 0),
+      );
+      const engineHeights = new Set(
+        this.player.getQualityLevels().map((level) => level.height).filter((height) => height > 0),
+      );
       const optionCount = s.id === st.source
-        ? new Set(this.player.getQualityLevels().map((level) => level.height).filter((height) => height > 0)).size
-        : 0;
+        ? (engineHeights.size || measuredHeights.size)
+        : measuredHeights.size;
       const quality = optionCount > 1
         ? `${qualityBadge ? `${qualityBadge} · ` : ''}${optionCount} QUALITIES`
         : qualityBadge;

@@ -24,11 +24,11 @@ const duplicate={...sub,id:'fixture-audio-duplicate:1',sourceId:'fixture-audio-d
 const nxshaClaim={id:'source-3:claim',sourceId:'source-3',label:'Source 3 · 1080P #3',type:'hls',url:'/fixture/ja.m3u8',quality:'1080p',reportedAudioLangs:['fr','de'],claimedAudioLang:'fr',claimedAudioLangs:['fr','de'],audioLabel:'Provider',audioVariant:'dub',audioTracks:[],subtitles:[]};
 const nxshaVerified={id:'source-3:verified',sourceId:'source-3-verified',label:'Source 3 · Multi-Audio · 1080P #4',type:'hls',url:'/fixture/en.m3u8',quality:'1080p',multiAudio:true,availableAudioLangs:['en','ja'],audioTracks:[],subtitles:[]};
 const fixedQualitySource={id:'fixture-quality:1',sourceId:'fixture-quality',label:'Fixture · Fixed quality source',type:'hls',url:'/fixture/en.m3u8',quality:'720p',qualityOptions:4,audioTracks:[],subtitles:[]};
-const manifestSource={id:'fixture-multi:1',sourceId:'fixture-multi',label:'Fixture · Manifest Multi-Audio',type:'hls',url:'/fixture/multi.m3u8',quality:'auto',fingerprint:'manifest-multi-fixture',audioTracks:[],subtitles:[]};
+const manifestSource={id:'fixture-multi:1',sourceId:'fixture-multi',label:'Fixture · Manifest Multi-Audio',type:'hls',url:'/fixture/multi.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],availableAudioLangs:['en','ja'],multiAudio:true,fingerprint:'manifest-multi-fixture',audioTracks:[],subtitles:[]};
 let browser,page,step='start';const requests=[];
 try {
  browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});page=await browser.newPage();
- await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:sub,sources:[sub,dub,duplicate,nxshaClaim,nxshaVerified,fixedQualitySource],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:1}}}));
+ await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:sub,sources:[sub,dub,duplicate,nxshaClaim,nxshaVerified,fixedQualitySource,manifestSource],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:1}}}));
  await page.route('**/fixture/**',async route=>{
   const file=path.basename(new URL(route.request().url()).pathname);requests.push(file);
   if(file.endsWith('.vtt'))return route.fulfill({status:200,contentType:'text/vtt',body:['WEBVTT','','00:00:00.000 --> 00:00:10.000','Sample subtitle',''].join(String.fromCharCode(10))});
@@ -36,9 +36,11 @@ try {
    '#EXTM3U','#EXT-X-VERSION:3',
    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="1. English Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio-en.m3u8"',
    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="2. Japanese Audio",DEFAULT=NO,AUTOSELECT=YES,URI="audio-ja.m3u8"',
-   '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=160x90,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="audio"','video.m3u8',
+   '#EXT-X-STREAM-INF:BANDWIDTH=180000,RESOLUTION=160x90,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="audio"','video-90.m3u8',
+   '#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="audio"','video-180.m3u8',
+   '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=480x270,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="audio"','video-270.m3u8',
   ].join(String.fromCharCode(10))});
-  const segmentForPlaylist={'ja.m3u8':'ja.ts','en.m3u8':'en.ts','video.m3u8':'video.ts','audio-en.m3u8':'audio-en.ts','audio-ja.m3u8':'audio-ja.ts'}[file];
+  const segmentForPlaylist={'ja.m3u8':'ja.ts','en.m3u8':'en.ts','video.m3u8':'video.ts','video-90.m3u8':'video.ts','video-180.m3u8':'video.ts','video-270.m3u8':'video.ts','audio-en.m3u8':'audio-en.ts','audio-ja.m3u8':'audio-ja.ts'}[file];
   if(segmentForPlaylist)return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:12','#EXTINF:12,',segmentForPlaylist,'#EXT-X-ENDLIST'].join(String.fromCharCode(10))});
   if(file.endsWith('.ts'))return route.fulfill({status:200,contentType:'video/mp2t',body:readFileSync(path.join(tmp,file))});
   return route.fulfill({status:404,body:'missing fixture'});
@@ -59,12 +61,16 @@ try {
  step='switch to Japanese';await page.locator('.elf-audio-option').filter({hasText:'Japanese'}).click();
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='fixture-audio-primary:1'&&p.video.readyState>=2&&p.getState().audioLang==='ja'},null,{timeout:20000});
  assert(requests.includes('ja.ts'),'sub media must be loaded');
- step='switch to reported French';
+ step='reported source choices';
  const reportedTrack=await page.evaluate(()=>window.__elfura.player.getAudioTracks().find(t=>t.lang==='fr'));
  assert.equal(reportedTrack?.kind,'source','provider reports create source-level choices, not native engine tracks');
- await page.getByRole('button',{name:'Change audio and subtitles'}).evaluate(button=>button.click());
- await page.locator('.elf-audio-option').filter({hasText:'French'}).click();
- await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='source-3:claim'&&p.video.readyState>=2&&p.getState().audioLang==='fr'},null,{timeout:20000});
+ const frenchOption=page.locator('.elf-audio-option').filter({hasText:'French'});
+ if(await page.locator('.elf-panel').getAttribute('data-open')!=='true')
+  await page.getByRole('button',{name:'Change audio and subtitles'}).evaluate(button=>button.click());
+ await frenchOption.waitFor({state:'visible'});
+ assert.equal(await frenchOption.count(),1,'reported French is visibly listed exactly once');
+ // This fixture's provider claim points at a Japanese-only URL. Assert it is
+ // listed as reported, but do not pretend clicking it can make that rendition French.
  const state=await page.evaluate(()=>{const p=window.__elfura.player;const mismatch=p.applyHlsProbeAudioSelection({opt:p.getSources().find(s=>s.id==='fixture-audio-primary:1'),targetLang:'ja'},[{id:0,lang:'en',name:'English'}],{audioTrack:-1});return {mismatch,sources:p.getSources().map(s=>({id:s.id,lang:s.audioLang,variant:s.audioVariant,claimed:s.claimedAudioLangs,reported:s.reportedAudioLangs})),tracks:p.getAudioTracks().map(t=>({kind:t.kind,lang:t.lang,label:t.label,providerHint:t.providerHint})),subtitleCount:p.getSubtitleTracks().length}});
  assert.equal(state.mismatch,false,'a contradictory measured manifest must override the stream-level language');
  assert.equal(state.sources.find(s=>s.id==='fixture-audio-primary:1')?.lang,'ja');
@@ -91,6 +97,9 @@ try {
  const verifiedRow=serverRows.find(text=>text.includes('Source 3 · Multi-Audio · 1080P #4'));
  assert(verifiedRow?.includes('English + Japanese')&&!verifiedRow.includes('Reported'),
   'manifest-measured languages appear by name without a provider-claim prefix');
+ const multiQualityRow=serverRows.find(text=>text.includes('Fixture · Manifest Multi-Audio'));
+ assert(multiQualityRow?.includes('English + Japanese')&&multiQualityRow.includes('3 QUALITIES'),
+  'inactive sources with a measured multi-audio manifest and quality ladder advertise both before switching');
  const fixedQualityRow=serverRows.find(text=>text.includes('Fixture · Fixed quality source'));
  assert(fixedQualityRow?.includes('720P'),
   'the source-row quality descriptor remains visible');
@@ -108,18 +117,27 @@ try {
  assert.equal(await page.locator('.elf-audio-option').filter({hasText:'English'}).count(),1,'late language must join the ordinary list');
  await page.locator('.elf-audio-option').filter({hasText:'English'}).click();
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='fixture-audio-late:2'&&p.video.readyState>=2&&p.getState().audioLang==='en'},null,{timeout:20000});
- step='manifest tracks and picker';await page.unroute('**/api/v1/playback**');
+ step='manifest tracks and quality ladder';await page.unroute('**/api/v1/playback**');
  await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:manifestSource,sources:[manifestSource],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:3}}}));
  await page.goto(`${base}/embed/tv/46260/1/3?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
- await page.waitForFunction(()=>{const p=window.__elfura?.player;const tracks=p?.getAudioTracks()??[];return p?.currentSource?.id==='fixture-multi:1'&&p.currentSource.multiAudio===true&&p.currentSource.availableAudioLangs?.includes('en')&&p.currentSource.availableAudioLangs?.includes('ja')&&p.video.readyState>=2&&tracks.some(t=>t.kind==='native'&&t.lang==='en')&&tracks.some(t=>t.kind==='native'&&t.lang==='ja')},null,{timeout:20000});
+ await page.waitForFunction(()=>{const p=window.__elfura?.player;const tracks=p?.getAudioTracks()??[];const qualities=p?.getQualityLevels().map(level=>level.height).filter(height=>height>0)??[];return p?.currentSource?.id==='fixture-multi:1'&&p.currentSource.multiAudio===true&&p.currentSource.availableAudioLangs?.includes('en')&&p.currentSource.availableAudioLangs?.includes('ja')&&p.video.readyState>=2&&tracks.some(t=>t.kind==='native'&&t.lang==='en')&&tracks.some(t=>t.kind==='native'&&t.lang==='ja')&&qualities.length===3},null,{timeout:20000});
  const manifestTracks=await page.evaluate(()=>window.__elfura.player.getAudioTracks().map(t=>({kind:t.kind,lang:t.lang,label:t.label})));
+ const manifestQualities=await page.evaluate(()=>window.__elfura.player.getQualityLevels().map(level=>level.height).filter(height=>height>0).sort((a,b)=>a-b));
  assert.deepEqual(manifestTracks.map(t=>t.lang).sort(),['en','ja'],'manifest-name languages become canonical player tracks');
  assert.deepEqual(manifestTracks.map(t=>t.label).sort(),['English','Japanese'],'unknown language attributes do not turn named renditions into Original');
+ assert.deepEqual(manifestQualities,[90,180,270],'the real multi-audio HLS master exposes all three measured quality variants');
+ await page.getByRole('button',{name:'Quality'}).click();
+ const qualityPicker=await page.locator('.elf-panel-body .elf-menu-item').allTextContents();
+ for(const quality of ['90p','180p','270p']) assert(qualityPicker.some(text=>text.includes(quality)),`${quality} must be a visible quality-menu choice`);
+ await page.locator('.elf-panel-body .elf-menu-item').filter({hasText:'180p'}).click();
+ await page.waitForFunction(()=>window.__elfura.player.getState().qualityMode==='180',null,{timeout:5000});
  await page.getByRole('button',{name:'Change audio and subtitles'}).evaluate(button=>button.click());
  const manifestPicker=await page.locator('.elf-audio-option').allTextContents();
  assert.equal(manifestPicker.filter(text=>text.includes('English')).length,1,'English manifest rendition appears once in the actual picker');
  assert.equal(manifestPicker.filter(text=>text.includes('Japanese')).length,1,'Japanese manifest rendition appears once in the actual picker');
  assert(!manifestPicker.some(text=>/Original/.test(text)),'named multi-audio renditions are not rendered as Original');
- console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,lateLanguage:true,manifestTracks,manifestPicker}));
+ await page.locator('.elf-audio-option').filter({hasText:'Japanese'}).click();
+ await page.waitForFunction(()=>{const p=window.__elfura.player;return p.getState().audioLang==='ja'&&p.hls?.audioTracks[p.hls.audioTrack]?.lang==='ja'},null,{timeout:10000});
+ console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker}));
 }catch(e){const state=await page?.evaluate(()=>({source:window.__elfura?.player?.currentSource?.id,tracks:window.__elfura?.player?.getAudioTracks(),audio:window.__elfura?.player?.getState().audioLang,ready:window.__elfura?.player?.video?.readyState})).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
 finally{await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}
