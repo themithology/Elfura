@@ -62,6 +62,7 @@ const browserHeaders = {
 const auditSecret = crypto.createHash('sha256').update('rezero-live-audit-only').digest();
 let source2ExactIdentityAttempts = 0;
 let source2ExactIdentityResponses = 0;
+let source2ExactIdentityObservations = [];
 let source2ExactTitleSearchResults = 0;
 let source2TitleIdentityVerified = false;
 let source2ReturnedTitle = '';
@@ -123,6 +124,7 @@ function source2TraceSnapshot() {
     providerError: source2Trace.providerError,
     exactIdAttempts: source2ExactIdentityAttempts,
     exactIdResponses: source2ExactIdentityResponses,
+    exactIdObservations: source2ExactIdentityObservations.map(entry => ({ ...entry })),
     exactTitleSearchResults: source2ExactTitleSearchResults,
   };
 }
@@ -202,10 +204,38 @@ if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
           // final response to the exact-ID extractor URL that initiated that chain;
           // matching only the final URL misses extractors that redirect to media URLs.
           const exactIdentityRequest = exactServerIdentity(rawUrl, source2IdentityCase);
+          const exactIdentityEndpoint = exactIdentityRequest ? source2EndpointCategory(rawUrl) : '';
           if (exactIdentityRequest) source2ExactIdentityAttempts += 1;
-          const response = await options.fetchImpl(input, init);
-          if (exactIdentityRequest && response.status >= 200 && response.status < 300) {
-            source2ExactIdentityResponses += 1;
+          let response;
+          try {
+            response = await options.fetchImpl(input, init);
+          } catch (error) {
+            if (exactIdentityRequest && source2ExactIdentityObservations.length < 24) {
+              source2ExactIdentityObservations.push({
+                endpoint: exactIdentityEndpoint,
+                method: String(init?.method || 'GET').toUpperCase(),
+                status: null,
+                error: error instanceof Error ? error.name : 'Error',
+              });
+            }
+            throw error;
+          }
+          if (exactIdentityRequest) {
+            const success = response.status >= 200 && response.status < 300;
+            if (success) source2ExactIdentityResponses += 1;
+            source2ExactIdentityObservations.push({
+              endpoint: exactIdentityEndpoint,
+              method: String(init?.method || 'GET').toUpperCase(),
+              status: response.status,
+              finalEndpoint: source2EndpointCategory(response.url || rawUrl),
+              redirected: (() => {
+                try { return new URL(response.url || rawUrl).origin !== new URL(rawUrl).origin; }
+                catch { return false; }
+              })(),
+            });
+            if (source2ExactIdentityObservations.length > 24) {
+              source2ExactIdentityObservations = source2ExactIdentityObservations.slice(-24);
+            }
           }
           if (response.status >= 200 && response.status < 300) {
             try {
