@@ -370,6 +370,10 @@ export class ElfuraPlayer {
   private sourceGroups: string[] = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
   private pendingSourceGroups: string[] = [];
   private lateHydrationToken = 0;
+  /** At most one automatic quality/source upgrade per title episode. */
+  private lateSourceUpgradeUsed = false;
+  private lateSourceUpgradePending = false;
+  private audioSelectionInFlight = 0;
   private currentSource: SourceOption | null = null;
   // A manual server choice is a group preference: try its sibling options before
   // silently hopping to another provider when the selected option fails.
@@ -829,6 +833,74 @@ export class ElfuraPlayer {
     return changed;
   }
 
+  /**
+   * If a late wave reveals a strictly better, verified source, switch once per
+   * episode. Preserve the active language and any explicit provider choice.
+   */
+  private maybeUpgradeToBetterLateSource(): void {
+    if (this.lateSourceUpgradeUsed || this.destroyed) {
+      this.lateSourceUpgradePending = false;
+      return;
+    }
+    if ((this.audioSelectionInFlight ?? 0) > 0 || this.activeProbe || this.exhaustedRecoveryInFlight) {
+      this.lateSourceUpgradePending = true;
+      return;
+    }
+
+    const current = this.currentSource;
+    if (!current) {
+      // A late lane can arrive during startup; retry once the first source plays.
+      this.lateSourceUpgradePending = true;
+      return;
+    }
+    if (this.isCandidateFailed(current)) {
+      this.lateSourceUpgradePending = false;
+      return;
+    }
+    const video = this.video;
+    if (!video || video.readyState < 2 || video.ended || this.shell?.dataset?.buffering === 'true') {
+      this.lateSourceUpgradePending = true;
+      return;
+    }
+
+    const preferredLang = this.desiredAudioLang ?? this.currentAudio?.lang ?? null;
+    const hasPreferredLang = !!preferredLang && canonLang(preferredLang) !== 'und';
+    if (hasPreferredLang) {
+      const activeTrackMatches = !!this.currentAudio && matchScore(preferredLang!, this.currentAudio.lang) >= 0;
+      const currentSourceMatches = sourceOptionMatchesLanguage(current, preferredLang!);
+      if (!activeTrackMatches && !currentSourceMatches) {
+        // Do not replace a source while the requested audio has not been found.
+        this.lateSourceUpgradePending = false;
+        return;
+      }
+    }
+
+    // A manual source pick is a provider-family preference. Upgrade only among
+    // that family (or the configured source), never silently hop elsewhere.
+    const requiredSource = this.manualSourceGroup ??
+      (this.input.config.source ? String(this.input.config.source) : null);
+    const best = this.sources
+      .filter(candidate =>
+        candidate.id !== current.id &&
+        candidate.url !== current.url &&
+        !(candidate.fingerprint && current.fingerprint && candidate.fingerprint === current.fingerprint) &&
+        !this.isCandidateFailed(candidate) &&
+        !candidate.livenessUnverified &&
+        !candidate.animeUnverified &&
+        (!requiredSource || candidate.sourceId === requiredSource) &&
+        (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!)) &&
+        this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang) &&
+        this.compareSourcePriority(candidate, current, preferredLang) < 0,
+      )
+      .sort((a, b) => this.compareSourcePriority(a, b, preferredLang))[0];
+
+    this.lateSourceUpgradePending = false;
+    if (!best) return;
+    this.lateSourceUpgradeUsed = true;
+    this.attemptPulseAt = Date.now();
+    void this.activateSourceOption(best, true);
+  }
+
   /** Poll bounded wave snapshots without interrupting the current stream. Modern
    * resolvers also expose partial additions from sources already in the list.
    * A single coalesced retry covers providers that finished empty; if the wave
@@ -988,6 +1060,10 @@ export class ElfuraPlayer {
             }
           }
         }
+        // Compare the active lane against all newly available evidence. This
+        // also retries a previously deferred upgrade after a language probe or
+        // startup load has settled.
+        this.maybeUpgradeToBetterLateSource();
         if (fallback) {
           if (payload.waveUpdates) this.scheduleLateSourceHydration(resolveOption, true, false);
         } else if (partialUpdates || this.pendingSourceGroups.length) void run(attempt + 1);
@@ -2176,6 +2252,18 @@ export class ElfuraPlayer {
   }
 
   async setAudio(idOrLang: string): Promise<boolean> {
+    this.audioSelectionInFlight = (this.audioSelectionInFlight ?? 0) + 1;
+    try {
+      return await this.setAudioImpl(idOrLang);
+    } finally {
+      this.audioSelectionInFlight = Math.max(0, (this.audioSelectionInFlight ?? 1) - 1);
+      if (!this.audioSelectionInFlight && this.lateSourceUpgradePending) {
+        this.maybeUpgradeToBetterLateSource();
+      }
+    }
+  }
+
+  private async setAudioImpl(idOrLang: string): Promise<boolean> {
     const requestSeq = ++this.audioRequestSeq;
     // A new manual request must invalidate an older source race, including when
     // this request can be handled directly by the active engine.
@@ -3169,6 +3257,8 @@ export class ElfuraPlayer {
     const nextAniListEpisode = this.anilistEpisodeForTarget(season, episode);
     const pre = this.prewarmedNext;
     const generation = ++this.episodeGeneration;
+    this.lateSourceUpgradeUsed = false;
+    this.lateSourceUpgradePending = false;
 
     // An episode is a new timeline. Stop the old source and invalidate every
     // outstanding resolver, audio race, queued seek restore and prewarm before
@@ -4405,6 +4495,7 @@ export class ElfuraPlayer {
     v.addEventListener('playing', () => {
       this.clearStartupWatchdog();
       this.emit('buffered', {});
+      if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
     });
     v.addEventListener('loadedmetadata', () => { void this.fetchBackgroundSkipMarkers(); });
     v.addEventListener('durationchange', () => {
