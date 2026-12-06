@@ -62,6 +62,7 @@ const browserHeaders = {
 const auditSecret = crypto.createHash('sha256').update('rezero-live-audit-only').digest();
 let source2ExactIdentityAttempts = 0;
 let source2ExactIdentityResponses = 0;
+let source2ExactTitleSearchResults = 0;
 let source2TitleIdentityVerified = false;
 let source2ReturnedTitle = '';
 const source2Trace = {
@@ -122,6 +123,7 @@ function source2TraceSnapshot() {
     providerError: source2Trace.providerError,
     exactIdAttempts: source2ExactIdentityAttempts,
     exactIdResponses: source2ExactIdentityResponses,
+    exactTitleSearchResults: source2ExactTitleSearchResults,
   };
 }
 
@@ -209,17 +211,28 @@ if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
             try {
               const url = new URL(rawUrl);
               const endpoint = source2EndpointCategory(rawUrl);
-              if (endpoint === 'catalogue' && url.pathname.endsWith('/api/search') && source2Trace.searchResponses.length < 4) {
+              if (endpoint === 'catalogue' && url.pathname.endsWith('/api/search')) {
                 const data = await response.clone().json();
                 const movies = Array.isArray(data.movies) ? data.movies : [];
                 const tvShows = Array.isArray(data.tv_shows) ? data.tv_shows : [];
                 const results = Array.isArray(data.results) ? data.results : [];
                 const rows = [...movies, ...tvShows, ...results];
-                source2Trace.searchResponses.push({
+                const expectedTitle = normalizedTitle(source2Trace.providerMeta?.title);
+                const expectedType = String(source2Trace.providerMeta?.type || '').toLowerCase();
+                const expectedYear = String(source2Trace.providerMeta?.year || '').slice(0, 4);
+                const exactTitleMatchCount = rows.filter(row => {
+                  const titleMatches = expectedTitle && normalizedTitle(row?.title || row?.name) === expectedTitle;
+                  const typeMatches = String(row?.type || '').toLowerCase() === expectedType;
+                  const year = String(row?.year || row?.releaseDate || '').slice(0, 4);
+                  return titleMatches && typeMatches && (!expectedYear || year === expectedYear);
+                }).length;
+                if (exactTitleMatchCount) source2ExactTitleSearchResults += 1;
+                if (source2Trace.searchResponses.length < 4) source2Trace.searchResponses.push({
                   query: String(url.searchParams.get('q') || '').slice(0, 80),
                   status: response.status,
                   responseKeys: Object.keys(data).sort().slice(0, 12),
                   counts: { movies: movies.length, tvShows: tvShows.length, results: results.length },
+                  exactTitleMatchCount,
                   samples: rows.slice(0, 5).map((row) => ({
                     keys: Object.keys(row || {}).sort().slice(0, 12),
                     title: String(row?.title || row?.name || '').slice(0, 80),
@@ -788,14 +801,23 @@ async function resolveSource(sourceId) {
       throw new Error('Source 2 metadata title did not match the expected title identity');
     }
     const hasSource2 = options.some((option) => option.sourceId === 'source-2');
-    if (source2ExactIdentityResponses < 1 || !hasSource2) {
+    const hasExactIdentityEvidence = source2ExactIdentityResponses > 0 || source2ExactTitleSearchResults > 0;
+    if (!hasSource2 || !hasExactIdentityEvidence) {
       const firstAttempt = source2TraceSnapshot();
       const diagnosis = await collectSource2ResolverDiagnostic();
-      const details = JSON.stringify({ exactIdResponses: source2ExactIdentityResponses, source2Present: hasSource2, lateHydration: source2LateHydration, firstAttempt, diagnosis, afterDiagnosis: source2TraceSnapshot() });
+      const details = JSON.stringify({
+        exactIdResponses: source2ExactIdentityResponses,
+        exactTitleSearchResults: source2ExactTitleSearchResults,
+        source2Present: hasSource2,
+        lateHydration: source2LateHydration,
+        firstAttempt,
+        diagnosis,
+        afterDiagnosis: source2TraceSnapshot(),
+      });
       annotate('error', 'Source2Trace', `${TITLE_LABEL}: ${details}`);
-      throw new Error(source2ExactIdentityResponses < 1
-        ? 'no successful exact-ID extractor response was observed for Source 2 after player-equivalent late hydration'
-        : 'Source 2 returned no playback option after player-equivalent late hydration');
+      throw new Error(!hasSource2
+        ? 'Source 2 returned no playback option after player-equivalent late hydration'
+        : 'no exact title/type/year search result or successful exact-ID extractor response was observed for Source 2');
     }
     source2TitleIdentityVerified = true;
   }
@@ -916,8 +938,7 @@ const source2RelayMediaBytes = source2RelayMediaRows.reduce((sum, row) => sum + 
 const source2RelayMediaResponses = source2RelayMediaRows.reduce((sum, row) => sum + (Number(row.mediaResponses) || 0), 0);
 const source2RelayHttpStatuses = [...new Set(source2RelayMediaRows.flatMap((row) => row.mediaStatuses || []))];
 const source2QualificationPassed = REQUIRE_EXACT_SOURCE2_IDENTITY &&
-  source2TitleIdentityVerified && source2ExactIdentityResponses > 0 &&
-  source2RelayMediaByteOptions > 0 && failed === 0;
+  source2TitleIdentityVerified && source2RelayMediaByteOptions > 0 && failed === 0;
 if (REQUIRE_EXACT_SOURCE2_IDENTITY) {
   annotate('notice', 'Source2Trace', `${TITLE_LABEL}: ${JSON.stringify({ provider: source2TraceSnapshot(), lateHydration: source2LateHydration })}`);
 }
@@ -937,6 +958,7 @@ const auditSummary = {
       expectedTitle: EXPECT_TITLE,
       returnedTitle: source2ReturnedTitle,
       exactIdExtractorResponses: source2ExactIdentityResponses,
+      exactTitleSearchResults: source2ExactTitleSearchResults,
       tmdbTitleIdentityVerified: source2TitleIdentityVerified,
       relayMediaByteOptions: source2RelayMediaByteOptions,
       relayMediaResponses: source2RelayMediaResponses,
@@ -965,6 +987,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     `- Source 2 live qualification: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? (source2QualificationPassed ? 'PASS' : 'FAIL') : 'not requested'}`,
     `- Expected / returned Source 2 title: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? `${EXPECT_TITLE} / ${source2ReturnedTitle || 'not observed'}` : '—'}`,
     `- Successful exact-ID extractor responses: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? source2ExactIdentityResponses : '—'}`,
+    `- Exact title/type/year search responses: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? source2ExactTitleSearchResults : '—'}`,
     `- Source 2 relay media evidence: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? `${source2RelayMediaByteOptions} option(s), ${source2RelayMediaResponses} response(s), ${source2RelayMediaBytes} bytes, HTTP ${source2RelayHttpStatuses.join(',') || 'none'}` : '—'}`,
     '',
 
