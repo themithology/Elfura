@@ -46,6 +46,16 @@ assert.deepEqual(
   ['Nexus', 'VidBolt', 'VIDOUT search link', 'Vidrift', 'VIDOUT', 'Filmu'],
   'a same-host title/search link does not suppress the provider’s direct TMDB-ID extractor route',
 );
+const wrongMovieIdServer = [{ name: 'VidBolt other movie', url: 'https://vidbolt.xyz/movie/550' }];
+assert.deepEqual(
+  mergeMissingKnownExtractors(
+    wrongMovieIdServer,
+    [{ name: 'VidBolt Interstellar', url: 'https://vidbolt.xyz/movie/27205' }],
+    interstellarIdentity,
+  ).map(server => server.name),
+  ['VidBolt other movie', 'VidBolt Interstellar'],
+  'a same-extractor route for another movie ID does not suppress the requested movie route',
+);
 const narutoEpisodeIdentity = { type: 'tv', tmdbId: '46260', season: 1, episode: 1 };
 const wrongEpisodeServer = [{ name: 'VidBolt S1E2', url: 'https://vidbolt.xyz/tv/46260/1/2' }];
 const narutoEpisodeFallbacks = [
