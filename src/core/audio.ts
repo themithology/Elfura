@@ -47,20 +47,37 @@ const displayStandard =
     ? new Intl.DisplayNames(['en'], { type: 'language', languageDisplay: 'standard' })
     : null;
 
+const LANGUAGE_NAME_LOCALES = [
+  'ar', 'bn', 'de', 'es', 'fa', 'fr', 'gu', 'hi', 'id', 'it', 'ja', 'kn',
+  'ko', 'ml', 'mr', 'ms', 'ne', 'nl', 'pa', 'pl', 'pt', 'ru', 'si', 'ta',
+  'te', 'th', 'tr', 'uk', 'ur', 'vi', 'zh', 'am', 'el', 'he', 'km',
+  'lo', 'my', 'or', 'sw',
+];
+
 let reverseDisplayMap: Map<string, string> | null = null;
-function lookupTagByEnglishName(lowerName: string): string | undefined {
+function lookupTagByLanguageName(name: string): string | undefined {
   if (!displayDialect) return undefined;
   if (!reverseDisplayMap) {
     reverseDisplayMap = new Map<string, string>();
+    const providers: (Intl.DisplayNames | null)[] = [displayDialect, displayStandard];
+    for (const locale of LANGUAGE_NAME_LOCALES) {
+      try {
+        providers.push(new Intl.DisplayNames([locale], { type: 'language' }));
+      } catch {
+        /* optional runtime locale */
+      }
+    }
     const register = (tag: string) => {
       try {
         const loc = new Intl.Locale(tag);
         const canonical = loc.baseName.toLowerCase();
-        for (const dn of [displayDialect, displayStandard]) {
-          const rendered = dn?.of(loc.baseName);
-          if (rendered && rendered.toLowerCase() !== canonical) {
-            reverseDisplayMap!.set(rendered.toLowerCase(), canonical);
-          }
+        for (const dn of providers) {
+          const rendered = dn?.of(loc.baseName)?.normalize('NFKC').trim();
+          if (!rendered || rendered.toLowerCase() === canonical) continue;
+          const key = rendered.toLowerCase();
+          // English names are registered first; localized homonyms never
+          // override a more widely recognizable canonical label.
+          if (!reverseDisplayMap!.has(key)) reverseDisplayMap!.set(key, canonical);
         }
       } catch {
         /* ignore unassigned 2-letter combinations */
@@ -75,7 +92,7 @@ function lookupTagByEnglishName(lowerName: string): string | undefined {
       register(regional);
     }
   }
-  return reverseDisplayMap.get(lowerName);
+  return reverseDisplayMap.get(name.normalize('NFKC').trim().toLowerCase());
 }
 
 const GENERIC_PLACEHOLDER_NAME_RE =
@@ -84,16 +101,13 @@ const GENERIC_PLACEHOLDER_NAME_RE =
 export function canonLang(raw?: string | null): string {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return 'und';
-  const lower = trimmed.toLowerCase();
+  const lower = trimmed.normalize('NFKC').toLowerCase();
   if (lower === 'original' || lower === 'default' || lower === 'und' || lower === 'unknown') {
     return 'und';
   }
   if (lower === 'mul' || lower === 'multi' || lower === 'multi-audio') {
     return 'mul';
   }
-
-  const byEnglishName = lookupTagByEnglishName(lower);
-  if (byEnglishName) return byEnglishName;
 
   // Some HLS encoders put a provider qualifier in LANGUAGE as well as NAME,
   // e.g. "hindi-(ms)" / "Hindi (MS)". It is not a BCP-47 subtag. Resolve
@@ -120,6 +134,11 @@ export function canonLang(raw?: string | null): string {
       /* fall through */
     }
   }
+
+  // Build the CLDR reverse index only for free-form names; ordinary ISO/BCP-47
+  // HLS LANGUAGE attributes stay on the fast path above.
+  const byLanguageName = lookupTagByLanguageName(lower);
+  if (byLanguageName) return byLanguageName;
   return 'und';
 }
 
@@ -186,7 +205,7 @@ export function trackLanguage(lang?: string | null, label?: string | null): stri
   // HLS/DASH names commonly include channel or provider words around a
   // language ("English Audio", "Hindi 5.1"). Only accept a single distinct
   // recognized language; "Hindi / English" is ambiguous and stays `und`.
-  for (const token of unnumbered.split(/[^\p{L}\p{N}_-]+/u)) {
+  for (const token of unnumbered.split(/[^\p{L}\p{M}\p{N}_-]+/u)) {
     if (token.length >= 4) add(token);
   }
   return candidates.size === 1 ? [...candidates][0] : 'und';

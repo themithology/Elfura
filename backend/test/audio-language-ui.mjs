@@ -44,6 +44,8 @@ assert.deepEqual(buildTrackList({discoveredSourceLangs:[{lang:'und',active:true}
 // the language. Those engine tracks must become real native picker entries,
 // not "Original" duplicates beside the backend's verified language list.
 assert.equal(trackLanguage('und','1. English Audio'),'en');
+assert.equal(trackLanguage('und','हिन्दी 5.1'),'hi','localized HLS labels resolve through Intl.DisplayNames endonyms');
+assert.equal(trackLanguage('und','বাংলা Stereo'),'bn','script-localized HLS labels resolve without an English language name');
 assert.equal(trackLanguage('und','Hindi / English'),'und','mixed names are not guessed as one language');
 const manifestTracks=buildTrackList({native:[
  {id:0,lang:'und',label:'1. English Audio',default:true},

@@ -313,6 +313,27 @@ interface DashExtras {
   extend?(name: string, factory: () => unknown, override?: boolean): void;
 }
 
+interface HlsAudioTrackLike {
+  id?: number;
+  lang?: string;
+  name?: string;
+  default?: boolean;
+}
+
+/** Safari's native HLS path exposes audio renditions through AudioTrackList. */
+interface NativeAudioTrackLike {
+  language?: string;
+  label?: string;
+  enabled?: boolean;
+}
+
+interface NativeAudioTrackListLike {
+  length: number;
+  [index: number]: NativeAudioTrackLike;
+  addEventListener?(type: string, listener: EventListener): void;
+  removeEventListener?(type: string, listener: EventListener): void;
+}
+
 /**
  * Static HLS engine config. `startHintSec` resumes at the saved position so a
  * source/language re-attach buffers around the resume point instead of second 0
@@ -363,6 +384,10 @@ export class ElfuraPlayer {
   private engineKind: EngineKind | null = null;
   private hls: Hls | null = null;
   private dash: MediaPlayerClass | null = null;
+  private nativeAudioTrackList: NativeAudioTrackListLike | null = null;
+  private nativeAudioTrackUnbinders: (() => void)[] = [];
+  private nativeAudioMetadataListener: EventListener | null = null;
+  private nativeAudioSwitching = false;
   private externalAudio = new ExternalAudioSync();
 
   private sources: SourceOption[] = [];
@@ -2251,6 +2276,39 @@ export class ElfuraPlayer {
     });
   }
 
+  private getNativeAudioTrackList(): NativeAudioTrackListLike | null {
+    const list = (this.video as HTMLVideoElement & { audioTracks?: NativeAudioTrackListLike }).audioTracks;
+    return list && Number.isFinite(list.length) && list.length >= 0 ? list : null;
+  }
+
+  private switchNativeAudioTrack(trackId: number, requestSeq: number): Promise<boolean> {
+    const tracks = this.getNativeAudioTrackList();
+    if (!tracks || !Number.isInteger(trackId) || trackId < 0 || trackId >= tracks.length || requestSeq !== this.audioRequestSeq) {
+      return Promise.resolve(false);
+    }
+    const previous = Array.from({ length: tracks.length }, (_, index) => Boolean(tracks[index]?.enabled));
+    this.nativeAudioSwitching = true;
+    try {
+      for (let index = 0; index < tracks.length; index++) {
+        tracks[index].enabled = index === trackId;
+      }
+    } catch {
+      previous.forEach((enabled, index) => {
+        try { tracks[index].enabled = enabled; } catch { /* retain the engine's prior selection */ }
+      });
+      return Promise.resolve(false);
+    } finally {
+      this.nativeAudioSwitching = false;
+    }
+    const switched = requestSeq === this.audioRequestSeq && Boolean(tracks[trackId]?.enabled);
+    if (!switched) {
+      previous.forEach((enabled, index) => {
+        try { tracks[index].enabled = enabled; } catch { /* retain the engine's prior selection */ }
+      });
+    }
+    return Promise.resolve(switched);
+  }
+
   async setAudio(idOrLang: string): Promise<boolean> {
     this.audioSelectionInFlight = (this.audioSelectionInFlight ?? 0) + 1;
     try {
@@ -2313,6 +2371,8 @@ export class ElfuraPlayer {
               ? indexedTrack
               : dashTracks.find((track) => matchScore(targetLang, this.dashAudioLang(track)) >= 0);
           if (native) switched = await this.switchDashAudioTrack(native, requestSeq);
+        } else if (typeof nativeMatch.ref === 'number' && this.getNativeAudioTrackList()) {
+          switched = await this.switchNativeAudioTrack(nativeMatch.ref, requestSeq);
         }
         if (requestSeq !== this.audioRequestSeq) return false;
         if (switched) {
@@ -3495,6 +3555,7 @@ export class ElfuraPlayer {
 
   private teardownEngine(): void {
     this.clearStartupWatchdog();
+    this.clearNativeAudioTrackListeners();
     // Native media uses a property handler (rather than an engine instance), so
     // explicitly detach it before replacing that resource with another engine.
     this.video.onerror = null;
@@ -3524,19 +3585,14 @@ export class ElfuraPlayer {
    */
   private applyHlsProbeAudioSelection(
     probe: { targetLang: string; opt: SourceOption },
-    manifestAudioTracks: { id: number; lang?: string; name?: string }[],
+    manifestAudioTracks: HlsAudioTrackLike[],
     hls: { audioTrack: number },
   ): boolean {
-    const hit = manifestAudioTracks.find((track) => {
-      const langCode = canonLang(track.lang);
-      const nameCode = canonLang(track.name);
-      return (
-        (langCode !== 'und' && matchScore(probe.targetLang, langCode) >= 0) ||
-        (nameCode !== 'und' && matchScore(probe.targetLang, nameCode) >= 0)
-      );
-    });
-    if (hit) {
-      hls.audioTrack = hit.id;
+    const hitIndex = manifestAudioTracks.findIndex((track) =>
+      matchScore(probe.targetLang, trackLanguage(track.lang, track.name)) >= 0,
+    );
+    if (hitIndex >= 0) {
+      hls.audioTrack = manifestAudioTracks[hitIndex].id ?? hitIndex;
       return true;
     }
 
@@ -3554,13 +3610,44 @@ export class ElfuraPlayer {
       ((probe.opt.availableAudioLangs?.length ?? 0) > 1 && !measuredSingleLanguageMatches);
     if (hasMeasuredMultipleLanguages && !hasSidecarMatch) return false;
     const hasTaggedTrack = manifestAudioTracks.some(
-      track => canonLang(track.lang) !== 'und' || canonLang(track.name) !== 'und',
+      track => trackLanguage(track.lang, track.name) !== 'und',
     );
     const hasOnlyUnlabelledManifest = !hasTaggedTrack;
     return (
       (hasSidecarMatch && manifestAudioTracks.length <= 1) ||
       (hasOnlyUnlabelledManifest && (measuredSingleLanguageMatches || reportedLanguageMatches))
     );
+  }
+
+  private handleHlsAudioTracksUpdated(
+    hls: { audioTrack: number },
+    audioTracks: HlsAudioTrackLike[],
+  ): void {
+    const mapped = audioTracks.map((track, index) => ({
+      id: track.id ?? index,
+      lang: track.lang ?? 'und',
+      label: track.name || undefined,
+      default: !!track.default,
+    }));
+    if (this.currentSource && mapped.length > 0) {
+      const discovered = [...new Set(mapped
+        .map((track) => trackLanguage(track.lang, track.label))
+        .filter((lang) => lang !== 'und'))];
+      if (discovered.length > 0) this.recordDiscoveredAudioLangs(this.currentSource, discovered);
+    }
+
+    // Lock the requested rendition before hls.js starts fetching the manifest's
+    // default audio segments. Resolve labels through the same conservative,
+    // metadata-based normalizer used for native HLS and DASH tracks.
+    const wantedLang = this.activeProbe?.targetLang || this.desiredAudioLang ||
+      (this.input.config.lang ? canonLang(this.input.config.lang) : null);
+    if (wantedLang && wantedLang !== 'und') {
+      const hit = mapped.find((track) =>
+        matchScore(wantedLang, trackLanguage(track.lang, track.label)) >= 0,
+      );
+      if (hit && hls.audioTrack !== hit.id) hls.audioTrack = hit.id;
+    }
+    this.mergeNativeAudio(mapped);
   }
 
   private async readHlsManifestPrefix(response: Response, limit = 64 * 1024): Promise<string> {
@@ -3758,36 +3845,7 @@ export class ElfuraPlayer {
     });
 
     hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_e, data) => {
-      const mapped = data.audioTracks.map((t, i) => ({
-        id: t.id ?? i,
-        lang: t.lang ?? 'und',
-        label: t.name || undefined,
-        default: !!t.default,
-      }));
-      if (this.currentSource && mapped.length > 0) {
-        const discovered = mapped
-          .map((m) => trackLanguage(m.lang, m.label))
-          .filter((c) => c !== 'und');
-        if (discovered.length > 0) {
-          this.recordDiscoveredAudioLangs(this.currentSource, discovered);
-        }
-      }
-      // Lock the requested audio track (e.g. Hindi on a Multi-Audio master!) SYNCHRONOUSLY
-      // BEFORE hls.js starts fetching Default Track 0 (English) segments — zero wasted RTT!
-      const wantedLang =
-        this.activeProbe?.targetLang ||
-        this.desiredAudioLang ||
-        (this.input.config.lang ? canonLang(this.input.config.lang) : null);
-      if (wantedLang && wantedLang !== 'und') {
-        const hit = mapped.find((m) => {
-          const c = canonLang(m.lang) !== 'und' ? canonLang(m.lang) : canonLang(m.label);
-          return c !== 'und' && matchScore(wantedLang, c) >= 0;
-        });
-        if (hit && hls.audioTrack !== hit.id) {
-          hls.audioTrack = hit.id;
-        }
-      }
-      this.mergeNativeAudio(mapped);
+      this.handleHlsAudioTracksUpdated(hls, data.audioTracks ?? []);
     });
 
     // Embedded provider subtitles are not exposed; only supplied OpenSubtitles tracks.
@@ -3973,18 +4031,83 @@ export class ElfuraPlayer {
     this.failover();
   }
 
+  private clearNativeAudioTrackListListeners(): void {
+    for (const unbind of this.nativeAudioTrackUnbinders ?? []) {
+      try { unbind(); } catch { /* native audio track lists vary by browser */ }
+    }
+    this.nativeAudioTrackUnbinders = [];
+    this.nativeAudioTrackList = null;
+  }
+
+  private clearNativeAudioTrackListeners(): void {
+    this.clearNativeAudioTrackListListeners();
+    if (this.nativeAudioMetadataListener) {
+      this.video.removeEventListener?.('loadedmetadata', this.nativeAudioMetadataListener);
+      this.nativeAudioMetadataListener = null;
+    }
+    this.nativeAudioSwitching = false;
+  }
+
+  private refreshNativeAudioTracks(loadSeq: number): void {
+    if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
+    const list = this.getNativeAudioTrackList();
+    if (!list) return;
+
+    if (this.nativeAudioTrackList !== list) {
+      this.clearNativeAudioTrackListListeners();
+      this.nativeAudioTrackList = list;
+      const refresh = () => this.refreshNativeAudioTracks(loadSeq);
+      for (const event of ['addtrack', 'removetrack', 'change']) {
+        if (!list.addEventListener) continue;
+        list.addEventListener(event, refresh);
+        (this.nativeAudioTrackUnbinders ??= []).push(() => list.removeEventListener?.(event, refresh));
+      }
+    }
+
+    const mapped = Array.from({ length: list.length }, (_, id) => {
+      const track = list[id];
+      return {
+        id,
+        lang: track?.language ?? 'und',
+        label: track?.label || undefined,
+        default: !!track?.enabled,
+      };
+    });
+    const discovered = [...new Set(mapped
+      .map(track => trackLanguage(track.lang, track.label))
+      .filter(lang => lang !== 'und'))];
+    if (this.currentSource && discovered.length) {
+      this.recordDiscoveredAudioLangs(this.currentSource, discovered);
+    }
+
+    const wantedLang = this.activeProbe?.targetLang || this.desiredAudioLang ||
+      (this.input.config.lang ? canonLang(this.input.config.lang) : null);
+    if (!this.nativeAudioSwitching && wantedLang && wantedLang !== 'und') {
+      const hit = mapped.find(track => matchScore(wantedLang, trackLanguage(track.lang, track.label)) >= 0);
+      if (hit && !list[hit.id]?.enabled) void this.switchNativeAudioTrack(hit.id, this.audioRequestSeq);
+    }
+    for (const track of mapped) track.default = !!list[track.id]?.enabled;
+    this.mergeNativeAudio(mapped);
+  }
+
   private loadNative(url: string, loadSeq = this.engineLoadSeq, startHintSec?: number): void {
     if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
+    this.clearNativeAudioTrackListeners();
+    const refreshNativeTracks: EventListener = () => {
+      this.nativeAudioMetadataListener = null;
+      this.refreshNativeAudioTracks(loadSeq);
+    };
+    this.nativeAudioMetadataListener = refreshNativeTracks;
+    this.video.addEventListener('loadedmetadata', refreshNativeTracks, { once: true });
     const probe = this.activeProbe;
     if (probe && this.currentSource?.id === probe.opt.id) {
       const onLoaded = () => {
         this.video.removeEventListener('loadedmetadata', onLoaded);
         if (this.destroyed || loadSeq !== this.engineLoadSeq || this.activeProbe?.seq !== probe.seq) return;
-        // A bare multiAudio flag is not language evidence: a progressive MP4
-        // exposes no track-selection API, so approving it on the flag alone
-        // announces a language the engine cannot actually deliver. The flag is
-        // usable only when it is corroborated by a language claim list or a
-        // matching sidecar.
+        this.refreshNativeAudioTracks(loadSeq);
+        // A bare multiAudio flag is not language evidence. Approve only when
+        // native AudioTrackList inspection, a measured/claimed language list,
+        // or a matching sidecar corroborates the requested rendition.
         const singleMatch = matchScore(probe.targetLang, sourceSingleAudioLang(probe.opt)) >= 0;
         const sidecarMatch = (probe.opt.audioTracks ?? []).some(
           (track) => matchScore(probe.targetLang, track.lang) >= 0);
