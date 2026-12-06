@@ -194,7 +194,14 @@ if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
       try {
         const observedFetch = async (input, init) => {
           const rawUrl = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
+          // The production fetch follows public redirects. Attribute a successful
+          // final response to the exact-ID extractor URL that initiated that chain;
+          // matching only the final URL misses extractors that redirect to media URLs.
+          const exactIdentityRequest = exactServerIdentity(rawUrl, source2IdentityCase);
           const response = await options.fetchImpl(input, init);
+          if (exactIdentityRequest && response.status >= 200 && response.status < 300) {
+            source2ExactIdentityResponses += 1;
+          }
           if (response.status >= 200 && response.status < 300) {
             try {
               const url = new URL(rawUrl);
@@ -257,9 +264,6 @@ if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
     onResponse: (url, _method, status) => {
       const endpoint = source2EndpointCategory(url);
       incrementCounter(source2Trace.responsesByEndpointStatus, `${endpoint}:${status}`);
-      if (status >= 200 && status < 300 && exactServerIdentity(url, source2IdentityCase)) {
-        source2ExactIdentityResponses += 1;
-      }
     },
   });
 }
