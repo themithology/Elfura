@@ -15,10 +15,14 @@ export function isKnownExtractorHost(host) {
   return KNOWN_EXTRACTOR_HOSTS.some(domain => value === domain || value.endsWith(`.${domain}`));
 }
 
-function exactServerPath(url, testCase) {
-  const segments = url.pathname.split('/').filter(Boolean).map(part => {
+function pathSegments(url) {
+  return url.pathname.split('/').filter(Boolean).map(part => {
     try { return decodeURIComponent(part).toLowerCase(); } catch { return part.toLowerCase(); }
   });
+}
+
+function exactServerPath(url, testCase) {
+  const segments = pathSegments(url);
   for (let index = 0; index < segments.length; index += 1) {
     if (segments[index] !== String(testCase.tmdbId).toLowerCase()) continue;
     if (testCase.type === 'movie') {
@@ -36,18 +40,43 @@ function exactServerPath(url, testCase) {
   return false;
 }
 
+/** Some extractors carry the same exact TMDB route in query parameters. */
+function exactServerQuery(url, testCase) {
+  const query = new Map([...url.searchParams.entries()].map(([key, value]) => [key.toLowerCase(), value.toLowerCase()]));
+  const tmdbId = String(testCase.tmdbId).toLowerCase();
+  const id = ['id', 'tmdb', 'tmdbid', 'tmdb_id'].map(key => query.get(key)).find(value => value === tmdbId);
+  if (!id) return false;
+
+  const segments = pathSegments(url);
+  const pathType = segments.some(segment => testCase.type === 'movie'
+    ? segment === 'movie' || segment === 'movies'
+    : segment === 'tv' || segment === 'show' || segment === 'shows' || segment === 'series');
+  const queryType = query.get('type') || query.get('mediatype') || query.get('media_type') || '';
+  if (queryType !== testCase.type && !pathType) return false;
+  if (testCase.type === 'movie') return true;
+
+  const season = String(testCase.season);
+  const episode = String(testCase.episode);
+  const querySeason = query.get('season') || query.get('seasonnumber') || query.get('season_number') || query.get('s');
+  const queryEpisode = query.get('episode') || query.get('episodenumber') || query.get('episode_number') || query.get('e');
+  if (querySeason === season && queryEpisode === episode) return true;
+  for (let index = 0; index < segments.length; index += 1) {
+    if (!['tv', 'show', 'shows', 'series'].includes(segments[index])) continue;
+    if (segments[index + 1] === season && segments[index + 2] === episode) return true;
+    if (segments[index + 1] === `s${season}` && segments[index + 2] === `e${episode}`) return true;
+    if (segments[index + 1] === 'season' && segments[index + 2] === season &&
+        segments[index + 3] === 'episode' && segments[index + 4] === episode) return true;
+  }
+  return false;
+}
+
 /** Return true only when a known extractor request carries the exact TMDB identity. */
 export function exactServerIdentity(input, testCase) {
   if (!testCase || !['movie', 'tv'].includes(testCase.type) || !/^\d{1,12}$/.test(String(testCase.tmdbId || ''))) return false;
   let url;
   try { url = input instanceof URL ? input : new URL(String(input)); } catch { return false; }
   if (url.protocol !== 'https:' || url.username || url.password || url.port || !isKnownExtractorHost(url.hostname)) return false;
-  if (exactServerPath(url, testCase)) return true;
-  if (url.hostname.toLowerCase() !== 'vidbolt.xyz' || url.pathname !== '/api/resolve') return false;
-  const query = url.searchParams;
-  if (query.get('type') !== testCase.type || query.get('id') !== String(testCase.tmdbId)) return false;
-  return testCase.type !== 'tv' ||
-    (query.get('season') === String(testCase.season) && query.get('episode') === String(testCase.episode));
+  return exactServerPath(url, testCase) || exactServerQuery(url, testCase);
 }
 
 /** Parse an HLS attribute list without splitting commas inside quoted values. */
@@ -199,9 +228,13 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   assert.equal(exactServerIdentity('https://www.vidly.pro/movie/372058', movie), true);
   assert.equal(exactServerIdentity('https://vidbolt.xyz/api/resolve?type=movie&id=372058', movie), true);
   assert.equal(exactServerIdentity('https://vidbolt.xyz/api/resolve?type=movie&id=372059', movie), false);
+  assert.equal(exactServerIdentity('https://moviesnexus.fun/api/extract?mediaType=movie&tmdbId=372058', movie), true);
+  assert.equal(exactServerIdentity('https://embed.vidrift.net/embed/movie?id=372058', movie), true);
   assert.equal(exactServerIdentity('https://embed.vidrift.net/embed/tv/289517/1/1', tv), true);
   assert.equal(exactServerIdentity('https://vidbolt.xyz/api/resolve?type=tv&id=289517&season=1&episode=1', tv), true);
-  assert.equal(exactServerIdentity('https://vidbolt.xyz/api/resolve?type=tv&id=289517&season=1&episode=2', tv), false);
+  assert.equal(exactServerIdentity('https://vidly.pro/embed/tv?tmdb=289517&s=1&e=1', tv), true);
+  assert.equal(exactServerIdentity('https://vidly.pro/embed/tv?tmdb=289517&s=1&e=2', tv), false);
+  assert.equal(exactServerIdentity('https://vidly.pro/embed/tv?tmdb=289517&s=2&e=1', tv), false);
   assert.equal(exactServerIdentity('https://evil.example/embed/tv/289517/1/1', tv), false);
   assert.equal(exactServerIdentity('http://vidbolt.xyz/api/resolve?type=movie&id=372058', movie), false);
   assert.equal(exactServerIdentity('https://vidbolt.xyz:8443/api/resolve?type=movie&id=372058', movie), false);

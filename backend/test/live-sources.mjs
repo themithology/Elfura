@@ -60,6 +60,7 @@ const browserHeaders = {
 };
 
 const auditSecret = crypto.createHash('sha256').update('rezero-live-audit-only').digest();
+let source2ExactIdentityAttempts = 0;
 let source2ExactIdentityResponses = 0;
 let source2TitleIdentityVerified = false;
 let source2ReturnedTitle = '';
@@ -119,6 +120,7 @@ function source2TraceSnapshot() {
     searchResponses: source2Trace.searchResponses.map((entry) => ({ ...entry })),
     vidboltResponses: source2Trace.vidboltResponses.map((entry) => ({ ...entry })),
     providerError: source2Trace.providerError,
+    exactIdAttempts: source2ExactIdentityAttempts,
     exactIdResponses: source2ExactIdentityResponses,
   };
 }
@@ -198,6 +200,7 @@ if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
           // final response to the exact-ID extractor URL that initiated that chain;
           // matching only the final URL misses extractors that redirect to media URLs.
           const exactIdentityRequest = exactServerIdentity(rawUrl, source2IdentityCase);
+          if (exactIdentityRequest) source2ExactIdentityAttempts += 1;
           const response = await options.fetchImpl(input, init);
           if (exactIdentityRequest && response.status >= 200 && response.status < 300) {
             source2ExactIdentityResponses += 1;
