@@ -491,21 +491,32 @@ async function runSingleProbe(
         const finalUrl = res.url || cand.url;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         let audioEvidence = { trackCount: 0, languages: [] as string[] };
-        if (cand.probeMp4Audio && res.status === 206 && /^bytes 0-/i.test(res.headers.get('content-range') ?? '') && isSafeUpstreamUrl(finalUrl) && !ct.includes('text/html') && !ct.includes('application/json')) {
-          const bytes = await readBoundedBytes(res, 64 * 1024);
-          audioEvidence = extractMp4AudioEvidence(bytes);
-          const total = Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1] ?? 0);
-          if (audioEvidence.trackCount === 0 && total >= bytes.length && Number.isSafeInteger(total) && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
-            try {
-              audioEvidence = await extractMp4AudioEvidenceByRanges(bytes, total, async (offset, length) => {
-                const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
-                const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
-                if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
-                  await part.body?.cancel().catch(() => {}); return null;
-                }
-                return readBoundedBytes(part, length);
-              });
-            } catch { /* liveness remains valid when metadata is unavailable */ }
+        let mp4Sample: Buffer = Buffer.alloc(0);
+        if (res.ok && isSafeUpstreamUrl(finalUrl) && !ct.includes('text/html') && !ct.includes('application/json')) {
+          // A status-200 response that ignores Range still begins at byte zero;
+          // sample a strict bounded prefix so mislabeled containers cannot be
+          // called live merely because their CDN answered the request.
+          mp4Sample = await readBoundedBytes(res, 64 * 1024);
+          if (sniffMediaBytes(mp4Sample) === 'matroska') {
+            const dead = { alive: false, confirmedDead: true };
+            setCachedLiveness(key, dead);
+            return dead;
+          }
+          if (cand.probeMp4Audio && res.status === 206 && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
+            audioEvidence = extractMp4AudioEvidence(mp4Sample);
+            const total = Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1] ?? 0);
+            if (audioEvidence.trackCount === 0 && total >= mp4Sample.length && Number.isSafeInteger(total)) {
+              try {
+                audioEvidence = await extractMp4AudioEvidenceByRanges(mp4Sample, total, async (offset, length) => {
+                  const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
+                  const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
+                  if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
+                    await part.body?.cancel().catch(() => {}); return null;
+                  }
+                  return readBoundedBytes(part, length);
+                });
+              } catch { /* liveness remains valid when metadata is unavailable */ }
+            }
           }
         } else {
           try { await res.body?.cancel(); } catch { /* ignore */ }

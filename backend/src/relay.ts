@@ -31,7 +31,7 @@ import {
 } from './security.js';
 import { restrictedFetchWithRedirects } from './restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './sources/lang.js';
-import { isImageContentType, isPng, unwrapPngTransportStream } from './sources/media-sniff.js';
+import { isImageContentType, isPng, sniffMediaBytes, unwrapPngTransportStream } from './sources/media-sniff.js';
 import { PolicyCache } from './memory-policy.js';
 
 const DEFAULT_RELAY_UA =
@@ -1626,6 +1626,57 @@ export async function handleStreamRelay(
       setCloudflareCache(res, 'no-store');
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'wrapped segment exceeded the unwrap ceiling' }));
+      return;
+    }
+
+    // Nxsha can advertise an MP4 row whose CDN answers with a generic Matroska
+    // MIME type. When the sealed Source 3 MP4 ticket requests byte zero, sniff a
+    // small prefix and correct only a confirmed ISO-BMFF/WebM response. This is
+    // a bounded streaming pass-through: bytes and Range headers are preserved.
+    const source3ContainerMime = /^(?:video\/mkv|video\/x-matroska|application\/x-matroska|application\/octet-stream)$/i.test(ct.split(';', 1)[0].trim());
+    const startsAtZero = !req.headers.range || /^bytes=0-/i.test(req.headers.range);
+    if (ticket.k === 'a' && fallbackReferer && req.method !== 'HEAD' && upstreamRes.body && source3ContainerMime && startsAtZero) {
+      const reader = upstreamRes.body.getReader();
+      const chunks: Uint8Array[] = [];
+      const sampleParts: Uint8Array[] = [];
+      let sampledBytes = 0;
+      let done = false;
+      while (sampledBytes < 4096 && !done) {
+        const next = await reader.read();
+        done = next.done;
+        if (!next.value) continue;
+        chunks.push(next.value);
+        const sample = next.value.subarray(0, Math.min(next.value.byteLength, 4096 - sampledBytes));
+        sampleParts.push(sample);
+        sampledBytes += sample.byteLength;
+      }
+      const mediaKind = sniffMediaBytes(Buffer.concat(sampleParts.map(part => Buffer.from(part)), sampledBytes));
+      const outContentType = mediaKind === 'mp4'
+        ? 'video/mp4'
+        : mediaKind === 'webm'
+          ? 'video/webm'
+          : upstreamRes.headers.get('content-type') || 'application/octet-stream';
+      setCloudflareCache(res, 'segment');
+      const headers: Record<string, string> = {
+        'Content-Type': outContentType,
+        'X-Content-Type-Options': 'nosniff',
+      };
+      for (const name of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+        const value = upstreamRes.headers.get(name);
+        if (value) headers[name] = value;
+      }
+      res.writeHead(upstreamRes.status, headers);
+      const stream = Readable.from((async function* () {
+        try {
+          yield* chunks;
+          while (!done) {
+            const next = await reader.read();
+            done = next.done;
+            if (next.value) yield next.value;
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+      })());
+      await pipeline(stream, res);
       return;
     }
 

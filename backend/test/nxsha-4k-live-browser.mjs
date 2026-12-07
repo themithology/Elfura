@@ -9,9 +9,22 @@ import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
 const DEFAULT_MOVIE_IDS = '579974,801688,872906,350312,864692,27205,603692,569094,575264,438631';
-const movieIds = [...new Set(String(process.env.NXSHA_4K_MOVIE_IDS || DEFAULT_MOVIE_IDS)
+const DEFAULT_TV_EPISODES = '46260:1:1,84105:1:1,79352:1:1,1399:1:1';
+const movieIdInput = process.env.NXSHA_4K_MOVIE_IDS ?? DEFAULT_MOVIE_IDS;
+const tvEpisodeInput = process.env.NXSHA_4K_TV_EPISODES ?? DEFAULT_TV_EPISODES;
+const movieIds = [...new Set(String(movieIdInput)
   .split(',').map(value => value.trim()).filter(value => /^\d{1,9}$/.test(value)))].slice(0, 12);
-if (!movieIds.length) throw new Error('no-valid-movie-ids');
+const tvEpisodes = [...new Set(String(tvEpisodeInput)
+  .split(',').map(value => value.trim()).filter(value => /^\d{1,9}:\d{1,3}:\d{1,3}$/.test(value)))].slice(0, 12)
+  .map(value => {
+    const [tmdbId, season, episode] = value.split(':');
+    return { tmdbId, season: Number(season), episode: Number(episode) };
+  });
+const playbackCases = [
+  ...movieIds.map(tmdbId => ({ mediaType: 'movie', tmdbId })),
+  ...tvEpisodes.map(episode => ({ mediaType: 'tv', ...episode })),
+].slice(0, 12);
+if (!playbackCases.length) throw new Error('no-valid-playback-cases');
 
 const config = loadBackendConfig();
 const { server } = createBackendServer({ ...config, isProd: false, resolveTimeoutMs: 20_000 });
@@ -25,7 +38,13 @@ let activeCandidateId = null;
 let relayResponseEvents = [];
 const relayRequestAttributions = new WeakMap();
 const pendingRelayAttributions = new Set();
-const report = { success: false, triedMovieCount: movieIds.length, movieIds, caseResults };
+const report = {
+  success: false,
+  triedCaseCount: playbackCases.length,
+  movieIds,
+  tvEpisodes,
+  caseResults,
+};
 
 async function settleRelayAttributions() {
   while (pendingRelayAttributions.size) {
@@ -234,19 +253,32 @@ try {
       );
     } catch { /* diagnostic-only; never report response URLs or bodies */ }
   });
-  let attemptBudget = 8;
+  const MAX_CANDIDATE_ATTEMPTS_PER_CASE = 2;
 
-  for (const tmdbId of movieIds) {
+  for (const testCase of playbackCases) {
+    const { mediaType, tmdbId, season, episode } = testCase;
     if (caseResults.length) {
       activeCandidateId = null;
       await page.goto('about:blank').catch(() => {});
     }
     await settleRelayAttributions();
     relayResponseEvents = [];
-    const caseResult = { tmdbId, discovery: 'pending', source3OptionCount: 0, candidates: [], attempts: [], relayResponses: [] };
+    const caseResult = {
+      mediaType,
+      tmdbId,
+      ...(mediaType === 'tv' ? { season, episode } : {}),
+      discovery: 'pending',
+      source3OptionCount: 0,
+      candidates: [],
+      attempts: [],
+      relayResponses: [],
+    };
     caseResults.push(caseResult);
     try {
-      await page.goto(`${base}/embed/movie/${tmdbId}?source=source-3&lang=hi&autoplay=1&muted=1`, {
+      const embedPath = mediaType === 'tv'
+        ? `/embed/tv/${tmdbId}/${season}/${episode}`
+        : `/embed/movie/${tmdbId}`;
+      await page.goto(`${base}${embedPath}?source=source-3&lang=hi&autoplay=1&muted=1`, {
         waitUntil: 'domcontentloaded',
         timeout: 30_000,
       });
@@ -291,9 +323,7 @@ try {
       }
       await snapshot();
 
-      for (const candidate of uhdCandidates.slice(0, 4)) {
-        if (attemptBudget <= 0) break;
-        attemptBudget--;
+      for (const candidate of uhdCandidates.slice(0, MAX_CANDIDATE_ATTEMPTS_PER_CASE)) {
         const attempt = { option: candidate, success: false, stage: 'select-option' };
         caseResult.attempts.push(attempt);
         const attemptResponseStart = relayResponseEvents.length;
@@ -316,6 +346,46 @@ try {
           if (!selected.ok) {
             attempt.failure = selected.reason ?? 'source-selection-rejected';
             continue;
+          }
+          if (candidate.type === 'mp4') {
+            attempt.relayPrefix = await page.evaluate(async id => {
+              const option = window.__elfura?.player?.getSources?.().find(item => item.id === id);
+              if (!option?.url) return { result: 'source-url-unavailable' };
+              let response;
+              let reader;
+              let prefix = new Uint8Array(0);
+              try {
+                response = await fetch(option.url, {
+                  headers: { Range: 'bytes=0-63' },
+                  signal: AbortSignal.timeout(10_000),
+                });
+                reader = response.body?.getReader();
+                if (reader) {
+                  const first = await reader.read();
+                  if (first.value) prefix = first.value.subarray(0, 16);
+                }
+              } catch (error) {
+                return { result: error instanceof Error ? error.name : 'probe-error' };
+              } finally {
+                await reader?.cancel().catch(() => {});
+              }
+              const bytes = Array.from(prefix);
+              const prefixKind = bytes.length >= 12 && String.fromCharCode(...bytes.slice(4, 8)) === 'ftyp'
+                ? 'iso-bmff'
+                : bytes.length >= 4 && bytes.slice(0, 4).map(value => value.toString(16).padStart(2, '0')).join('') === '1a45dfa3'
+                  ? 'ebml-container'
+                  : bytes.length >= 1 && bytes[0] === 0x47
+                    ? 'transport-stream-like'
+                    : 'other';
+              const contentLength = response.headers.get('content-length') ?? '';
+              return {
+                status: response.status,
+                contentType: (response.headers.get('content-type') ?? '').split(';', 1)[0].slice(0, 80) || null,
+                contentRange: (response.headers.get('content-range') ?? '').slice(0, 80) || null,
+                contentLength: /^\d+$/.test(contentLength) ? Number(contentLength) : null,
+                prefixKind,
+              };
+            }, candidate.id).catch(error => ({ result: error instanceof Error ? error.name : 'probe-error' }));
           }
 
           attempt.stage = 'engine-load';
@@ -411,7 +481,14 @@ try {
           attempt.stage = '4k-video-decoded';
           attempt.finalState = finalState;
           report.success = true;
-          report.confirmed = { tmdbId, option: candidate, selectedLevel: attempt.selectedLevel, state: attempt.finalState };
+          report.confirmed = {
+            mediaType,
+            tmdbId,
+            ...(mediaType === 'tv' ? { season, episode } : {}),
+            option: candidate,
+            selectedLevel: attempt.selectedLevel,
+            state: attempt.finalState,
+          };
           break;
         } catch (error) {
           attempt.failure = error instanceof Error ? error.name : 'Error';
@@ -449,7 +526,9 @@ try {
   }
 
   const caseSummaries = caseResults.map(result => ({
+    mediaType: result.mediaType,
     tmdbId: result.tmdbId,
+    ...(result.mediaType === 'tv' ? { season: result.season, episode: result.episode } : {}),
     discovery: result.discovery,
     source3OptionCount: result.source3OptionCount,
     candidates: result.candidates.slice(0, 4).map(option => `${option.id}:${option.type}:${option.quality}`),
@@ -457,6 +536,7 @@ try {
       id: attempt.option.id,
       success: attempt.success,
       failure: attempt.failure ?? null,
+      prefixProbe: attempt.relayPrefix ?? null,
       relay: (attempt.relayResponses ?? []).slice(-3).map(response => ({
         candidateId: response.candidateId,
         status: response.status,
@@ -495,16 +575,26 @@ try {
     ...(result.failure ? { failure: result.failure } : {}),
   }));
   for (const caseSummary of caseSummaries) {
-    console.log(`::notice title=Nxsha4KCase-${caseSummary.tmdbId}::${JSON.stringify(caseSummary)}`);
+    console.log(`::notice title=Nxsha4KCase-${caseSummary.mediaType}-${caseSummary.tmdbId}::${JSON.stringify(caseSummary)}`);
   }
   const summary = {
     success: report.success,
-    triedMovieCount: report.triedMovieCount,
-    moviesWithSource3Options: caseResults.filter(result => result.source3OptionCount > 0).length,
-    moviesWithUhdOptions: caseResults.filter(result => result.candidates.length > 0).length,
+    triedCaseCount: report.triedCaseCount,
+    movieCaseCount: caseResults.filter(result => result.mediaType === 'movie').length,
+    tvEpisodeCount: caseResults.filter(result => result.mediaType === 'tv').length,
+    casesWithSource3Options: caseResults.filter(result => result.source3OptionCount > 0).length,
+    casesWithUhdOptions: caseResults.filter(result => result.candidates.length > 0).length,
     confirmed: report.confirmed ? {
+      mediaType: report.confirmed.mediaType,
       tmdbId: report.confirmed.tmdbId,
-      option: report.confirmed.option,
+      ...(report.confirmed.mediaType === 'tv'
+        ? { season: report.confirmed.season, episode: report.confirmed.episode }
+        : {}),
+      option: {
+        id: report.confirmed.option.id,
+        type: report.confirmed.option.type,
+        quality: report.confirmed.option.quality,
+      },
       selectedLevel: report.confirmed.selectedLevel,
       playback: report.confirmed.state?.playback ?? null,
       decodedFrameEvents: report.confirmed.state?.decodedFrameEvents?.slice(-2) ?? [],

@@ -4,10 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       movie_ids:
-        description: Comma-separated TMDB movie IDs to probe (max 12)
+        description: Comma-separated TMDB movie IDs to probe (max 12 combined cases)
         required: false
         type: string
         default: '569094,575264,438631'
+      tv_episodes:
+        description: Comma-separated TMDB TV cases as id:season:episode (max 12 combined cases)
+        required: false
+        type: string
+        default: '46260:1:1,84105:1:1,79352:1:1,1399:1:1'
   push:
     paths:
       - '.github/workflows/nxsha-4k-live-browser.yml'
@@ -54,6 +59,7 @@ jobs:
           TMDB_TIMEOUT_MS: '10000'
           OPENSUBTITLES_ENABLED: '0'
           NXSHA_4K_MOVIE_IDS: ${{ github.event_name == 'workflow_dispatch' && inputs.movie_ids || '569094,575264,438631' }}
+          NXSHA_4K_TV_EPISODES: ${{ github.event_name == 'workflow_dispatch' && inputs.tv_episodes || '46260:1:1,84105:1:1,79352:1:1,1399:1:1' }}
           NXSHA_4K_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/nxsha-4k-browser-audit.json
       - name: Preserve sanitized browser evidence
         if: always()
