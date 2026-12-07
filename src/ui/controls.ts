@@ -2647,6 +2647,7 @@ export class PlayerUI {
   }
 
   private renderQualityPanel(): void {
+    this.player.discoverSourceMetadata();
     this.renderQuality();
     this.renderSources();
   }

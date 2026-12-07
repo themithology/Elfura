@@ -188,6 +188,76 @@ function sourceOptionMatchesLanguage(source: SourceOption, wanted: string): bool
     sourceHasReportedLanguageMatch(source, wanted);
 }
 
+interface SourceManifestMetadata {
+  audioLangs?: string[];
+  qualityLadder?: number[];
+  qualityOptions?: number;
+}
+
+/** Extract distinct measured HLS rendition heights; provider labels are not evidence. */
+function extractHlsQualityEvidence(manifest: string): Pick<SourceManifestMetadata, 'qualityLadder' | 'qualityOptions'> {
+  const heights = new Set<number>();
+  let variants = 0;
+  for (const line of manifest.split(/\r?\n/)) {
+    if (!/^#EXT-X-STREAM-INF\b/i.test(line.trim())) continue;
+    variants++;
+    const match = line.match(/\bRESOLUTION\s*=\s*\d+\s*x\s*(\d+)/i);
+    const height = Number(match?.[1]);
+    if (Number.isFinite(height) && height > 0) heights.add(height);
+  }
+  const qualityLadder = [...heights].sort((a, b) => b - a);
+  return {
+    qualityOptions: variants ? qualityLadder.length : 1,
+    qualityLadder,
+  };
+}
+
+/** Extract DASH video heights and audio languages from the already fetched MPD. */
+function extractDashManifestMetadata(mpd: string): SourceManifestMetadata {
+  const heights = new Set<number>();
+  for (const match of mpd.matchAll(/<(?:[\w.-]+:)?Representation\b[^>]*\bheight\s*=\s*["'](\d+)["'][^>]*>/gi)) {
+    const height = Number(match[1]);
+    if (Number.isFinite(height) && height > 0) heights.add(height);
+  }
+
+  const attribute = (tag: string, name: string): string => {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return tag.match(new RegExp(`\\b${escaped}\\s*=\\s*["']([^"']*)["']`, 'i'))?.[1] ?? '';
+  };
+  const audioLangs = new Set<string>();
+  for (const match of mpd.matchAll(/<(?:[\w.-]+:)?AdaptationSet\b[^>]*>/gi)) {
+    const openTag = match[0];
+    const start = (match.index ?? 0) + openTag.length;
+    if (/\/\s*>$/.test(openTag)) continue;
+    const close = /<\/(?:[\w.-]+:)?AdaptationSet\s*>/ig;
+    close.lastIndex = start;
+    const end = close.exec(mpd);
+    if (!end) continue;
+    const body = mpd.slice(start, end.index);
+    const representations = [...body.matchAll(/<(?:[\w.-]+:)?Representation\b[^>]*>/gi)];
+    const setType = attribute(openTag, 'contentType') || attribute(openTag, 'mimeType');
+    const hasAudioRepresentation = representations.some(rep =>
+      /audio/i.test(attribute(rep[0], 'contentType') || attribute(rep[0], 'mimeType')));
+    if (!/audio/i.test(setType) && !hasAudioRepresentation) continue;
+    const label = body.match(/<(?:[\w.-]+:)?Label\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?Label\s*>/i)?.[1]
+      ?.replace(/<[^>]+>/g, '').replace(/&amp;/gi, '&').trim();
+    const setLanguage = trackLanguage(attribute(openTag, 'lang') || attribute(openTag, 'xml:lang'), label);
+    if (!representations.length && setLanguage !== 'und') audioLangs.add(setLanguage);
+    for (const rep of representations) {
+      const repLanguage = trackLanguage(attribute(rep[0], 'lang') || attribute(rep[0], 'xml:lang'), attribute(rep[0], 'label'));
+      const lang = repLanguage !== 'und' ? repLanguage : setLanguage;
+      if (lang !== 'und') audioLangs.add(lang);
+    }
+  }
+
+  const qualityLadder = [...heights].sort((a, b) => b - a);
+  return {
+    audioLangs: [...audioLangs],
+    qualityLadder,
+    qualityOptions: qualityLadder.length,
+  };
+}
+
 /**
  * Defend the player boundary as well as the backend boundary. Raw catalogue
  * fields are stripped; normalized provider reports remain separate from
@@ -394,6 +464,8 @@ export class ElfuraPlayer {
   private externalAudio = new ExternalAudioSync();
 
   private sources: SourceOption[] = [];
+  /** Source options already inspected for manifest metadata without activation. */
+  private sourceMetadataProbeKeys = new Set<string>();
   // Generic source groups supplied by the backend; fallback supports older servers.
   private sourceGroups: string[] = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
   private pendingSourceGroups: string[] = [];
@@ -722,8 +794,9 @@ export class ElfuraPlayer {
     }
   }
 
-  private recordDiscoveredAudioLangs(opt: SourceOption, langs: string[]): void {
-    if (!langs.length) return;
+  private recordDiscoveredAudioLangs(opt: SourceOption, langs: string[]): boolean {
+    const measuredLangs = [...new Set(langs.map(canonLang).filter(lang => lang !== 'und' && lang !== 'mul'))];
+    if (!measuredLangs.length) return false;
     const fp = opt.fingerprint;
     // `primary` and `sources[]` are separately decoded JSON objects. Keep the
     // active object and its list entry in sync or mergeNativeAudio can still
@@ -732,20 +805,76 @@ export class ElfuraPlayer {
     for (const source of this.sources) {
       if (source.id === opt.id || (fp && source.fingerprint === fp)) targets.add(source);
     }
+    let changed = false;
     for (const s of targets) {
       // Positive engine evidence supersedes provider reports for this exact stream.
-      delete s.reportedAudioLangs;
-      if (langs.length > 1 || s.multiAudio) {
+      if (s.reportedAudioLangs?.length) {
+        delete s.reportedAudioLangs;
+        changed = true;
+      }
+      if (measuredLangs.length > 1 || s.multiAudio) {
         const merged = [...(s.availableAudioLangs ?? [])];
-        for (const code of langs) {
-          if (code && code !== 'und' && !merged.includes(code)) merged.push(code);
+        for (const code of measuredLangs) {
+          if (!merged.includes(code)) merged.push(code);
         }
-        s.availableAudioLangs = merged;
-        if (merged.length > 1) s.multiAudio = true;
-      } else if (!s.audioLang || s.audioLang === 'und') {
-        s.audioLang = langs[0];
+        if (JSON.stringify(merged) !== JSON.stringify(s.availableAudioLangs ?? [])) {
+          s.availableAudioLangs = merged;
+          changed = true;
+        }
+        if (merged.length > 1 && s.multiAudio !== true) {
+          s.multiAudio = true;
+          changed = true;
+        }
+      } else if (!s.audioLang || s.audioLang === 'und' || s.audioLang === 'mul') {
+        if (s.audioLang !== measuredLangs[0]) {
+          s.audioLang = measuredLangs[0];
+          changed = true;
+        }
       }
     }
+    return changed;
+  }
+
+  private recordDiscoveredQualityEvidence(
+    opt: SourceOption,
+    heights: number[],
+    qualityOptions: number,
+  ): boolean {
+    if (opt.qualityLabelsUnreliable || !Number.isFinite(qualityOptions) || qualityOptions < 0) return false;
+    const ladder = [...new Set(heights.filter(height => Number.isFinite(height) && height > 0))]
+      .sort((a, b) => b - a);
+    // A manifest or engine response without measured heights is inconclusive;
+    // never let it erase a previously measured quality ladder.
+    if (!ladder.length || qualityOptions === 0) return false;
+    const measuredOptions = ladder.length;
+    const fp = opt.fingerprint;
+    const targets = new Set<SourceOption>([opt]);
+    for (const source of this.sources) {
+      if (source.id === opt.id || (fp && source.fingerprint === fp)) targets.add(source);
+    }
+    let changed = false;
+    for (const source of targets) {
+      if (source.qualityLabelsUnreliable) continue;
+      if (source.qualityOptions !== measuredOptions) {
+        source.qualityOptions = measuredOptions;
+        changed = true;
+      }
+      if (JSON.stringify(source.qualityLadder ?? []) !== JSON.stringify(ladder)) {
+        source.qualityLadder = ladder;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private recordSourceManifestMetadata(opt: SourceOption, metadata: SourceManifestMetadata): boolean {
+    const audioChanged = metadata.audioLangs?.length
+      ? this.recordDiscoveredAudioLangs(opt, metadata.audioLangs)
+      : false;
+    const qualityChanged = metadata.qualityOptions !== undefined
+      ? this.recordDiscoveredQualityEvidence(opt, metadata.qualityLadder ?? [], metadata.qualityOptions)
+      : false;
+    return audioChanged || qualityChanged;
   }
 
   private effectiveSpeedScore(opt: SourceOption): number {
@@ -1095,6 +1224,7 @@ export class ElfuraPlayer {
           // surface, and playback must not be disturbed by a list refresh.
           this.sortSourcesForDisplay(this.desiredAudioLang ?? this.currentAudio?.lang ?? null);
           this.emit('sourcesUpdated', this.sources);
+          this.scheduleSourceMetadataHydration();
         }
         // The desired language may only auto-switch when a new carrier candidate
         // was pushed, or when merged evidence just made a lane carry the
@@ -1475,17 +1605,24 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Lightweight concurrent probe against our uniform `/api/v1/stream` relay.
-   * Measures true end-to-end upstream latency, verifies the stream is alive
-   * (and actually carries `targetLang` when probing multi-audio HLS), and
-   * warms the backend RAM manifest cache so `hls.js` / `dash.js` starts in <2ms.
+   * Fetch and inspect a candidate manifest through the same-origin relay.
+   * Normal selection probes also measure latency, verify child playlists, and
+   * record evidence; `applyMetadata=false` returns a metadata-only snapshot
+   * without mutating player state or fetching child playlists.
    */
   private async probeCandidateViaFetch(
     opt: SourceOption,
     targetLang: string | null,
     signal: AbortSignal,
     timeoutMs = 3200,
-  ): Promise<{ ok: boolean; loadFailed: boolean; rttMs: number; languageRejected?: boolean }> {
+    applyMetadata = true,
+  ): Promise<{
+    ok: boolean;
+    loadFailed: boolean;
+    rttMs: number;
+    languageRejected?: boolean;
+    metadata?: SourceManifestMetadata;
+  }> {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
 
@@ -1515,7 +1652,7 @@ export class ElfuraPlayer {
         }
         const rtt = nowMs();
         if (!ok) return { ok: false, loadFailed: true, rttMs: rtt };
-        this.recordMeasuredLatency(opt, rtt);
+        if (applyMetadata) this.recordMeasuredLatency(opt, rtt);
         if (targetLang && targetLang !== 'und') {
           const matches =
             matchScore(targetLang, sourceSingleAudioLang(opt)) >= 0 ||
@@ -1535,9 +1672,17 @@ export class ElfuraPlayer {
 
       if (opt.type === 'dash' || lead.includes('<MPD')) {
         if (!lead.includes('<MPD')) return { ok: false, loadFailed: true, rttMs: rtt };
-        if (this.dashHasDefinitelyUnsupportedHevc(text)) return { ok: false, loadFailed: true, rttMs: rtt };
-        this.recordMeasuredLatency(opt, rtt);
-        return { ok: true, loadFailed: false, rttMs: rtt };
+        if (applyMetadata && this.dashHasDefinitelyUnsupportedHevc(text)) return { ok: false, loadFailed: true, rttMs: rtt };
+        const metadata = extractDashManifestMetadata(text);
+        if (applyMetadata) {
+          const changed = this.recordSourceManifestMetadata(opt, metadata);
+          this.recordMeasuredLatency(opt, rtt);
+          if (changed && this.sources.some(source => source.id === opt.id &&
+              (!opt.fingerprint || source.fingerprint === opt.fingerprint))) {
+            this.emit('sourcesUpdated', this.sources);
+          }
+        }
+        return { ok: true, loadFailed: false, rttMs: rtt, metadata };
       }
 
       if (!lead.startsWith('#EXTM3U')) {
@@ -1549,22 +1694,30 @@ export class ElfuraPlayer {
 
       // Check the exact advertised profile and audio/video codec set. A generic
       // HEVC profile may probe true while this stream's profile is unsupported.
-      if (hlsHevcDefinitelyUnsupported(text, mime => this.supportsHlsMimeType(mime))) {
+      if (applyMetadata && hlsHevcDefinitelyUnsupported(text, mime => this.supportsHlsMimeType(mime))) {
         return { ok: false, loadFailed: true, rttMs: rtt };
       }
-
-      this.recordMeasuredLatency(opt, rtt);
 
       let matchedAudioUri: string | null = null;
       const audioRenditions = extractHlsAudioRenditions(text);
       const discoveredManifestLangs = [...new Set(audioRenditions
         .map(track => track.lang)
         .filter(lang => lang !== 'und'))];
+      const qualityEvidence = extractHlsQualityEvidence(text);
+      const metadata: SourceManifestMetadata = {
+        ...qualityEvidence,
+        audioLangs: discoveredManifestLangs,
+      };
+      if (applyMetadata) {
+        const changed = this.recordSourceManifestMetadata(opt, metadata);
+        this.recordMeasuredLatency(opt, rtt);
+        if (changed && this.sources.some(source => source.id === opt.id &&
+            (!opt.fingerprint || source.fingerprint === opt.fingerprint))) {
+          this.emit('sourcesUpdated', this.sources);
+        }
+      }
       const defaultAudioUri = audioRenditions.find(track => track.default && track.uri)?.uri ??
         audioRenditions.find(track => track.uri)?.uri ?? null;
-      if (discoveredManifestLangs.length > 0) {
-        this.recordDiscoveredAudioLangs(opt, discoveredManifestLangs);
-      }
 
       if (targetLang && targetLang !== 'und') {
         const hasSidecarMatch = (opt.audioTracks ?? []).some((a) => matchScore(targetLang, a.lang) >= 0);
@@ -1589,7 +1742,7 @@ export class ElfuraPlayer {
 
       // Backend `/api/v1/stream` playlists were already deep-verified (including child playlists)
       // by `liveness.ts` on the server — only double-check child playlists for raw non-proxy URLs!
-      if (streamInfLines.length > 0 && !isBackendTicket) {
+      if (applyMetadata && streamInfLines.length > 0 && !isBackendTicket) {
         let variantChildUri: string | null = null;
         for (let i = 0; i < lines.length; i++) {
           if (/^#EXT-X-STREAM-INF\b/i.test(lines[i].trim())) {
@@ -1620,20 +1773,109 @@ export class ElfuraPlayer {
             }),
           );
           if (childResults.some((okChild) => !okChild)) {
-            return { ok: false, loadFailed: true, rttMs: nowMs() };
+            return { ok: false, loadFailed: true, rttMs: nowMs(), metadata };
           }
         }
       } else if (streamInfLines.length === 0 && !/#EXTINF\b|#EXT-X-MAP\b/i.test(text)) {
-        return { ok: false, loadFailed: true, rttMs: rtt };
+        return { ok: false, loadFailed: true, rttMs: rtt, metadata };
       }
 
-      return { ok: true, loadFailed: false, rttMs: nowMs() };
+      return { ok: true, loadFailed: false, rttMs: nowMs(), metadata };
     } catch {
       // A ranking timeout is not proof that a backend-verified source is dead.
       // Keep slow/mobile candidates eligible for startup fallback and language failover.
       if (signal.aborted || timeoutSig.aborted) return { ok: false, loadFailed: false, rttMs: nowMs() };
       return { ok: false, loadFailed: true, rttMs: nowMs() };
     }
+  }
+
+  /** Request an immediate, non-switching inspection of incomplete source rows. */
+  discoverSourceMetadata(): void {
+    this.scheduleSourceMetadataHydration(0);
+  }
+
+  /**
+   * Fetch a bounded set of unmeasured HLS/DASH manifests in the background so
+   * source rows learn their real audio languages and quality ladders before a
+   * viewer has to activate each server. This never attaches an engine or marks
+   * a candidate failed; it only stores positive manifest metadata.
+   */
+  private scheduleSourceMetadataHydration(delayMs = 1_200): void {
+    if (this.destroyed) return;
+    const resolveGeneration = this.resolveGeneration;
+    const episodeGeneration = this.episodeGeneration;
+    const needsMetadata = (source: SourceOption) => {
+      const measuredLanguages = [...new Set((source.availableAudioLangs ?? [])
+        .map(canonLang).filter(lang => lang !== 'und' && lang !== 'mul'))];
+      const hasMeasuredAudio = source.multiAudio === true
+        ? measuredLanguages.length > 1
+        : sourceHasMeasuredAudioLanguage(source);
+      const hasMeasuredQuality = source.qualityLabelsUnreliable ||
+        (source.qualityLadder ?? []).some(height => Number.isFinite(height) && height > 0);
+      return !hasMeasuredAudio || !hasMeasuredQuality;
+    };
+    const metadataProbeKeys = this.sourceMetadataProbeKeys ?? (this.sourceMetadataProbeKeys = new Set<string>());
+    const candidates = this.sources
+      .filter(source =>
+        source.id !== this.currentSource?.id &&
+        !this.isCandidateFailed(source) &&
+        (source.type === 'hls' || source.type === 'dash') &&
+        needsMetadata(source) &&
+        this.canPreProbeViaFetch(source),
+      )
+      .filter(source => !metadataProbeKeys.has(`${source.id}\n${source.url}`))
+      .slice(0, 16);
+    for (const source of candidates) metadataProbeKeys.add(`${source.id}\n${source.url}`);
+    if (!candidates.length) return;
+
+    const stillCurrent = () => !this.destroyed &&
+      this.resolveGeneration === resolveGeneration &&
+      this.episodeGeneration === episodeGeneration;
+    const stillListed = (option: SourceOption) => this.sources.some(source =>
+      source.id === option.id && source.url === option.url &&
+      (!option.fingerprint || source.fingerprint === option.fingerprint),
+    );
+
+    void (async () => {
+      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
+      let cursor = 0;
+      const worker = async () => {
+        while (stillCurrent() && cursor < candidates.length) {
+          const option = candidates[cursor++];
+          const key = `${option.id}\n${option.url}`;
+          if (!stillListed(option)) {
+            metadataProbeKeys.delete(key);
+            continue;
+          }
+          try {
+            const result = await this.probeCandidateViaFetch(
+              option,
+              null,
+              new AbortController().signal,
+              2_500,
+              false,
+            );
+            if (!stillCurrent()) return;
+            if (!stillListed(option)) {
+              metadataProbeKeys.delete(key);
+              continue;
+            }
+            // Metadata discovery is not a liveness decision; retain positive parsed fields.
+            if (!result.metadata) {
+              metadataProbeKeys.delete(key);
+              continue;
+            }
+            if (this.recordSourceManifestMetadata(option, result.metadata)) {
+              this.emit('sourcesUpdated', this.sources);
+            }
+          } catch {
+            // Optional metadata enrichment must never disrupt playback.
+            metadataProbeKeys.delete(key);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(2, candidates.length) }, worker));
+    })();
   }
 
   /**
@@ -1981,6 +2223,7 @@ export class ElfuraPlayer {
       const resolveSource = (opt: SourceOption): SourceOption => this.resolveSourceOption(opt);
       if (data.primary) data.primary = resolveSource(data.primary);
       this.sources = data.sources.map(resolveSource);
+      this.sourceMetadataProbeKeys?.clear();
       // Slow sources keep resolving server-side after this response is sealed.
       // Ask for them a moment later and append whatever finished, so the list
       // fills in instead of being frozen at whatever answered first.
@@ -2075,6 +2318,7 @@ export class ElfuraPlayer {
               this.mergeNativeAudio(native);
               this.sortSourcesForDisplay(this.desiredAudioLang ?? this.currentAudio?.lang ?? null);
               this.emit('sourcesUpdated', this.sources);
+              this.scheduleSourceMetadataHydration();
               // If the user explicitly requested a language while the group
               // was unavailable, retry it only when the newly visible list
               // actually reports that language. Never relabel current audio.
@@ -2123,6 +2367,7 @@ export class ElfuraPlayer {
         if (!isCurrent()) return;
         await this.activateSourceOption(data.primary ?? this.sources[0], false);
       }
+      this.scheduleSourceMetadataHydration();
     } catch (err) {
       if (isCurrent()) {
         this.shell.dataset.buffering = 'false';
@@ -2210,6 +2455,7 @@ export class ElfuraPlayer {
     else if (engine === 'dash') void this.loadDash(url, loadSeq, startHint).catch(onEngineError);
     else this.loadNative(url, loadSeq, startHint);
 
+    this.scheduleSourceMetadataHydration();
     this.applyInitialPrefs();
   }
 
@@ -3454,6 +3700,7 @@ export class ElfuraPlayer {
     this.video.load();
     this.currentSource = null;
     this.sources = [];
+    this.sourceMetadataProbeKeys?.clear();
     this.pendingSourceGroups = [];
     this.prewarmedNext = null;
     this.skipLookupKey = '';
@@ -3549,6 +3796,7 @@ export class ElfuraPlayer {
       this.emit('segments:invalidate', {});
 
       this.sources = pre.sources;
+      this.sourceMetadataProbeKeys?.clear();
       if (Array.isArray(pre.sourceGroups)) this.sourceGroups = [...new Set(pre.sourceGroups.filter(id => /^source-[1-9]\d{0,3}$/.test(id)))].slice(0, 32);
       this.pendingSourceGroups = (pre.pendingSources ?? []).filter(id => typeof id === 'string');
       if (pre.waveUpdates || this.pendingSourceGroups.length) {
@@ -3578,6 +3826,7 @@ export class ElfuraPlayer {
       }
       await this.activateSourceOption(initial, false);
       if (this.destroyed || generation !== this.episodeGeneration) return;
+      this.scheduleSourceMetadataHydration();
       this.playSelectedEpisode(generation);
       return;
     }
@@ -3895,6 +4144,10 @@ export class ElfuraPlayer {
               : '',
         }))
         .sort((a, b) => b.height - a.height);
+      if (this.currentSource && !this.currentSource.qualityLabelsUnreliable && data.levels.length) {
+        const heights = [...new Set(this.qualityLevels.map(level => level.height).filter(height => height > 0))];
+        this.recordDiscoveredQualityEvidence(this.currentSource, heights, heights.length);
+      }
       this.emit('qualityLevels', this.qualityLevels);
       this.applyQualityCap();
       this.applyPendingQuality();
@@ -4011,6 +4264,10 @@ export class ElfuraPlayer {
         label: rep.height ? `${rep.height}p` : '',
       }))
       .sort((a, b) => b.height - a.height);
+    if (this.currentSource && !this.currentSource.qualityLabelsUnreliable) {
+      const heights = [...new Set(this.qualityLevels.map(level => level.height).filter(height => height > 0))];
+      this.recordDiscoveredQualityEvidence(this.currentSource, heights, heights.length);
+    }
     this.emit('qualityLevels', this.qualityLevels);
   }
 
@@ -4415,6 +4672,7 @@ export class ElfuraPlayer {
       if (recovered.length) {
         this.reorderSourcesHierarchy(this.desiredAudioLang);
         this.emit('sourcesUpdated', this.sources);
+        this.scheduleSourceMetadataHydration();
       }
       const next = this.sources.find(s => !this.isCandidateFailed(s));
       if (!next) return;

@@ -11,6 +11,9 @@ on:
       - 'backend/src/sources/types.ts'
       - 'backend/test/audio-evidence-provenance.mjs'
       - 'backend/test/audio-language*'
+      - 'backend/test/player-audio-retry.mjs'
+      - 'backend/test/player-audio-autoswitch.mjs'
+      - 'backend/test/source-priority.mjs'
       - 'backend/test/nxsha-elfura-browser.mjs'
       - 'src/core/audio.ts'
       - 'src/core/player.ts'
@@ -34,11 +37,14 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - run: node backend/test/audio-evidence-provenance.mjs
+      - run: node backend/test/player-audio-retry.mjs
+      - run: node backend/test/player-audio-autoswitch.mjs
+      - run: node backend/test/source-priority.mjs
       - run: node --experimental-strip-types backend/test/audio-language-ui.mjs
       - run: node backend/test/fixture-anime-priority.mjs
       - name: Install synthetic media tools
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium @ffmpeg-installer/ffmpeg
-      - name: Verify browser controls and audio switching against local fixtures
+      - name: Verify browser controls, source metadata discovery, and audio switching against local fixtures
         run: node backend/test/audio-language-browser.mjs
   live-nxsha:
     name: real Nxsha playback and Hindi-track switch
