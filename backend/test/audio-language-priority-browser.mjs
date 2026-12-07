@@ -166,10 +166,14 @@ try {
   assert.ok(automatic.quality.effectiveHeight > 0, 'the browser must report a rendered HLS quality level');
   assert.ok(firstFrameElapsedMs < 25_000, `selected-language playback took ${firstFrameElapsedMs}ms (25s limit)`);
 
-  step = 'manual-highest-quality-playback';
-  const highestHeight = Math.max(...automatic.quality.levels);
+  step = 'manual-quality-change-playback';
+  const activeHeight = automatic.quality.videoHeight || automatic.quality.effectiveHeight ||
+    automatic.quality.currentLevelHeight;
+  const manualHeight = Math.max(...automatic.quality.levels.filter(height => height !== activeHeight));
+  assert.ok(Number.isFinite(manualHeight) && manualHeight !== activeHeight,
+    `the HLS player must offer a measured quality different from its active ${activeHeight}p level`);
   const beforeSwitch = automatic.playback;
-  await page.evaluate(height => window.__elfura.player.setQuality(height), highestHeight);
+  await page.evaluate(height => window.__elfura.player.setQuality(height), manualHeight);
   await page.waitForFunction(({ height, expectedSourceId, beforeTime, beforeFrames }) => {
     const player = window.__elfura?.player;
     const video = player?.video;
@@ -181,22 +185,25 @@ try {
       state?.qualityMode === String(height) &&
       state?.effectiveHeight === height &&
       selected?.height === height &&
-      video?.currentTime > beforeTime + 0.5 &&
+      video?.videoHeight === height &&
+      video.currentTime > beforeTime + 0.5 &&
       video.getVideoPlaybackQuality().totalVideoFrames > beforeFrames &&
       /^(hi|hin)(-|$)/i.test(hls?.audioTracks?.[hls.audioTrack]?.lang ?? '');
   }, {
-    height: highestHeight,
+    height: manualHeight,
     expectedSourceId: discovery.top.id,
     beforeTime: beforeSwitch.timeSec,
     beforeFrames: beforeSwitch.decodedFrames,
   }, { timeout: 30_000, polling: 100 });
-  const highestQuality = await snapshot();
-  assert.equal(highestQuality.quality.currentLevelHeight, highestHeight,
-    'the HLS engine must render the manually selected highest level');
-  assert.equal(highestQuality.quality.effectiveHeight, highestHeight,
-    'the player quality state must reflect the actual rendered highest level');
-  assert.equal(highestQuality.source?.id, discovery.top.id, 'quality switching must keep the selected priority source');
-  assert.match(highestQuality.audio.selectedLanguage ?? '', /^(hi|hin)(-|$)/i,
+  const manualQuality = await snapshot();
+  assert.equal(manualQuality.quality.currentLevelHeight, manualHeight,
+    'the HLS engine must render the manually selected different level');
+  assert.equal(manualQuality.quality.effectiveHeight, manualHeight,
+    'the player quality state must reflect the actual rendered level');
+  assert.equal(manualQuality.quality.videoHeight, manualHeight,
+    'decoded video dimensions must reflect the manually selected level');
+  assert.equal(manualQuality.source?.id, discovery.top.id, 'quality switching must keep the selected priority source');
+  assert.match(manualQuality.audio.selectedLanguage ?? '', /^(hi|hin)(-|$)/i,
     'quality switching must retain the selected Hindi audio track');
 
   report = {
@@ -209,7 +216,8 @@ try {
     optionCount: discovery.count,
     priorityTop: discovery.top,
     automatic,
-    manualHighestQuality: highestQuality,
+    manualQualityHeight: manualHeight,
+    manualQualityChange: manualQuality,
   };
   console.log(`::notice title=AudioLanguagePriorityBrowser::${JSON.stringify(report)}`);
 } catch (error) {

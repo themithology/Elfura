@@ -10,9 +10,10 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 const tmp=mkdtempSync(path.join(tmpdir(),'elfura-audio-language-'));
-for (const [name,hz] of [['ja',440],['en',880],['hi',660]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x90:r=5','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','12','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
-for (const [name,hz] of [['audio-ja',440],['audio-en',880],['audio-hi',660]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','12','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
-execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=green:s=160x90:r=5','-t','12','-an','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-f','mpegts',path.join(tmp,'video.ts')]);
+// Keep the multi-step browser flow well short of ENDLIST, even on slower CI runners.
+for (const [name,hz] of [['ja',440],['en',880],['hi',660]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x90:r=5','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','60','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
+for (const [name,hz] of [['audio-ja',440],['audio-en',880],['audio-hi',660]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','60','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
+execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=green:s=160x90:r=5','-t','60','-an','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-f','mpegts',path.join(tmp,'video.ts')]);
 const {server}=createBackendServer({...loadBackendConfig(),isProd:false,requireToken:false});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.1:${server.address().port}`;
 const sub={id:'fixture-audio-primary:1',sourceId:'fixture-audio-primary',label:'Fixture · Japanese',type:'hls',url:'/fixture/ja.m3u8',quality:'auto',fingerprint:'sub-fixture-1',audioLang:'ja',availableAudioLangs:['ja'],audioTracks:[],subtitles:[{lang:'en',label:'English',url:'/fixture/sub.vtt'}]};
@@ -101,7 +102,7 @@ try {
   if(file==='priority-hindi-multi-audio.m3u8')return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:priorityHindiMultiAudioManifest});
   if(file==='priority-hindi-multi-quality.m3u8')return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:priorityHindiMultiQualityManifest});
   const segmentForPlaylist={'ja.m3u8':'ja.ts','en.m3u8':'en.ts','hi.m3u8':'hi.ts','fixed-hi.m3u8':'hi.ts','video.m3u8':'video.ts','video-90.m3u8':'video.ts','video-180.m3u8':'video.ts','video-270.m3u8':'video.ts','audio-en.m3u8':'audio-en.ts','audio-ja.m3u8':'audio-ja.ts','audio-hi.m3u8':'audio-hi.ts','priority-video-90.m3u8':'video.ts','priority-video-180.m3u8':'video.ts','priority-video-270.m3u8':'video.ts','priority-audio-en.m3u8':'audio-en.ts','priority-audio-hi.m3u8':'audio-hi.ts','priority-ladder-audio-hi.m3u8':'audio-hi.ts'}[file];
-  if(segmentForPlaylist)return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:12','#EXTINF:12,',segmentForPlaylist,'#EXT-X-ENDLIST'].join(String.fromCharCode(10))});
+  if(segmentForPlaylist)return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:60','#EXTINF:60,',segmentForPlaylist,'#EXT-X-ENDLIST'].join(String.fromCharCode(10))});
   if(file.endsWith('.ts'))return route.fulfill({status:200,contentType:'video/mp2t',body:readFileSync(path.join(tmp,file))});
   return route.fulfill({status:404,body:'missing fixture'});
  });

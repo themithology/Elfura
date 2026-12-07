@@ -51,7 +51,7 @@ try {
   // switching pipeline, not the spoken language of any real provider's dub.
   await page.goto(`${base}/embed.html?src=${encodeURIComponent(base+'/fixture/multi.m3u8')}&autoplay=1&muted=1`);
   await page.waitForFunction(() => window.__elfura?.player?.getAudioTracks().some(t => t.lang === 'hi'), null, {timeout:20000});
-  await page.getByRole('button', {name:'Change audio and subtitles'}).click();
+  await page.getByRole('button', {name:/Audio:/}).click();
   await page.locator('.elf-audio-option').filter({hasText:'Hindi'}).click();
   await page.waitForFunction(() => {
     const p = window.__elfura?.player;

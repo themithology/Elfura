@@ -70,7 +70,27 @@ jobs:
           TMDB_TIMEOUT_MS: '10000'
           OPENSUBTITLES_ENABLED: '0'
           NXSHA_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/nxsha-browser-audit.json
-      - name: Verify real combined-priority Hindi audio and quality in Chromium
+      - name: Upload sanitized live Nxsha browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nxsha-live-browser-${{ github.run_id }}
+          path: ${{ runner.temp }}/nxsha-browser-audit.json
+          if-no-files-found: warn
+          retention-days: 14
+  live-audio-priority:
+    name: live Hindi priority, HLS selection, and manual quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Install Chromium runtime
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Verify combined-priority Hindi audio and quality in Chromium
         run: node backend/test/audio-language-priority-browser.mjs
         env:
           NODE_ENV: production
@@ -82,14 +102,6 @@ jobs:
           TMDB_TIMEOUT_MS: '10000'
           OPENSUBTITLES_ENABLED: '0'
           AUDIO_PRIORITY_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/audio-priority-browser-audit.json
-      - name: Upload sanitized live Nxsha browser evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: nxsha-live-browser-${{ github.run_id }}
-          path: ${{ runner.temp }}/nxsha-browser-audit.json
-          if-no-files-found: warn
-          retention-days: 14
       - name: Upload selected-language priority browser evidence
         if: always()
         uses: actions/upload-artifact@v4
