@@ -304,15 +304,35 @@ try {
   player.sources = [...playerOptions];
   player.reorderSourcesHierarchy('hi');
   const playerHindi = player.sources.map(source => source.id);
-  assert.equal(playerHindi[0], 'multi-language', 'measured multilingual sources stay first even when Hindi is absent');
-  assert.equal(playerHindi[1], 'multi-quality', 'the measured Hindi quality ladder follows the multilingual tier');
+  assert.equal(playerHindi[0], 'multi-quality', 'the measured Hindi ladder leads because it carries the selected language');
+  assert.equal(playerHindi[1], 'measured-hi', 'the next measured Hindi stream stays ahead of unrelated multi-audio');
+  assert.equal(playerHindi[2], 'reported-hi', 'a Hindi source-level report follows verified Hindi evidence');
+  assert(playerHindi.indexOf('reported-hi') < playerHindi.indexOf('multi-language'),
+    'a multilingual stream that lacks Hindi must not displace matching Hindi choices');
   assert(playerHindi.indexOf('fixed-2160') < playerHindi.indexOf('fixed-720'),
-    'fixed-quality single-audio sources rank by quality across providers');
-  assert(playerHindi.indexOf('fixed-720') < playerHindi.indexOf('reported-hi') &&
-    playerHindi.indexOf('reported-hi') < playerHindi.indexOf('measured-hi'),
-    'fixed-quality solo streams precede language-only choices and remain quality-ranked');
+    'unmatched fixed-quality fallbacks still rank by quality across providers');
   assert.equal(playerHindi.at(-2), 'wrong-runtime-multilang', 'runtime mismatch remains a fallback under a language preference');
   assert.equal(playerHindi.at(-1), 'unverified-multi');
+
+  const selectedLanguageFallbacks = [
+    option('missing-hindi-multi', {
+      quality: '1080p', multiAudio: true, availableAudioLangs: ['en', 'te'],
+    }),
+    option('hindi-abr-480', {
+      quality: '480p', qualityLadder: [360, 480], audioLang: 'hi', availableAudioLangs: ['hi'],
+    }),
+    option('hindi-fixed-1080', {
+      quality: '1080p', audioLang: 'hi', availableAudioLangs: ['hi'],
+    }),
+    option('english-fixed-2160', {
+      quality: '2160p', audioLang: 'en', availableAudioLangs: ['en'],
+    }),
+  ];
+  player.sources = selectedLanguageFallbacks;
+  player.sortSourcesForDisplay('hi');
+  assert.deepEqual(player.sources.map(source => source.id), [
+    'hindi-fixed-1080', 'hindi-abr-480', 'missing-hindi-multi', 'english-fixed-2160',
+  ], 'highest verified quality in the selected language leads; unrelated audio and multilingual fallbacks cannot win');
 
   player.sources = [...playerOptions];
   player.sortSourcesForDisplay('ja');

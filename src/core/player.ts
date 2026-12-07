@@ -755,9 +755,9 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Rank sources consistently: preserve verified playback, honor the selected
-   * audio choice, then prefer measured multi-language, a real quality ladder,
-   * highest fixed quality, and finally unknown-quality fallbacks.
+   * Rank sources consistently: preserve verified playback, then put measured
+   * matches for the selected language first by quality. Multilingual lanes are
+   * preferred when they carry that language; unmatched lanes remain fallbacks.
    */
   reorderSourcesHierarchy(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
@@ -1394,23 +1394,28 @@ export class ElfuraPlayer {
   }
 
   /**
-   * 0 = measured multi-language; 1 = real ABR ladder in the selected language
-   * (or any language when none is selected); 2 = known fixed-quality solo lane;
-   * 3 = the rest. Provider multi-language claims stay in the fallback tier until
-   * their manifest has been measured.
+   * With a requested language, measured matches outrank reported matches, and
+   * either beats a multilingual lane that does not carry that language. Without
+   * a preference, retain the measured multi-audio → ABR → fixed-quality order.
    */
   private sourcePriorityTier(opt: SourceOption, preferredLang?: string | null): number {
-    if (sourceHasMeasuredMultiLanguage(opt)) return 0;
     const hasPreferredLanguage = !!preferredLang && canonLang(preferredLang) !== 'und';
     const languageTier = this.selectedLanguageTier(opt, preferredLang ? canonLang(preferredLang) : null);
-    if (sourceHasRealQualityLadder(opt) && (!hasPreferredLanguage || languageTier < 2)) return 1;
+    if (hasPreferredLanguage) {
+      if (languageTier < 2) return languageTier;
+      if (sourceHasMeasuredMultiLanguage(opt)) return 2;
+    } else {
+      if (sourceHasMeasuredMultiLanguage(opt)) return 0;
+      if (sourceHasRealQualityLadder(opt)) return 1;
+    }
 
     const measuredLanguages = [...new Set((opt.availableAudioLangs ?? [])
       .map(canonLang).filter((lang) => lang !== 'und' && lang !== 'mul'))];
     const reportedLanguages = reportedSourceLanguages(opt);
     const providerClaimsMultipleLanguages = reportedLanguages.length > 1;
     const singleAudio = opt.multiAudio !== true && measuredLanguages.length <= 1 && !providerClaimsMultipleLanguages;
-    return this.qualityRank(opt) > 0 && singleAudio ? 2 : 3;
+    if (this.qualityRank(opt) > 0 && singleAudio) return hasPreferredLanguage ? 3 : 2;
+    return hasPreferredLanguage ? 4 : 3;
   }
 
   private selectedLanguageTier(opt: SourceOption, preferredLang: string | null): number {
@@ -1423,8 +1428,8 @@ export class ElfuraPlayer {
     return 2;
   }
 
-  /** Ordering inside one priority class. Fixed-quality solo sources compete on
-   * quality first; other classes use the selected-language evidence first. */
+  /** Ordering inside one priority class. For a selected language, quality wins
+   * among equally credible matches; multi-audio breaks equal-quality ties. */
   private compareWithinSourcePriorityTier(
     a: SourceOption,
     b: SourceOption,
@@ -1434,6 +1439,9 @@ export class ElfuraPlayer {
     const qualityDiff = this.qualityRank(b) - this.qualityRank(a);
     const languageDiff = this.selectedLanguageTier(a, preferredLang) -
       this.selectedLanguageTier(b, preferredLang);
+    if (preferredLang && canonLang(preferredLang) !== 'und') {
+      return qualityDiff || Number(Boolean(b.multiAudio)) - Number(Boolean(a.multiAudio)) || languageDiff;
+    }
     return tier === 2 ? qualityDiff || languageDiff : languageDiff || qualityDiff;
   }
 
@@ -1630,8 +1638,9 @@ export class ElfuraPlayer {
 
   /**
    * Race candidates without letting a lower source class abort a preferred
-   * audio/layout probe. Within one class, the highest known quality gets a
-   * short grace window before a faster lower-quality stream can win.
+   * audio/layout probe. For an explicit language choice, wait for a higher-
+   * quality verified match before accepting a lower-quality match; unrelated
+   * fallbacks retain the short latency grace window.
    */
   private async raceCandidatesBatch(
     batch: SourceOption[],
@@ -1705,14 +1714,26 @@ export class ElfuraPlayer {
                 this.compareWithinSourcePriorityTier(other, opt, targetLang, optPriorityTier) < 0;
             });
             // A higher reachability/runtime/source class must settle before a
-            // lower class can win. Within one class, wait only a short bounded
-            // grace for a better language/quality choice so a slow lane cannot
-            // make playback feel stuck.
+            // lower class can win. The selected-language guard below also keeps
+            // a lower-quality match from winning while a better verified stream
+            // is still being checked; other same-class races stay latency-aware.
             if (pending === 0 || (!hasHigherClassInFlight && !hasHigherPriorityInFlight)) {
               finish();
               return;
             }
-            if (!hasHigherClassInFlight && hasHigherPriorityInFlight && !graceTimer) {
+            const higherQualityLanguageMatchInFlight =
+              Boolean(targetLang && canonLang(targetLang) !== 'und') &&
+              this.selectedLanguageTier(opt, targetLang) < 2 &&
+              batch.some((other, j) => {
+                if (!hasPendingCandidate(other, j) ||
+                    Number(Boolean(other.livenessUnverified || other.animeUnverified)) !== optConfidence ||
+                    Number(other.runtimeMatch === false) !== optRuntimeFallback ||
+                    this.sourcePriorityTier(other, targetLang) !== optPriorityTier ||
+                    this.selectedLanguageTier(other, targetLang) >= 2) return false;
+                return this.qualityRank(other) > this.qualityRank(opt);
+              });
+            if (!hasHigherClassInFlight && hasHigherPriorityInFlight &&
+                !higherQualityLanguageMatchInFlight && !graceTimer) {
               graceTimer = setTimeout(() => finish(), 25);
             }
           } else {
@@ -2573,9 +2594,9 @@ export class ElfuraPlayer {
       return false;
     };
 
-    // Keep the user's manually selected provider family first; within it, use
-    // the same multilingual → selected-language quality ladder → best fixed
-    // single-audio quality hierarchy as the source list.
+    // Keep the user's manually selected provider family first; within it, rank
+    // verified matches for the requested language by quality before unrelated
+    // multilingual and other fallbacks, just as the source list does.
     const candidates = this.sources
       .filter((s) => !this.isCandidateFailed(s) && !excludeIds.has(s.id) && matchesOrCanCarryLang(s))
       .sort((a, b) =>
