@@ -30,11 +30,21 @@ assert.match(controls, /drawerHeading\('Audio', I\.headphonesDuotone\)/);
 assert.match(controls, /drawerHeading\('Subtitles', I\.subtitlesDuotone\)/);
 assert.match(controls, /panelNavEl = el\('nav', 'elf-panel-nav'\)/);
 assert.match(controls, /detail: 'Speed, picture, sound'/);
-assert.match(controls, /private renderPlayback\(\): void \{[\s\S]*?this\.renderSpeed\(\)[\s\S]*?this\.renderSources\(\)/);
+assert.match(controls, /private renderPlayback\(\): void \{[\s\S]*?this\.renderSpeed\(\)[\s\S]*?this\.renderPicture\(\)[\s\S]*?this\.renderSound\(\)/);
+assert.doesNotMatch(controls.match(/private renderPlayback\(\): void \{[\s\S]*?\n  \}/)?.[0] ?? '', /renderQuality\(|renderSources\(|getAudioTracks/,
+  'Settings must not repeat quality, server, or audio-track selectors');
+assert.match(controls, /private renderQualityPanel\(\): void \{[\s\S]*?this\.renderQuality\(\)[\s\S]*?this\.renderSources\(\)/);
 assert.match(controls, /private renderSubtitles\(\): void/);
+assert.doesNotMatch(controls.match(/private renderSubtitles\(\): void \{[\s\S]*?\n  \}/)?.[0] ?? '', /getSubtitleTracks\(|subtitle-tracks/,
+  'Settings keeps subtitle style and sync preferences, not a duplicate track picker');
 assert.match(controls, /private renderTracks\(\): void \{[\s\S]*?elf-track-grid[\s\S]*?grid\.append\(audioSection, subtitleSection\)/);
+assert.match(controls, /this\.qualityTopBtn\.onclick = \(\) => this\.togglePanel\('quality', 'quality'\)/);
+assert.match(controls, /this\.subtitleQuickBtn\.onclick = \(\) => this\.togglePanel\('tracks', 'subtitle-tracks'\)/);
+assert.match(controls, /syncRange\.type = 'range'[\s\S]*?syncRange\.min = '-30'[\s\S]*?syncRange\.max = '30'/);
 assert.match(controls, /this\.qualityTopBtn\.hidden = false/);
 assert.match(styles, /\.elf-panel\[data-mode='tracks'\][\s\S]*?grid-template-columns: minmax\(0, 1fr\)/);
+assert.match(styles, /\.elf-panel\[data-mode='quality'\][\s\S]*?display: none/);
+assert.match(styles, /\.elf-source-row \{ display: none !important; \}/);
 assert.match(styles, /\.elf-top \.elf-quality-trigger \.elf-top-meta \{ display: inline/);
 assert.match(controls, /\{ value: 'stretch', label: 'Stretch' \}/);
 assert.match(controls, /'Brightness',[\s\S]*?this\.player\.shell\.style\.setProperty\('--elf-picture-brightness'/);

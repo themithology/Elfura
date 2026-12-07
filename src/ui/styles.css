@@ -3406,7 +3406,8 @@
   color: #111318;
 }
 .elf-panel .elf-field { margin: 0; }
-.elf-panel .elf-picture-settings > .elf-field { margin-top: 12px; }
+.elf-panel .elf-picture-settings > .elf-field,
+.elf-panel .elf-subtitle-settings > .elf-field { margin-top: 18px; }
 .elf-panel .elf-field-head { margin-bottom: 9px; color: rgba(255, 255, 255, 0.73); font-size: 12px; }
 .elf-panel .elf-seg-group {
   min-height: 52px;
@@ -3577,21 +3578,23 @@
   .elf-brand-cluster { right: calc(184px + env(safe-area-inset-right, 0px)); }
 }
 
-/* The track picker is a dedicated, equal-width Audio | Subtitles sheet. */
-.elf-panel[data-mode='tracks'] {
+/* Quick-action sheets are focused destinations, not extra Settings pages. */
+.elf-panel[data-mode='tracks'],
+.elf-panel[data-mode='quality'] {
   grid-template-columns: minmax(0, 1fr);
-  height: min(560px, 78%);
+  height: min(620px, 82%);
 }
-.elf-panel[data-mode='tracks'] .elf-panel-sidebar { display: none; }
+.elf-panel[data-mode='tracks'] .elf-panel-sidebar,
+.elf-panel[data-mode='quality'] .elf-panel-sidebar { display: none; }
 .elf-panel .elf-track-grid[data-dual='true'] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0;
 }
 .elf-panel .elf-track-column { min-width: 0; }
-.elf-panel .elf-track-column:first-child { padding-right: 18px; }
+.elf-panel .elf-track-column:first-child { padding-right: 20px; }
 .elf-panel .elf-track-column + .elf-track-column {
-  border-left: 1px solid rgba(255, 255, 255, 0.12);
-  padding-left: 18px;
+  border-left: 1px solid rgba(255, 255, 255, 0.13);
+  padding-left: 20px;
 }
 
 /* Keep active quality and language visible on the player chrome. */
@@ -3655,7 +3658,170 @@
   .elf-top .elf-audio-quick { min-width: 40px; max-width: 46px; }
 }
 @container elf-player (max-height: 460px) {
-  .elf-panel[data-mode='tracks'] {
+  .elf-panel[data-mode='tracks'],
+  .elf-panel[data-mode='quality'] {
     height: calc(100% - 12px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   }
+}
+@container elf-player (max-width: 560px) {
+  .elf-panel .elf-track-grid[data-dual='true'] { grid-template-columns: minmax(0, 1fr); }
+  .elf-panel .elf-track-column:first-child { padding-right: 0; padding-bottom: 16px; }
+  .elf-panel .elf-track-column + .elf-track-column {
+    border-left: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.13);
+    padding: 18px 0 0;
+  }
+}
+
+/* Modern glass-sheet language: quiet borders, broad spacing, and clean controls. */
+.elf-panel,
+.elf-panel[data-wide='true'] {
+  width: min(1440px, calc(100% - clamp(28px, 4cqw, 80px) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+  border-color: rgba(255, 255, 255, 0.15);
+  border-radius: 24px;
+  background: rgba(9, 10, 13, 0.9);
+  -webkit-backdrop-filter: blur(22px) saturate(128%);
+  backdrop-filter: blur(22px) saturate(128%);
+  box-shadow: 0 34px 100px rgba(0, 0, 0, 0.62), inset 0 1px rgba(255, 255, 255, 0.035);
+}
+.elf-panel-backdrop {
+  background: rgba(0, 0, 0, 0.48);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.elf-panel-sidebar {
+  padding: clamp(18px, 2cqw, 30px) clamp(12px, 1.6cqw, 22px);
+  border-right-color: rgba(255, 255, 255, 0.12);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.04), rgba(255, 255, 255, 0.012) 68%, transparent);
+}
+.elf-panel-sidebar-head {
+  min-height: 42px;
+  margin: 0 5px clamp(18px, 2.2cqw, 34px) 8px;
+}
+.elf-panel-sidebar-title {
+  font-size: clamp(22px, 1.9cqw, 30px);
+  letter-spacing: -0.035em;
+}
+.elf-panel-nav { gap: 10px; }
+.elf-panel-nav-item {
+  min-height: 78px;
+  gap: 13px;
+  padding: 13px 14px;
+  border-radius: 17px;
+}
+.elf-panel-nav-item::before { left: 8px; width: 3px; }
+.elf-panel-nav-label { font-size: clamp(14px, 1.1cqw, 17px); }
+.elf-panel-nav-detail { font-size: clamp(11px, 0.85cqw, 13px); }
+.elf-panel-head {
+  min-height: 80px;
+  padding: 18px clamp(20px, 3cqw, 42px);
+  border-bottom-color: rgba(255, 255, 255, 0.1);
+}
+.elf-panel-title {
+  font-size: clamp(23px, 1.9cqw, 30px);
+  letter-spacing: -0.035em;
+}
+.elf-panel-body {
+  padding: clamp(18px, 2cqw, 28px) clamp(20px, 3.2cqw, 48px) 36px;
+}
+.elf-panel .elf-col-heading {
+  padding-bottom: 15px;
+  font-size: clamp(18px, 1.35cqw, 22px);
+}
+.elf-panel .elf-menu-item {
+  min-height: 50px;
+  padding: 12px 16px;
+  border-radius: 13px;
+  font-size: 14px;
+}
+.elf-panel .elf-speed-option,
+.elf-panel .elf-seg-group button { min-height: 48px; }
+.elf-panel .elf-qol-card {
+  padding: clamp(14px, 1.5cqw, 22px);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.028);
+}
+.elf-panel .elf-field-head,
+.elf-panel .elf-field-value,
+.elf-panel .elf-color-row { font-size: 14px; }
+.elf-panel .elf-toggle-row { font-size: 15px; }
+.elf-panel select,
+.elf-panel .elf-panel-actions button { font-size: 14px; }
+.elf-panel .elf-qol-title { font-size: 15px; }
+.elf-panel .elf-qol-badge { font-size: 13px; }
+.elf-panel .elf-qol-chip { min-height: 38px; height: 38px; font-size: 13px; }
+.elf-panel .elf-speed-option { font-size: 14px; }
+.elf-panel .elf-sync-range { height: 5px; margin: 20px 0 10px; }
+.elf-panel .elf-sync-range::-webkit-slider-thumb { width: 18px; height: 18px; }
+.elf-panel .elf-sync-range::-moz-range-thumb { width: 18px; height: 18px; }
+.elf-subtitle-sync-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.elf-panel .elf-sync-reset { width: auto; min-width: 150px; padding: 0 16px; border-radius: 12px; }
+.elf-source-row { display: none !important; }
+.elf-top-title {
+  max-width: min(40%, 520px);
+  font-size: clamp(18px, 1.9cqw, 28px);
+  font-weight: 760;
+  letter-spacing: -0.035em;
+}
+.elf-top-episode {
+  font-size: clamp(13px, 1.3cqw, 19px);
+  color: rgba(255, 255, 255, 0.72);
+}
+.elf-top-btn,
+.elf-audio-label { font-size: clamp(15px, 1.25cqw, 19px); }
+.elf-top .elf-audio-current,
+.elf-quality-trigger .elf-top-meta { font-size: clamp(13px, 1.05cqw, 16px); }
+.elf-top .elf-audio-quick,
+.elf-quality-trigger,
+.elf-top-actions > .elf-next-ep-wrap .elf-next-ep-btn { min-height: 44px; }
+.elf-quality-trigger,
+.elf-top .elf-audio-quick,
+.elf-top-actions > .elf-next-ep-wrap .elf-next-ep-btn { border-radius: 999px; }
+.elf-bottom-dock {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.53) 52%, transparent);
+}
+.elf-scrub-rail { height: 4px; background: rgba(255, 255, 255, 0.28); }
+.elf-scrub-fill { background: rgba(255, 255, 255, 0.94); }
+.elf-scrub-knob { width: 11px; height: 11px; }
+.elf-scrub:hover .elf-scrub-knob,
+.elf-scrub[data-dragging='true'] .elf-scrub-knob { width: 15px; height: 15px; }
+.elf-time-inline { color: rgba(255, 255, 255, 0.86); font-weight: 650; }
+.elf-btn:not(.elf-play-btn):hover { background: rgba(255, 255, 255, 0.14); }
+.elf-play-btn { border-radius: 50%; }
+
+@container elf-player (max-width: 760px) {
+  .elf-top-title { max-width: 32%; font-size: clamp(12px, 2.6cqw, 17px); }
+  .elf-top-episode { max-width: 30%; font-size: clamp(10px, 1.65cqw, 13px); }
+}
+@container elf-player (max-width: 620px) {
+  .elf-top .elf-audio-quick,
+  .elf-quality-trigger { min-height: 34px; }
+  .elf-top .elf-audio-current,
+  .elf-top .elf-quality-trigger .elf-top-meta { font-size: 0; }
+  .elf-top .elf-audio-current::after { font-size: 9px; }
+  .elf-top .elf-quality-trigger .elf-top-meta::after { font-size: 8.5px; }
+}
+@container elf-player (max-width: 560px) {
+  .elf-panel,
+  .elf-panel[data-wide='true'] {
+    width: calc(100% - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    border-radius: 20px;
+  }
+  .elf-panel-sidebar-head { margin-bottom: 16px; }
+  .elf-panel-body { padding: 16px 18px 24px; }
+}
+@container elf-player (max-width: 420px) {
+  .elf-panel-sidebar-title { font-size: 15px; letter-spacing: -0.02em; }
+  .elf-panel-title { font-size: 18px; }
+  .elf-panel-head { min-height: 54px; padding: 9px 9px 9px 12px; }
+  .elf-panel-sidebar { padding: 13px 6px; }
+  .elf-panel-sidebar-head { margin: 0 1px 15px 5px; }
+  .elf-panel-nav-item { min-height: 58px; gap: 4px; padding: 8px 6px; border-radius: 13px; }
+  .elf-panel-nav-label { font-size: 11px; }
+  .elf-panel-body { padding: 8px 10px 14px; }
+  .elf-panel .elf-col-heading { font-size: 15px; }
+  .elf-panel .elf-menu-item { min-height: 42px; padding: 8px; font-size: 12px; }
+  .elf-panel .elf-speed-option,
+  .elf-panel .elf-seg-group button { min-height: 38px; font-size: 12px; }
 }
