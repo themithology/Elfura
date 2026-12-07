@@ -291,7 +291,7 @@ try {
       }
       await snapshot();
 
-      for (const candidate of uhdCandidates.slice(0, 2)) {
+      for (const candidate of uhdCandidates.slice(0, 4)) {
         if (attemptBudget <= 0) break;
         attemptBudget--;
         const attempt = { option: candidate, success: false, stage: 'select-option' };
@@ -464,9 +464,21 @@ try {
           playback: attempt.finalState.playback,
           selectedQuality: attempt.finalState.selectedQuality,
           levels: attempt.finalState.levels,
-          hlsErrors: (attempt.finalState.hlsErrors ?? []).slice(-4),
-          mediaEvents: (attempt.finalState.mediaEvents ?? []).slice(-6),
-          decodedFrameEvents: (attempt.finalState.decodedFrameEvents ?? []).slice(-6),
+          hlsErrors: (attempt.finalState.hlsErrors ?? []).slice(-3),
+          mediaEvents: (attempt.finalState.mediaEvents ?? []).slice(-4).map(event => ({
+            kind: event.kind,
+            id: event.id,
+            sourceId: event.sourceId,
+            errorCode: event.errorCode ?? null,
+            timeSec: event.timeSec ?? null,
+          })),
+          decodedFrameEvents: (attempt.finalState.decodedFrameEvents ?? []).slice(-3).map(frame => ({
+            id: frame.id,
+            sourceId: frame.sourceId,
+            width: frame.width,
+            height: frame.height,
+            mediaTimeSec: frame.mediaTimeSec,
+          })),
         } : null,
       })),
       ...(result.failure ? { failure: result.failure, finalState: result.finalState } : {}),
