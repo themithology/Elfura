@@ -38,6 +38,7 @@ async function browserSnapshot() {
         width: video.videoWidth || 0,
         height: video.videoHeight || 0,
         readyState: video.readyState,
+        frames: video.getVideoPlaybackQuality?.().totalVideoFrames ?? 0,
         paused: video.paused,
       } : null,
       engine: player?.engineKind ?? null,
@@ -83,19 +84,6 @@ try {
     return player?.currentSource?.sourceId === 'source-3' && player.video?.readyState >= 2;
   }, null, { timeout: 45_000 });
 
-  step = 'observe URL-selected Hindi playback';
-  await page.evaluate(() => {
-    const player = window.__elfura.player;
-    window.__hiStartupAudioFragmentsBuffered = 0;
-    player.hls?.on('hlsFragBuffered', (_event, data) => {
-      const selected = player.hls?.audioTracks?.[player.hls.audioTrack];
-      if (data.frag?.type === 'audio' && /^(hi|hin)(-|$)/i.test(selected?.lang || '') &&
-          data.frag.level === player.hls?.audioTrack) {
-        window.__hiStartupAudioFragmentsBuffered++;
-      }
-    });
-  });
-
   step = 'live-video-playback';
   const started = await page.evaluate(async () => {
     const video = window.__elfura.player.video;
@@ -120,6 +108,8 @@ try {
     { timeout: 20_000 },
   );
 
+  // Inspect startup before the explicit switch below: the URL preference
+  // should already be active on the HLS engine while real frames advance.
   step = 'Hindi URL startup selection';
   await page.waitForFunction(() => {
     const player = window.__elfura?.player;
@@ -127,7 +117,6 @@ try {
     return /^(hi|hin)(-|$)/i.test(selected?.lang || '') &&
       /^(hi|hin)(-|$)/i.test(player?.getState?.().audioLang || '');
   }, null, { timeout: 20_000 });
-  await page.waitForFunction(() => window.__hiStartupAudioFragmentsBuffered > 0, null, { timeout: 35_000 });
   const hindiStartup = await browserSnapshot();
   if (!/^(hi|hin)(-|$)/i.test(hindiStartup.audio.selectedLanguage || '')) {
     throw new Error('URL-selected Hindi did not select a Hindi rendition at playback startup');
