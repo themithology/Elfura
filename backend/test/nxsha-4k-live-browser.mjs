@@ -22,8 +22,16 @@ let browser;
 let page;
 const caseResults = [];
 let activeCandidateId = null;
-let activeRelayResponses = [];
+let relayResponseEvents = [];
+const relayRequestAttributions = new WeakMap();
+const pendingRelayAttributions = new Set();
 const report = { success: false, triedMovieCount: movieIds.length, movieIds, caseResults };
+
+async function settleRelayAttributions() {
+  while (pendingRelayAttributions.size) {
+    await Promise.all([...pendingRelayAttributions]);
+  }
+}
 
 function summarizeOption(option) {
   const claimedHeight = Number(String(option.quality ?? '').match(/\b(\d{3,4})p\b/i)?.[1] ?? 0);
@@ -152,28 +160,90 @@ try {
   });
   page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   page.setDefaultTimeout(25_000);
-  page.on('response', response => {
-    if (!activeCandidateId) return;
+  page.on('request', request => {
     try {
-      const url = new URL(response.url());
+      const url = new URL(request.url());
       if (url.origin !== base || url.pathname !== '/api/v1/stream') return;
+      const attemptContextCandidateId = activeCandidateId;
+      const attribution = page.evaluate(requestUrl => {
+        try {
+          const request = new URL(requestUrl);
+          const ticket = request.searchParams.get('t');
+          if (!ticket) return null;
+          const player = window.__elfura?.player;
+          const options = player?.getSources?.() ?? [];
+          const matchingOptions = options.filter(option => {
+            try {
+              const optionUrl = new URL(option.url, location.href);
+              return optionUrl.origin === request.origin && optionUrl.pathname === request.pathname &&
+                optionUrl.searchParams.get('t') === ticket;
+            } catch { return false; }
+          });
+          const current = player?.currentSource;
+          const matchingCurrent = matchingOptions.find(option => option.id === current?.id);
+          if (matchingCurrent) {
+            return { candidateId: matchingCurrent.id ?? null, sourceId: matchingCurrent.sourceId ?? null, method: 'candidate-ticket-and-current-source' };
+          }
+          if (matchingOptions.length === 1) {
+            return { candidateId: matchingOptions[0].id ?? null, sourceId: matchingOptions[0].sourceId ?? null, method: 'candidate-ticket' };
+          }
+          if (matchingOptions.length > 1) {
+            return { candidateId: null, sourceId: null, method: 'ambiguous-candidate-ticket' };
+          }
+          if (current?.id && current?.sourceId) {
+            return { candidateId: current.id, sourceId: current.sourceId, method: 'request-start-current-source' };
+          }
+          return null;
+        } catch { return null; }
+      }, request.url()).catch(() => null);
+      relayRequestAttributions.set(request, { attribution, attemptContextCandidateId });
+      pendingRelayAttributions.add(attribution);
+      void attribution.then(
+        () => pendingRelayAttributions.delete(attribution),
+        () => pendingRelayAttributions.delete(attribution),
+      );
+    } catch { /* diagnostic-only; never report request URLs or tickets */ }
+  });
+  page.on('response', response => {
+    try {
+      const request = response.request();
+      const requestUrl = new URL(request.url());
+      if (requestUrl.origin !== base || requestUrl.pathname !== '/api/v1/stream') return;
+      const requestAttribution = relayRequestAttributions.get(request);
       const headers = response.headers();
       const length = headers['content-length'];
-      activeRelayResponses.push({
-        candidateId: activeCandidateId,
-        status: response.status(),
-        contentType: (headers['content-type'] ?? '').split(';', 1)[0].slice(0, 80) || null,
-        contentLength: /^\d+$/.test(length ?? '') ? Number(length) : null,
-        contentRange: (headers['content-range'] ?? '').slice(0, 80) || null,
-        resourceType: response.request().resourceType(),
-      });
-      if (activeRelayResponses.length > 24) activeRelayResponses.shift();
-    } catch { /* diagnostic-only; never inspect or report request URLs */ }
+      const event = (async () => {
+        const attribution = await requestAttribution?.attribution.catch(() => null) ?? null;
+        relayResponseEvents.push({
+          candidateId: attribution?.candidateId ?? null,
+          sourceId: attribution?.sourceId ?? null,
+          attribution: attribution?.method ?? 'unmatched',
+          attemptContextCandidateId: requestAttribution?.attemptContextCandidateId ?? null,
+          status: response.status(),
+          contentType: (headers['content-type'] ?? '').split(';', 1)[0].slice(0, 80) || null,
+          contentLength: /^\d+$/.test(length ?? '') ? Number(length) : null,
+          contentRange: (headers['content-range'] ?? '').slice(0, 80) || null,
+          resourceType: request.resourceType(),
+        });
+        if (relayResponseEvents.length > 256) relayResponseEvents.shift();
+      })().catch(() => {});
+      pendingRelayAttributions.add(event);
+      void event.then(
+        () => pendingRelayAttributions.delete(event),
+        () => pendingRelayAttributions.delete(event),
+      );
+    } catch { /* diagnostic-only; never report response URLs or bodies */ }
   });
   let attemptBudget = 8;
 
   for (const tmdbId of movieIds) {
-    const caseResult = { tmdbId, discovery: 'pending', source3OptionCount: 0, candidates: [], attempts: [] };
+    if (caseResults.length) {
+      activeCandidateId = null;
+      await page.goto('about:blank').catch(() => {});
+    }
+    await settleRelayAttributions();
+    relayResponseEvents = [];
+    const caseResult = { tmdbId, discovery: 'pending', source3OptionCount: 0, candidates: [], attempts: [], relayResponses: [] };
     caseResults.push(caseResult);
     try {
       await page.goto(`${base}/embed/movie/${tmdbId}?source=source-3&lang=hi&autoplay=1&muted=1`, {
@@ -215,6 +285,8 @@ try {
         caseResult.discovery = caseResult.discovery === 'source-3-options-found'
           ? 'no-uhd-option'
           : caseResult.discovery;
+        await settleRelayAttributions();
+        caseResult.relayResponses = relayResponseEvents.slice(-80);
         continue;
       }
       await snapshot();
@@ -224,8 +296,8 @@ try {
         attemptBudget--;
         const attempt = { option: candidate, success: false, stage: 'select-option' };
         caseResult.attempts.push(attempt);
+        const attemptResponseStart = relayResponseEvents.length;
         activeCandidateId = candidate.id;
-        activeRelayResponses = [];
         try {
           const selected = await page.evaluate(async id => {
             const player = window.__elfura?.player;
@@ -345,16 +417,26 @@ try {
           attempt.failure = error instanceof Error ? error.name : 'Error';
           attempt.finalState = await snapshot().catch(() => null);
         } finally {
-          attempt.relayResponses = activeRelayResponses.slice(-24);
+          await settleRelayAttributions();
+          const attemptResponses = relayResponseEvents.slice(attemptResponseStart)
+            .filter(response => response.attemptContextCandidateId === candidate.id);
+          attempt.relayResponses = attemptResponses.filter(response => response.candidateId === candidate.id).slice(-24);
+          attempt.otherSourceRelayResponses = attemptResponses
+            .filter(response => response.candidateId && response.candidateId !== candidate.id).slice(-24);
+          attempt.unattributedRelayResponses = attemptResponses
+            .filter(response => !response.candidateId).slice(-24);
           activeCandidateId = null;
-          activeRelayResponses = [];
         }
       }
+      await settleRelayAttributions();
+      caseResult.relayResponses = relayResponseEvents.slice(-80);
       if (report.success) break;
     } catch (error) {
       caseResult.discovery = 'browser-resolution-error';
       caseResult.failure = error instanceof Error ? error.name : 'Error';
       caseResult.finalState = await snapshot().catch(() => null);
+      await settleRelayAttributions();
+      caseResult.relayResponses = relayResponseEvents.slice(-80);
     }
   }
 
@@ -369,6 +451,7 @@ try {
       discovery: result.discovery,
       source3OptionCount: result.source3OptionCount,
       candidates: result.candidates,
+      relayResponses: result.relayResponses ?? [],
       attempts: result.attempts.map(attempt => ({
         option: attempt.option,
         success: attempt.success,
@@ -376,6 +459,8 @@ try {
         selectedLevel: attempt.selectedLevel ?? null,
         failure: attempt.failure ?? null,
         relayResponses: attempt.relayResponses ?? [],
+        otherSourceRelayResponses: attempt.otherSourceRelayResponses ?? [],
+        unattributedRelayResponses: attempt.unattributedRelayResponses ?? [],
         finalState: attempt.finalState ?? null,
       })),
       ...(result.failure ? { failure: result.failure, finalState: result.finalState } : {}),
@@ -388,6 +473,7 @@ try {
   console.log(`::error title=Nxsha4KPlayback::${JSON.stringify({ success: false, fatalError: report.fatalError, caseResults })}`);
   process.exitCode = 1;
 } finally {
+  await settleRelayAttributions().catch(() => {});
   await browser?.close().catch(() => {});
   await new Promise(resolve => server.close(resolve));
   const serialized = `${JSON.stringify(report, null, 2)}\n`;

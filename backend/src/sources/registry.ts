@@ -1357,7 +1357,9 @@ export class SourceRegistry {
             url: `${streamBase}?t=${encodeURIComponent(sealStreamTicket(this.cfg.secret, {
                 u: cand.url,
                 ...(cand.headers && Object.keys(cand.headers).length ? { h: cand.headers } : {}),
-                ...(cand.type === 'hls' && cand.fallbackReferer ? { rf: cand.fallbackReferer } : {}),
+                ...((cand.type === 'hls' || (adapter.id === 'source-3' && cand.type === 'mp4')) && cand.fallbackReferer
+                    ? { rf: cand.fallbackReferer }
+                    : {}),
                 // The relay uses this marker to rewrite root manifests and to
                 // apply byte ranges / segment transforms correctly. Without `m`,
                 // query-shaped or octet-stream HLS URLs were passed through as

@@ -465,18 +465,29 @@ async function runSingleProbe(
 
     try {
       if (cand.type === 'mp4') {
-        const mp4Headers: Record<string, string> = {
+        let mp4Headers: Record<string, string> = {
           'User-Agent': DEFAULT_PROBE_UA,
           Accept: '*/*',
           Range: cand.probeMp4Audio ? 'bytes=0-65535' : 'bytes=0-1023',
           ...(cand.headers ?? {}),
         };
-        const res = await fetch(cand.url, {
+        const fallbackReferer = cand.restrictedOrigin ? null : safeCandidateFallbackReferer(cand.fallbackReferer);
+        let res = await fetch(cand.url, {
           method: 'GET',
           headers: mp4Headers,
           redirect: 'follow',
           signal: sig,
         });
+        if (res.status === 403 && fallbackReferer && refererHeader(mp4Headers) !== fallbackReferer) {
+          await res.body?.cancel().catch(() => {});
+          mp4Headers = headersWithReferer(mp4Headers, fallbackReferer);
+          res = await fetch(cand.url, {
+            method: 'GET',
+            headers: mp4Headers,
+            redirect: 'follow',
+            signal: sig,
+          });
+        }
         const finalUrl = res.url || cand.url;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         let audioEvidence = { trackCount: 0, languages: [] as string[] };
@@ -1062,10 +1073,10 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
   // Treat every source-supplied header as potentially credential-bearing; do
   // not forward it across an origin-changing redirect.
   const hasSensitiveHeader = Object.keys(candidate.headers ?? {}).length > 0;
-  // Mirror the relay's Source 3 behavior: only an HLS/DASH root manifest that
-  // returns 403 is retried with the provider's own site Referer. When that
-  // retry succeeds, children inherit the working header just as rewritten
-  // playlist tickets do. Restricted-origin probes intentionally never use it.
+  // Mirror the relay's Source 3 behavior: HLS/DASH manifests and direct MP4
+  // assets that return 403 may retry with the provider's own site Referer. When
+  // it succeeds, later child/segment checks reuse that header. Restricted-origin
+  // probes intentionally never use this fallback.
   const fallbackReferer = candidate.restrictedOrigin ? null : safeCandidateFallbackReferer(candidate.fallbackReferer);
   let refererFallbackUsed = false;
   const wholeRequest = AbortSignal.timeout(9000);
@@ -1154,15 +1165,41 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
     return null;
   };
 
-  const rangeProbe = async (stage: string, url: string, redirectDepth = 0): Promise<{ url: string; ok: boolean } | null> => {
+  const rangeProbe = async (
+    stage: string,
+    url: string,
+    redirectDepth = 0,
+    requestHeaders: Record<string, string> = headers,
+  ): Promise<{ url: string; ok: boolean } | null> => {
     const t0 = Date.now();
     try {
       if ((!isSafeUpstreamUrl(url) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(url, candidate.restrictedOrigin)))) {
         checks.push({ stage, status: 'blocked-unsafe-url', ms: Date.now() - t0 });
         return null;
       }
-      const init: RequestInit = { headers: { ...headers, Range: 'bytes=0-1023' }, redirect: 'manual', signal: AbortSignal.any([wholeRequest, AbortSignal.timeout(3000)]) };
-      const res = candidate.restrictedOrigin ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin) : await fetch(url, init);
+      let activeHeaders = requestHeaders;
+      const init = (rangeHeaders: Record<string, string>): RequestInit => ({
+        headers: rangeHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.any([wholeRequest, AbortSignal.timeout(3000)]),
+      });
+      let res = candidate.restrictedOrigin
+        ? await restrictedFetchWithRedirects(url, init({ ...activeHeaders, Range: 'bytes=0-1023' }), candidate.restrictedOrigin)
+        : await fetch(url, init({ ...activeHeaders, Range: 'bytes=0-1023' }));
+      let fallbackAttempted = false;
+      if (res.status === 403 && fallbackReferer && refererHeader(activeHeaders) !== fallbackReferer) {
+        fallbackAttempted = true;
+        await res.body?.cancel().catch(() => {});
+        activeHeaders = headersWithReferer(activeHeaders, fallbackReferer);
+        const retryInit = init({ ...activeHeaders, Range: 'bytes=0-1023' });
+        res = candidate.restrictedOrigin
+          ? await restrictedFetchWithRedirects(url, retryInit, candidate.restrictedOrigin)
+          : await fetch(url, retryInit);
+        if (res.ok) {
+          headers = headersWithReferer(headers, fallbackReferer);
+          refererFallbackUsed = true;
+        }
+      }
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get('location');
         await res.body?.cancel().catch(() => {});
@@ -1175,7 +1212,9 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
           return null;
         }
         const target = new URL(location, url).href;
-        if (hasSensitiveHeader && new URL(target).origin !== new URL(url).origin) {
+        const protectRedirectHeaders = hasSensitiveHeader ||
+          (!!fallbackReferer && refererHeader(activeHeaders) === fallbackReferer);
+        if (protectRedirectHeaders && new URL(target).origin !== new URL(url).origin) {
           checks.push({ stage, status: 'blocked-auth-redirect', httpStatus: res.status, ms: Date.now() - t0 });
           return null;
         }
@@ -1183,7 +1222,12 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
           checks.push({ stage, status: 'blocked-unsafe-redirect', httpStatus: res.status, ms: Date.now() - t0 });
           return null;
         }
-        return rangeProbe(stage, target, redirectDepth + 1);
+        const redirected = await rangeProbe(stage, target, redirectDepth + 1, activeHeaders);
+        if (fallbackAttempted && redirected?.ok && fallbackReferer) {
+          headers = headersWithReferer(headers, fallbackReferer);
+          refererFallbackUsed = true;
+        }
+        return redirected;
       }
       const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
       const clearlyNotMedia = contentType.startsWith('image/') || contentType.startsWith('text/') ||

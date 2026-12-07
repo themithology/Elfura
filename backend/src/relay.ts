@@ -15,6 +15,7 @@
  */
 
 import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pipeline } from 'node:stream/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -1094,6 +1095,36 @@ function setCachedManifest(key: string, entry: Omit<CachedUpstreamManifest, 'exp
   });
 }
 
+const MAX_ASSET_REFERER_FALLBACK_ENTRIES = 256;
+const ASSET_REFERER_FALLBACK_TTL_MS = 120_000;
+interface CachedAssetRefererFallback { expiresAt: number; referer: string }
+const assetRefererFallbackCache = new PolicyCache<CachedAssetRefererFallback>(MAX_ASSET_REFERER_FALLBACK_ENTRIES);
+
+function assetRefererFallbackKey(ticket: StreamTicketPayload, fallbackReferer: string): string {
+  return createHash('sha256')
+    .update(ticket.u).update('\0')
+    .update(JSON.stringify(ticket.h ?? {})).update('\0')
+    .update(fallbackReferer)
+    .digest('hex');
+}
+
+function cachedAssetRefererFallback(key: string): string | null {
+  const hit = assetRefererFallbackCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    assetRefererFallbackCache.delete(key);
+    return null;
+  }
+  assetRefererFallbackCache.delete(key);
+  assetRefererFallbackCache.set(key, hit);
+  return hit.referer;
+}
+
+function rememberAssetRefererFallback(key: string, referer: string, ticketExpiry: number): void {
+  const expiresAt = Math.min(Date.now() + ASSET_REFERER_FALLBACK_TTL_MS, ticketExpiry * 1000);
+  if (expiresAt > Date.now()) assetRefererFallbackCache.set(key, { expiresAt, referer });
+}
+
 export function buildManifestCacheKey(url: string, headers?: Record<string, string>): string {
   return `${url}|${JSON.stringify(headers ?? {})}`;
 }
@@ -1221,17 +1252,29 @@ export async function handleStreamRelay(
 
   const cacheManifest = req.method === 'GET' && ticket.k === 'm' && !req.headers.range;
   const baseManifestCacheKey = cacheManifest ? buildManifestCacheKey(ticket.u, ticket.h) : '';
-  const fallbackReferer = !ticket.ro && ticket.k === 'm' ? safeFallbackReferer(ticket.rf) : null;
+  // HLS manifests retain the existing provider-site Referer retry. Source 3
+  // MP4 candidates can also carry this encrypted marker when a bare range is
+  // refused; child assets inherit a working header rather than another marker.
+  const fallbackReferer = !ticket.ro && (ticket.k === 'm' || ticket.k === 'a')
+    ? safeFallbackReferer(ticket.rf)
+    : null;
   const fallbackTicketHeaders = fallbackReferer
     ? headerReferer(ticket.h) === fallbackReferer
       ? (ticket.h ?? {})
       : withReferer(ticket.h ?? {}, fallbackReferer)
     : undefined;
+  const assetFallbackKey = ticket.k === 'a' && fallbackReferer
+    ? assetRefererFallbackKey(ticket, fallbackReferer)
+    : null;
+  const learnedAssetReferer = assetFallbackKey ? cachedAssetRefererFallback(assetFallbackKey) : null;
+  const initialTicketHeaders = learnedAssetReferer
+    ? withReferer(ticket.h ?? {}, learnedAssetReferer)
+    : ticket.h;
   const manifestRelayOpts = {
     relayMode,
     // Keep children and segments on the relay whenever the fallback Referer is
     // active; direct CDN offload cannot attach the server-side site header.
-    forceProxy: forceProxy || (!!fallbackReferer && headerReferer(ticket.h) === fallbackReferer),
+    forceProxy: forceProxy || (!!fallbackReferer && headerReferer(initialTicketHeaders) === fallbackReferer),
     requireHttpsOffload,
     restrictedOrigin: ticket.ro,
     restrictedExpiry: ticket.ro ? ticket.exp : undefined,
@@ -1241,7 +1284,7 @@ export async function handleStreamRelay(
       ? buildManifestCacheKey(ticket.u, fallbackTicketHeaders)
       : '';
   let manifestCacheKey = baseManifestCacheKey;
-  let ticketHeaders = ticket.h;
+  let ticketHeaders = initialTicketHeaders;
 
   if (baseManifestCacheKey) {
     const cached = getCachedManifest(baseManifestCacheKey);
@@ -1289,7 +1332,7 @@ export async function handleStreamRelay(
   const upstreamHeaders: Record<string, string> = {
     'User-Agent': DEFAULT_RELAY_UA,
     Accept: defaultAccept,
-    ...(ticket.h ?? {}),
+    ...(initialTicketHeaders ?? {}),
   };
   if (typeof req.headers.range === 'string' && ticket.k !== 'm') {
     upstreamHeaders.Range = req.headers.range;
@@ -1323,7 +1366,7 @@ export async function handleStreamRelay(
     let upstreamRes = ticket.ro
       ? await restrictedFetchWithRedirects(ticket.u, upstreamInit, ticket.ro)
       : await fetch(ticket.u, upstreamInit);
-    const originalReferer = headerReferer(ticket.h);
+    const originalReferer = headerReferer(initialTicketHeaders);
     if (fallbackReferer && upstreamRes.status === 403 && originalReferer !== fallbackReferer) {
       await upstreamRes.body?.cancel().catch(() => {});
       const retryHeaders = withReferer(upstreamHeaders, fallbackReferer);
@@ -1333,6 +1376,9 @@ export async function handleStreamRelay(
         ticketHeaders = fallbackTicketHeaders;
         manifestCacheKey = fallbackManifestCacheKey || baseManifestCacheKey;
         manifestRelayOpts.forceProxy = true;
+        if (assetFallbackKey && (upstreamRes.status === 200 || upstreamRes.status === 206)) {
+          rememberAssetRefererFallback(assetFallbackKey, fallbackReferer, ticket.exp);
+        }
       }
     }
 
