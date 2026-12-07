@@ -7,7 +7,7 @@ on:
         description: Comma-separated TMDB movie IDs to probe (max 12)
         required: false
         type: string
-        default: '872585,693134,157336,76600,414906,335984,299534,361743'
+        default: '579974,801688,872906,350312,864692,27205,603692,569094,575264,438631'
   push:
     paths:
       - '.github/workflows/nxsha-4k-live-browser.yml'
@@ -53,7 +53,7 @@ jobs:
           RESOLVE_TIMEOUT_MS: '15000'
           TMDB_TIMEOUT_MS: '10000'
           OPENSUBTITLES_ENABLED: '0'
-          NXSHA_4K_MOVIE_IDS: ${{ github.event_name == 'workflow_dispatch' && inputs.movie_ids || '335984,361743' }}
+          NXSHA_4K_MOVIE_IDS: ${{ github.event_name == 'workflow_dispatch' && inputs.movie_ids || '579974,801688,872906,350312,864692,27205,603692,569094,575264,438631' }}
           NXSHA_4K_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/nxsha-4k-browser-audit.json
       - name: Preserve sanitized browser evidence
         if: always()

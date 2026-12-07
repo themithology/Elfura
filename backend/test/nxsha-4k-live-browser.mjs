@@ -8,7 +8,7 @@ import { loadBackendConfig } from '../../dist/backend/config.js';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
-const DEFAULT_MOVIE_IDS = '872585,693134,157336,76600,414906,335984,299534,361743';
+const DEFAULT_MOVIE_IDS = '579974,801688,872906,350312,864692,27205,603692,569094,575264,438631';
 const movieIds = [...new Set(String(process.env.NXSHA_4K_MOVIE_IDS || DEFAULT_MOVIE_IDS)
   .split(',').map(value => value.trim()).filter(value => /^\d{1,9}$/.test(value)))].slice(0, 12);
 if (!movieIds.length) throw new Error('no-valid-movie-ids');
@@ -425,6 +425,14 @@ try {
             .filter(response => response.candidateId && response.candidateId !== candidate.id).slice(-24);
           attempt.unattributedRelayResponses = attemptResponses
             .filter(response => !response.candidateId).slice(-24);
+          if (!attempt.success) {
+            const mediaError = attempt.finalState?.mediaEvents?.find(event =>
+              event.id === candidate.id && event.kind === 'video:error');
+            const matroskaResponse = attempt.relayResponses.some(response =>
+              response.contentType === 'video/x-matroska' || response.contentType === 'application/x-matroska');
+            if (mediaError && matroskaResponse) attempt.failure = 'unsupported-matroska-container';
+            else if (mediaError) attempt.failure = `media-error-${mediaError.errorCode ?? 'unknown'}`;
+          }
           activeCandidateId = null;
         }
       }
