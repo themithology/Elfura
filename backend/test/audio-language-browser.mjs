@@ -10,8 +10,8 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 const tmp=mkdtempSync(path.join(tmpdir(),'elfura-audio-language-'));
-for (const [name,hz] of [['ja',440],['en',880]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x90:r=5','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','12','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
-for (const [name,hz] of [['audio-ja',440],['audio-en',880]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','12','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
+for (const [name,hz] of [['ja',440],['en',880],['hi',660]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x90:r=5','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','12','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
+for (const [name,hz] of [['audio-ja',440],['audio-en',880],['audio-hi',660]]) execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i',`sine=frequency=${hz}:sample_rate=44100`,'-t','12','-c:a','aac','-f','mpegts',path.join(tmp,`${name}.ts`)]);
 execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=green:s=160x90:r=5','-t','12','-an','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-f','mpegts',path.join(tmp,'video.ts')]);
 const {server}=createBackendServer({...loadBackendConfig(),isProd:false,requireToken:false});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.1:${server.address().port}`;
@@ -25,6 +25,9 @@ const nxshaClaim={id:'source-3:claim',sourceId:'source-3',label:'Source 3 · 108
 const nxshaVerified={id:'source-3:verified',sourceId:'source-3-verified',label:'Source 3 · Multi-Audio · 1080P #4',type:'hls',url:'/fixture/multi.m3u8',quality:'1080p',qualityOptions:3,qualityLadder:[270,180,90],multiAudio:true,availableAudioLangs:['en','ja'],audioTracks:[],subtitles:[]};
 const fixedQualitySource={id:'fixture-quality:1',sourceId:'fixture-quality',label:'Fixture · Fixed quality source',type:'hls',url:'/fixture/en.m3u8',quality:'720p',qualityOptions:4,audioTracks:[],subtitles:[]};
 const manifestSource={id:'fixture-multi:1',sourceId:'fixture-multi',label:'Fixture · Manifest Multi-Audio',type:'hls',url:'/fixture/multi.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],availableAudioLangs:['en','ja'],multiAudio:true,fingerprint:'manifest-multi-fixture',audioTracks:[],subtitles:[]};
+const priorityHindiMultiAudio={id:'fixture-priority-multi-audio:1',sourceId:'fixture-priority-multi-audio',label:'Fixture · Hindi Multi-Audio',type:'hls',url:'/fixture/priority-hindi-multi-audio.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],availableAudioLangs:['en','hi'],multiAudio:true,fingerprint:'priority-hindi-multi-audio',audioTracks:[],subtitles:[]};
+const priorityHindiMultiQuality={id:'fixture-priority-multi-quality:1',sourceId:'fixture-priority-multi-quality',label:'Fixture · Hindi Multi-Quality',type:'hls',url:'/fixture/priority-hindi-multi-quality.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],audioLang:'hi',availableAudioLangs:['hi'],fingerprint:'priority-hindi-multi-quality',audioTracks:[],subtitles:[]};
+const priorityHindiFixed={id:'fixture-priority-fixed-hindi:1',sourceId:'fixture-priority-fixed-hindi',label:'Fixture · Fixed Hindi 2160p',type:'hls',url:'/fixture/fixed-hi.m3u8',quality:'2160p',qualityOptions:1,audioLang:'hi',availableAudioLangs:['hi'],fingerprint:'priority-fixed-hindi',audioTracks:[],subtitles:[]};
 const unmeasuredMultiSource={id:'fixture-multi-unmeasured:1',sourceId:'fixture-multi-unmeasured',label:'Fixture · Unmeasured HLS Multi-Audio',type:'hls',url:'/fixture/multi-unmeasured.m3u8',quality:'auto',audioTracks:[],subtitles:[]};
 const unmeasuredDashSource={id:'fixture-dash-unmeasured:1',sourceId:'fixture-dash-unmeasured',label:'Fixture · Unmeasured DASH Multi-Audio',type:'dash',url:'/fixture/multi-unmeasured.mpd',quality:'auto',audioTracks:[],subtitles:[]};
 const multiMasterMpd=`<?xml version="1.0"?>
@@ -35,11 +38,26 @@ const multiMasterMpd=`<?xml version="1.0"?>
 </Period></MPD>`;
 const multiMasterManifest=[
  '#EXTM3U','#EXT-X-VERSION:3',
- '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="1. English Audio",DEFAULT=YES,AUTOSELECT=YES,URI="audio-en.m3u8"',
- '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="2. Japanese Audio",DEFAULT=NO,AUTOSELECT=YES,URI="audio-ja.m3u8"',
+ '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="1. English Audio",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="audio-en.m3u8"',
+ '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="2. Japanese Audio",LANGUAGE="ja",DEFAULT=NO,AUTOSELECT=YES,URI="audio-ja.m3u8"',
  '#EXT-X-STREAM-INF:BANDWIDTH=180000,RESOLUTION=160x90,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="audio"','video-90.m3u8',
  '#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="audio"','video-180.m3u8',
  '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=480x270,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="audio"','video-270.m3u8',
+].join(String.fromCharCode(10));
+const priorityHindiMultiAudioManifest=[
+ '#EXTM3U','#EXT-X-VERSION:3',
+ '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="priority-audio",NAME="English",LANGUAGE="en",DEFAULT=YES,AUTOSELECT=YES,URI="priority-audio-en.m3u8"',
+ '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="priority-audio",NAME="Hindi",LANGUAGE="hi",DEFAULT=NO,AUTOSELECT=YES,URI="priority-audio-hi.m3u8"',
+ '#EXT-X-STREAM-INF:BANDWIDTH=180000,RESOLUTION=160x90,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="priority-audio"','priority-video-90.m3u8',
+ '#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="priority-audio"','priority-video-180.m3u8',
+ '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=480x270,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="priority-audio"','priority-video-270.m3u8',
+].join(String.fromCharCode(10));
+const priorityHindiMultiQualityManifest=[
+ '#EXTM3U','#EXT-X-VERSION:3',
+ '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="priority-hindi",NAME="Hindi",LANGUAGE="hi",DEFAULT=YES,AUTOSELECT=YES,URI="priority-ladder-audio-hi.m3u8"',
+ '#EXT-X-STREAM-INF:BANDWIDTH=180000,RESOLUTION=160x90,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="priority-hindi"','priority-video-90.m3u8',
+ '#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=320x180,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="priority-hindi"','priority-video-180.m3u8',
+ '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=480x270,CODECS="avc1.42e01e,mp4a.40.2",AUDIO="priority-hindi"','priority-video-270.m3u8',
 ].join(String.fromCharCode(10));
 let releaseUnmeasuredManifest=()=>{};
 let markUnmeasuredManifestRequested=()=>{};
@@ -80,7 +98,9 @@ try {
    return route.fulfill({status:200,contentType:'application/dash+xml',body:multiMasterMpd});
   }
   if(file==='multi.m3u8')return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:multiMasterManifest});
-  const segmentForPlaylist={'ja.m3u8':'ja.ts','en.m3u8':'en.ts','video.m3u8':'video.ts','video-90.m3u8':'video.ts','video-180.m3u8':'video.ts','video-270.m3u8':'video.ts','audio-en.m3u8':'audio-en.ts','audio-ja.m3u8':'audio-ja.ts'}[file];
+  if(file==='priority-hindi-multi-audio.m3u8')return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:priorityHindiMultiAudioManifest});
+  if(file==='priority-hindi-multi-quality.m3u8')return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:priorityHindiMultiQualityManifest});
+  const segmentForPlaylist={'ja.m3u8':'ja.ts','en.m3u8':'en.ts','hi.m3u8':'hi.ts','fixed-hi.m3u8':'hi.ts','video.m3u8':'video.ts','video-90.m3u8':'video.ts','video-180.m3u8':'video.ts','video-270.m3u8':'video.ts','audio-en.m3u8':'audio-en.ts','audio-ja.m3u8':'audio-ja.ts','audio-hi.m3u8':'audio-hi.ts','priority-video-90.m3u8':'video.ts','priority-video-180.m3u8':'video.ts','priority-video-270.m3u8':'video.ts','priority-audio-en.m3u8':'audio-en.ts','priority-audio-hi.m3u8':'audio-hi.ts','priority-ladder-audio-hi.m3u8':'audio-hi.ts'}[file];
   if(segmentForPlaylist)return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:12','#EXTINF:12,',segmentForPlaylist,'#EXT-X-ENDLIST'].join(String.fromCharCode(10))});
   if(file.endsWith('.ts'))return route.fulfill({status:200,contentType:'video/mp2t',body:readFileSync(path.join(tmp,file))});
   return route.fulfill({status:404,body:'missing fixture'});
@@ -297,6 +317,77 @@ try {
  await page.locator('.elf-audio-option').filter({hasText:'Japanese'}).click();
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='source-3:multi'&&p.getState().audioLang==='ja'},null,{timeout:12000,polling:100});
  assert(requests.includes('audio-ja.ts'),'Source 3 switches to and loads the selected Japanese rendition');
- console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker}));
+
+ // End-to-end startup regression for ?lang=hi. The API deliberately reports
+ // the fixed-quality Hindi lane as `primary` and lists it first, while a
+ // measured Hindi multi-audio/ABR source is available behind it. Assert what
+ // the browser actually opened, which HLS rendition is active, and that media
+ // decoded and advanced; labels and source ordering alone are not evidence.
+ step='Hindi URL startup priority';
+ const hindiStartupPayload=(sources,episode)=>({json:{ok:true,primary:priorityHindiFixed,sources,sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode}}});
+ const hindiPlaybackRequestLangs=[];
+ const hindiStartupRoute=(sources,episode)=>route=>{
+  hindiPlaybackRequestLangs.push(new URL(route.request().url()).searchParams.get('lang'));
+  return route.fulfill(hindiStartupPayload(sources,episode));
+ };
+ const waitForHindiPlaybackRequest=()=>page.waitForRequest(request=>{
+  const url=new URL(request.url());
+  return url.pathname.includes('/api/v1/playback')&&url.searchParams.get('lang')==='hi';
+ },{timeout:10000});
+ await page.evaluate(()=>localStorage.clear());
+ await page.unroute('**/api/v1/playback**');
+ await page.route('**/api/v1/playback**',hindiStartupRoute([priorityHindiFixed,priorityHindiMultiQuality,priorityHindiMultiAudio],5));
+ const waitForHindiStartup=async expectedSourceId=>{
+  await page.waitForFunction(expected=>{
+   const p=window.__elfura?.player;
+   const tracks=p?.hls?.audioTracks??[];
+   const selected=tracks[p?.hls?.audioTrack];
+   const heights=p?.getQualityLevels?.().map(level=>level.height).filter(height=>height>0)??[];
+   return p?.currentSource?.id===expected&&p.video?.readyState>=2&&p.video.videoWidth>0&&
+    p.getState().audioLang==='hi'&&/^(hi|hin)(-|$)/i.test(selected?.lang??'')&&heights.length>=3;
+  },expectedSourceId,{timeout:20000,polling:100});
+  await page.waitForFunction(()=>{const video=window.__elfura?.player?.video;return video&&!video.paused&&video.currentTime>1&&video.getVideoPlaybackQuality().totalVideoFrames>0},null,{timeout:15000,polling:100});
+  return page.evaluate(()=>{
+   const p=window.__elfura.player;
+   const levels=p.getQualityLevels().map(level=>level.height).filter(height=>height>0);
+   const tracks=p.hls.audioTracks??[];
+   return {sourceId:p.currentSource?.id,audioLang:p.getState().audioLang,selectedTrack:tracks[p.hls.audioTrack]?.lang??null,availableTracks:tracks.map(track=>track.lang).sort(),qualityHeights:[...new Set(levels)].sort((a,b)=>a-b),video:{width:p.video.videoWidth,height:p.video.videoHeight,time:p.video.currentTime,frames:p.video.getVideoPlaybackQuality().totalVideoFrames}};
+  });
+ };
+ let requestStart=requests.length;
+ const firstHindiPlaybackRequest=waitForHindiPlaybackRequest();
+ await page.goto(`${base}/embed/tv/46260/1/5?lang=hi&autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
+ await firstHindiPlaybackRequest;
+ assert(hindiPlaybackRequestLangs.includes('hi'),'the URL-selected Hindi preference is forwarded into the backend request');
+ const hindiMultiAudioStartup=await waitForHindiStartup(priorityHindiMultiAudio.id);
+ assert.equal(hindiMultiAudioStartup.audioLang,'hi','the URL-selected Hindi preference is active on the chosen source');
+ assert(/^(hi|hin)(-|$)/i.test(hindiMultiAudioStartup.selectedTrack),'the actual HLS engine selected its Hindi rendition at startup');
+ assert.deepEqual(hindiMultiAudioStartup.qualityHeights,[90,180,270],'the chosen multi-audio source exposes three engine-measured HLS levels');
+ assert(hindiMultiAudioStartup.video.width>0&&hindiMultiAudioStartup.video.frames>0&&hindiMultiAudioStartup.video.time>1,
+  'the selected multi-audio source produced decoded, advancing video frames');
+ const multiAudioStartupRequests=requests.slice(requestStart);
+ assert(multiAudioStartupRequests.includes('priority-hindi-multi-audio.m3u8')&&multiAudioStartupRequests.includes('priority-audio-hi.m3u8')&&multiAudioStartupRequests.includes('audio-hi.ts'),
+  'startup fetched the competing multi-audio source and its real Hindi media rendition');
+
+ // Repeat with no Hindi multi-audio lane: a real Hindi ABR ladder must still
+ // beat the first-listed fixed 2160p Hindi source, and the browser must play it.
+ await page.evaluate(()=>localStorage.clear());
+ await page.unroute('**/api/v1/playback**');
+ await page.route('**/api/v1/playback**',hindiStartupRoute([priorityHindiFixed,priorityHindiMultiQuality],6));
+ requestStart=requests.length;
+ const secondHindiPlaybackRequest=waitForHindiPlaybackRequest();
+ await page.goto(`${base}/embed/tv/46260/1/6?lang=hi&autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
+ await secondHindiPlaybackRequest;
+ assert(hindiPlaybackRequestLangs.filter(lang=>lang==='hi').length>=2,'Hindi is forwarded in both startup playback requests');
+ const hindiMultiQualityStartup=await waitForHindiStartup(priorityHindiMultiQuality.id);
+ assert.equal(hindiMultiQualityStartup.audioLang,'hi','Hindi remains selected on the adaptive source');
+ assert(/^(hi|hin)(-|$)/i.test(hindiMultiQualityStartup.selectedTrack),'the actual HLS engine selected its Hindi track');
+ assert.deepEqual(hindiMultiQualityStartup.qualityHeights,[90,180,270],'the chosen source exposes the real multi-quality ladder');
+ assert(hindiMultiQualityStartup.video.width>0&&hindiMultiQualityStartup.video.frames>0&&hindiMultiQualityStartup.video.time>1,
+  'the selected adaptive source produced decoded, advancing video frames');
+ const multiQualityStartupRequests=requests.slice(requestStart);
+ assert(multiQualityStartupRequests.includes('priority-hindi-multi-quality.m3u8')&&multiQualityStartupRequests.includes('priority-ladder-audio-hi.m3u8')&&multiQualityStartupRequests.includes('audio-hi.ts'),
+  'startup fetched the Hindi ABR source and its actual Hindi audio media');
+ console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker,hindiMultiAudioStartup,hindiMultiQualityStartup,multiAudioStartupRequests,multiQualityStartupRequests}));
 }catch(e){const state=await page?.evaluate(()=>{const p=window.__elfura?.player;return {source:p?.currentSource?.id,tracks:p?.getAudioTracks(),audio:p?.getState().audioLang,ready:p?.video?.readyState,qualityMode:p?.getState().qualityMode,effectiveHeight:p?.getState().effectiveHeight,qualityLevels:p?.getQualityLevels().map(level=>({id:level.id,height:level.height})),qualityMenu:[...document.querySelectorAll('.elf-quality-settings .elf-menu-item')].map(item=>item.textContent?.trim())}}).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
 finally{releaseUnmeasuredManifest();releaseUnmeasuredDashManifest();await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

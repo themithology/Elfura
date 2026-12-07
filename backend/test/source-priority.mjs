@@ -28,6 +28,19 @@ const multiQualityMaster = [
   '#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1920x1080,AUDIO="aud"',
   'video-1080.m3u8',
 ].join('\n');
+const hindiMultiAudioMaster = [
+  '#EXTM3U',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="en",NAME="English",DEFAULT=YES,URI="audio-en.m3u8"',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",URI="audio-hi.m3u8"',
+  '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360,AUDIO="aud"',
+  'hindi-multiaudio-video.m3u8',
+].join('\n');
+const fixedHindiMaster = [
+  '#EXTM3U',
+  '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",DEFAULT=YES,URI="audio-hi.m3u8"',
+  '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=3840x2160,AUDIO="aud"',
+  'fixed-hindi-video.m3u8',
+].join('\n');
 const measuredHindiMaster = [
   '#EXTM3U',
   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",DEFAULT=YES,URI="audio-hi.m3u8"',
@@ -48,7 +61,9 @@ const fixtureCandidates = [
   { key: 'multilang', path: '/rank/multilang.m3u8', quality: '360p' },
   { key: 'wrong-runtime-multilang', path: '/rank/wrong-runtime-multilang.m3u8', quality: 'auto' },
   { key: 'multiquality', path: '/rank/multiquality.m3u8', quality: 'auto' },
+  { key: 'multi-audio-hindi', path: '/rank/multi-audio-hindi.m3u8', quality: 'auto' },
   { key: 'fixed-2160', path: '/rank/fixed-2160.m3u8', quality: '2160p', qualityOptions: 4 },
+  { key: 'fixed-hindi', path: '/rank/fixed-hindi.m3u8', quality: '2160p', qualityOptions: 8 },
   { key: 'fixed-1080', path: '/rank/fixed-1080.m3u8', quality: '1080p' },
   { key: 'fixed-720', path: '/rank/fixed-720.m3u8', quality: '720p', qualityOptions: 4 },
   { key: 'reported-hi', path: '/rank/reported-hi.m3u8', quality: '480p', claimedAudioLang: 'hi' },
@@ -95,9 +110,12 @@ function sourceKey(option) {
   if (option.livenessUnverified) return option.quality === '2160p'
     ? 'partial-provider-ladder'
     : 'unverified-provider-ladder';
-  if (option.multiAudio) return option.quality === 'auto' ? 'wrong-runtime-multilang' : 'multi-language';
+  if (option.multiAudio) {
+    if (option.availableAudioLangs?.includes('hi')) return 'multi-audio-hindi';
+    return option.quality === 'auto' ? 'wrong-runtime-multilang' : 'multi-language';
+  }
   if ((option.qualityLadder?.length ?? 0) > 1) return 'multi-quality';
-  if (option.audioLang === 'hi') return 'measured-hi';
+  if (option.audioLang === 'hi') return option.quality === '2160p' ? 'fixed-hindi' : 'measured-hi';
   if (option.reportedAudioLangs?.includes('hi')) return 'reported-hi';
   if (option.reportedAudioLangs?.includes('ja')) return 'reported-ja';
   if (option.quality === '2160p') return 'fixed-2160';
@@ -134,6 +152,8 @@ try {
     if (url.pathname === '/rank/wrong-runtime-multilang.m3u8') return new Response(wrongRuntimeMultiLanguageMaster);
     if (url.pathname === '/rank/wrong-runtime-video.m3u8') return new Response(wrongRuntimePlaylist);
     if (url.pathname === '/rank/multiquality.m3u8') return new Response(multiQualityMaster);
+    if (url.pathname === '/rank/multi-audio-hindi.m3u8') return new Response(hindiMultiAudioMaster);
+    if (url.pathname === '/rank/fixed-hindi.m3u8') return new Response(fixedHindiMaster);
     if (url.pathname === '/rank/measured-hi.m3u8') return new Response(measuredHindiMaster);
     if (url.pathname === '/rank/partial-ladder.m3u8') return new Response(partialQualityMaster);
     if (url.pathname === '/rank/slow-child.m3u8') return new Response('', { status: 503 });
@@ -151,6 +171,7 @@ try {
     'multi-language',
     'multi-quality',
     'fixed-2160',
+    'fixed-hindi',
     'fixed-1080',
     'fixed-720',
     'reported-hi',
@@ -180,12 +201,23 @@ try {
   assert.equal(wrongRuntimeMulti?.runtimeMatch, false, 'known runtime mismatch is marked as a fallback');
   assert.equal(measuredMulti?.multiAudio, true);
   assert.deepEqual(measuredMulti?.availableAudioLangs, ['en', 'ja']);
+  const measuredHindiMulti = neutral.sources.find(option => sourceKey(option) === 'multi-audio-hindi');
+  assert.equal(measuredHindiMulti?.multiAudio, true);
+  assert.deepEqual(measuredHindiMulti?.availableAudioLangs, ['en', 'hi'],
+    'Hindi multi-audio eligibility comes from the measured manifest, not provider hints');
   const multiQuality = neutral.sources.find(option => sourceKey(option) === 'multi-quality');
   assert.deepEqual(multiQuality?.qualityLadder, [1080, 720], 'the multi-quality tier needs a measured rendition ladder');
   const fixed = neutral.sources.find(option => sourceKey(option) === 'fixed-2160');
   assert.equal(fixed?.quality, '2160p');
   assert.equal(fixed?.qualityOptions, 1, 'a fixed-quality label remains single-quality after manifest measurement');
   assert.equal(fixed?.qualityLadder, undefined);
+  const fixedHindi = neutral.sources.find(option => sourceKey(option) === 'fixed-hindi');
+  assert.equal(fixedHindi?.audioLang, 'hi');
+  assert.equal(fixedHindi?.quality, '2160p');
+  assert.equal(fixedHindi?.qualityOptions, 1, 'a high fixed-quality claim does not create multiple selectable qualities');
+  assert.deepEqual(fixedHindi?.qualityLadder, [2160], 'a single measured rendition is not a real quality ladder');
+  assert(neutralKeys.indexOf('multi-audio-hindi') < neutralKeys.indexOf('multi-quality'),
+    'measured Hindi multi-audio remains in the highest source-layout class');
   const partialProviderLadder = neutral.sources.find(option => sourceKey(option) === 'partial-provider-ladder');
   assert(partialProviderLadder?.livenessUnverified, 'a slow child stays an unverified fallback');
   assert.deepEqual(partialProviderLadder.qualityLadder, [1080, 720],
@@ -201,14 +233,19 @@ try {
   assert.equal(reported?.audioLang, 'und');
   assert.deepEqual(reported?.reportedAudioLangs, ['hi']);
 
-  // The source hierarchy is explicit: a verified multilingual manifest remains
-  // first even when it does not contain the selected language; then a real ABR
-  // ladder in that language; then the best fixed-quality single-audio sources
-  // across providers; then the remaining language choices and unknown lanes.
+  // The source hierarchy is explicit: a verified multilingual manifest stays
+  // above the single-track tiers, but Hindi-capable multi-audio beats an
+  // unrelated multi-audio fallback; then the Hindi ABR ladder precedes even a
+  // higher-labelled fixed-quality Hindi lane.
   const hindi = await resolve('hi', 'priority-hindi');
   const hindiKeys = hindi.sources.map(sourceKey);
-  assert.equal(hindiKeys[0], 'multi-language', `measured multi-language should lead: ${hindiKeys.join(' → ')}`);
-  assert.equal(hindiKeys[1], 'multi-quality', `the measured Hindi quality ladder should follow: ${hindiKeys.join(' → ')}`);
+  assert.equal(hindiKeys[0], 'multi-audio-hindi', `Hindi multi-audio should lead: ${hindiKeys.join(' → ')}`);
+  assert.equal(hindiKeys[1], 'multi-language', `unrelated measured multi-audio remains next: ${hindiKeys.join(' → ')}`);
+  assert.equal(hindiKeys[2], 'multi-quality', `the measured Hindi quality ladder follows multi-audio: ${hindiKeys.join(' → ')}`);
+  assert(hindiKeys.indexOf('multi-quality') < hindiKeys.indexOf('fixed-hindi'),
+    'a selected-language ABR ladder precedes a fixed 2160p Hindi source');
+  assert(hindiKeys.indexOf('fixed-hindi') < hindiKeys.indexOf('fixed-1080'),
+    'fixed-quality single-audio sources still rank by their fixed quality within that tier');
   assert(hindiKeys.indexOf('multi-quality') < hindiKeys.indexOf('fixed-2160'),
     'a selected-language ABR ladder precedes fixed-quality single-audio lanes');
   assert(hindiKeys.indexOf('fixed-2160') < hindiKeys.indexOf('fixed-1080') &&
@@ -257,9 +294,14 @@ try {
   const playerOptions = [
     option('unknown'),
     option('fixed-720', { quality: '720p', qualityOptions: 4, animePriority: true }),
-    option('fixed-2160', { quality: '2160p', qualityOptions: 8 }),
+    option('fixed-2160', {
+      quality: '2160p', qualityOptions: 8, audioLang: 'hi', availableAudioLangs: ['hi'],
+    }),
     option('multi-quality', {
       qualityLadder: [1080, 720], qualityOptions: 2, audioLang: 'hi', availableAudioLangs: ['hi'],
+    }),
+    option('multi-audio-hindi', {
+      multiAudio: true, availableAudioLangs: ['en', 'hi'],
     }),
     option('multi-language', { quality: '360p', multiAudio: true, availableAudioLangs: ['en', 'ja'] }),
     option('wrong-runtime-multilang', { multiAudio: true, availableAudioLangs: ['en', 'ja'], runtimeMatch: false }),
@@ -288,12 +330,12 @@ try {
   const playerNeutral = player.sources.map(source => source.id);
   assert.deepEqual(playerNeutral.slice(0, 7), [
     'multi-language',
+    'multi-audio-hindi',
     'multi-quality',
     'fixed-2160',
     'fixed-720',
     'reported-hi',
     'measured-hi',
-    'unknown',
   ]);
   assert.equal(playerNeutral.at(-1), 'unverified-multi', 'unverified audio claims remain behind confirmed sources');
   assert.equal(playerNeutral.at(-2), 'wrong-runtime-multilang', 'runtime-mismatched sources remain fallbacks even when multilingual');
@@ -304,9 +346,15 @@ try {
   player.sources = [...playerOptions];
   player.reorderSourcesHierarchy('hi');
   const playerHindi = player.sources.map(source => source.id);
-  assert.equal(playerHindi[0], 'multi-quality', 'the measured Hindi ladder leads because it carries the selected language');
-  assert.equal(playerHindi[1], 'measured-hi', 'the next measured Hindi stream stays ahead of unrelated multi-audio');
-  assert.equal(playerHindi[2], 'reported-hi', 'a Hindi source-level report follows verified Hindi evidence');
+  assert.equal(playerHindi[0], 'multi-audio-hindi',
+    'a manifest-measured Hindi multi-audio source leads even when a fixed Hindi lane advertises 2160p');
+  assert.equal(playerHindi[1], 'multi-quality',
+    'a measured Hindi quality ladder follows the Hindi multi-audio lane');
+  assert.equal(playerHindi[2], 'fixed-2160',
+    'a fixed-quality Hindi lane follows higher-capability Hindi layouts regardless of its quality label');
+  assert.equal(playerHindi[3], 'measured-hi',
+    'the next measured fixed Hindi stream follows the best fixed-quality Hindi lane');
+  assert.equal(playerHindi[4], 'reported-hi', 'a Hindi source-level report follows verified Hindi evidence');
   assert(playerHindi.indexOf('reported-hi') < playerHindi.indexOf('multi-language'),
     'a multilingual stream that lacks Hindi must not displace matching Hindi choices');
   assert(playerHindi.indexOf('fixed-2160') < playerHindi.indexOf('fixed-720'),
@@ -331,8 +379,8 @@ try {
   player.sources = selectedLanguageFallbacks;
   player.sortSourcesForDisplay('hi');
   assert.deepEqual(player.sources.map(source => source.id), [
-    'hindi-fixed-1080', 'hindi-abr-480', 'missing-hindi-multi', 'english-fixed-2160',
-  ], 'highest verified quality in the selected language leads; unrelated audio and multilingual fallbacks cannot win');
+    'hindi-abr-480', 'hindi-fixed-1080', 'missing-hindi-multi', 'english-fixed-2160',
+  ], 'a measured Hindi quality ladder outranks a fixed-quality source even when the fixed lane advertises higher resolution');
 
   player.sources = [...playerOptions];
   player.sortSourcesForDisplay('ja');

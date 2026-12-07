@@ -83,6 +83,19 @@ try {
     return player?.currentSource?.sourceId === 'source-3' && player.video?.readyState >= 2;
   }, null, { timeout: 45_000 });
 
+  step = 'observe URL-selected Hindi playback';
+  await page.evaluate(() => {
+    const player = window.__elfura.player;
+    window.__hiStartupAudioFragmentsBuffered = 0;
+    player.hls?.on('hlsFragBuffered', (_event, data) => {
+      const selected = player.hls?.audioTracks?.[player.hls.audioTrack];
+      if (data.frag?.type === 'audio' && /^(hi|hin)(-|$)/i.test(selected?.lang || '') &&
+          data.frag.level === player.hls?.audioTrack) {
+        window.__hiStartupAudioFragmentsBuffered++;
+      }
+    });
+  });
+
   step = 'live-video-playback';
   const started = await page.evaluate(async () => {
     const video = window.__elfura.player.video;
@@ -107,6 +120,19 @@ try {
     { timeout: 20_000 },
   );
 
+  step = 'Hindi URL startup selection';
+  await page.waitForFunction(() => {
+    const player = window.__elfura?.player;
+    const selected = player?.hls?.audioTracks?.[player.hls.audioTrack];
+    return /^(hi|hin)(-|$)/i.test(selected?.lang || '') &&
+      /^(hi|hin)(-|$)/i.test(player?.getState?.().audioLang || '');
+  }, null, { timeout: 20_000 });
+  await page.waitForFunction(() => window.__hiStartupAudioFragmentsBuffered > 0, null, { timeout: 35_000 });
+  const hindiStartup = await browserSnapshot();
+  if (!/^(hi|hin)(-|$)/i.test(hindiStartup.audio.selectedLanguage || '')) {
+    throw new Error('URL-selected Hindi did not select a Hindi rendition at playback startup');
+  }
+
   step = 'Hindi-track-switch';
   const switched = await page.evaluate(async () => {
     const player = window.__elfura.player;
@@ -128,7 +154,7 @@ try {
   const state = await browserSnapshot();
   if (state.currentSource?.sourceId !== 'source-3') throw new Error('playback did not use Source 3');
 
-  report = { success: true, requestedLanguage: 'hi', switched, ...state };
+  report = { success: true, requestedLanguage: 'hi', hindiStartup, switched, ...state };
   console.log(`::notice title=NxshaBrowser::${JSON.stringify(report)}`);
 } catch (error) {
   const state = page ? await browserSnapshot().catch(() => null) : null;
