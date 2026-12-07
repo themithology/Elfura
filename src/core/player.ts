@@ -295,7 +295,7 @@ export interface PlayerState {
   server: string | null;
   source: string | null;
   fullscreen: boolean;
-  zoomMode: 'fit' | 'cover';
+  zoomMode: 'fit' | 'cover' | 'stretch';
   audioBoostPct: number;
   subtitleOffsetSec: number;
   canPip: boolean;
@@ -372,6 +372,8 @@ export function hlsEngineConfig(
   };
 }
 
+const LATE_SOURCE_UPGRADE_GRACE_MS = 4_000;
+
 export class ElfuraPlayer {
   readonly sessionId = Math.random().toString(36).slice(2, 10);
   readonly bus = new EventBus();
@@ -399,6 +401,8 @@ export class ElfuraPlayer {
   /** At most one automatic quality/source upgrade per title episode. */
   private lateSourceUpgradeUsed = false;
   private lateSourceUpgradePending = false;
+  private lateSourceUpgradeDeferredAt = 0;
+  private lateSourceUpgradeTimer: ReturnType<typeof setTimeout> | null = null;
   private audioSelectionInFlight = 0;
   private currentSource: SourceOption | null = null;
   // A manual server choice is a group preference: try its sibling options before
@@ -419,7 +423,7 @@ export class ElfuraPlayer {
   private pendingQualitySourceId: string | null = null;
   private effectiveHeight = 0;
   private mediaInfo: TitleMediaInfo | null = null;
-  private zoomMode: 'fit' | 'cover' = 'fit';
+  private zoomMode: 'fit' | 'cover' | 'stretch' = 'fit';
   private audioBoostPct = 100;
   private audioBoostCtx: AudioContext | null = null;
   private audioBoostShelf: BiquadFilterNode | null = null;
@@ -584,6 +588,8 @@ export class ElfuraPlayer {
    * in-flight resolver, probe and engine so late work cannot restart playback. */
   cancelStartup(silent = false): void {
     if (this.destroyed) return;
+    this.lateSourceUpgradePending = false;
+    this.clearLateSourceUpgradeWait();
     this.resolveGeneration++;
     this.resolveAbort?.abort();
     this.resolveAbort = null;
@@ -862,13 +868,33 @@ export class ElfuraPlayer {
     return changed;
   }
 
+  private clearLateSourceUpgradeWait(): void {
+    if (this.lateSourceUpgradeTimer !== null) {
+      clearTimeout(this.lateSourceUpgradeTimer);
+      this.lateSourceUpgradeTimer = null;
+    }
+    this.lateSourceUpgradeDeferredAt = 0;
+  }
+
   /**
-   * If a late wave reveals a strictly better, verified source, switch once per
-   * episode. Preserve the active language and any explicit provider choice.
+   * In Auto mode, replace the active source at most once per episode when a
+   * better verified candidate is available. Keep the selected language and any
+   * explicit provider preference. If other groups are still resolving, briefly
+   * wait so the one switch can target the best candidate already in flight.
+   * This ranks sources only; HLS/DASH still choose a sustainable rendition and
+   * retain their normal player-size/bitrate limits.
    */
   private maybeUpgradeToBetterLateSource(): void {
     if (this.lateSourceUpgradeUsed || this.destroyed) {
       this.lateSourceUpgradePending = false;
+      this.clearLateSourceUpgradeWait();
+      return;
+    }
+    if (this.qualityMode !== 'auto') {
+      // An explicit rendition choice is also a request not to change streams
+      // behind the viewer's back.
+      this.lateSourceUpgradePending = false;
+      this.clearLateSourceUpgradeWait();
       return;
     }
     if ((this.audioSelectionInFlight ?? 0) > 0 || this.activeProbe || this.exhaustedRecoveryInFlight) {
@@ -878,12 +904,13 @@ export class ElfuraPlayer {
 
     const current = this.currentSource;
     if (!current) {
-      // A late lane can arrive during startup; retry once the first source plays.
+      // A better lane can be known before startup has attached its first source.
       this.lateSourceUpgradePending = true;
       return;
     }
     if (this.isCandidateFailed(current)) {
       this.lateSourceUpgradePending = false;
+      this.clearLateSourceUpgradeWait();
       return;
     }
     const video = this.video;
@@ -900,6 +927,7 @@ export class ElfuraPlayer {
       if (!activeTrackMatches && !currentSourceMatches) {
         // Do not replace a source while the requested audio has not been found.
         this.lateSourceUpgradePending = false;
+        this.clearLateSourceUpgradeWait();
         return;
       }
     }
@@ -923,8 +951,32 @@ export class ElfuraPlayer {
       )
       .sort((a, b) => this.compareSourcePriority(a, b, preferredLang))[0];
 
+    if (!best) {
+      this.lateSourceUpgradePending = false;
+      this.clearLateSourceUpgradeWait();
+      return;
+    }
+
+    // A higher row may arrive after the first source has started. Give pending
+    // source groups a short chance to contribute a better candidate, but don't
+    // let a slow or stuck provider suppress the upgrade indefinitely.
+    if (this.pendingSourceGroups.length) {
+      if (!this.lateSourceUpgradeDeferredAt) this.lateSourceUpgradeDeferredAt = Date.now();
+      const remaining = LATE_SOURCE_UPGRADE_GRACE_MS - (Date.now() - this.lateSourceUpgradeDeferredAt);
+      if (remaining > 0) {
+        this.lateSourceUpgradePending = true;
+        if (this.lateSourceUpgradeTimer === null) {
+          this.lateSourceUpgradeTimer = setTimeout(() => {
+            this.lateSourceUpgradeTimer = null;
+            if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+          }, remaining);
+        }
+        return;
+      }
+    }
+
     this.lateSourceUpgradePending = false;
-    if (!best) return;
+    this.clearLateSourceUpgradeWait();
     this.lateSourceUpgradeUsed = true;
     this.attemptPulseAt = Date.now();
     void this.activateSourceOption(best, true);
@@ -2857,10 +2909,13 @@ export class ElfuraPlayer {
       if (this.hls) this.hls.currentLevel = -1;
       else if (this.dash) this.dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
       this.emit('qualityChange', { mode: 'auto', effectiveHeight: this.effectiveHeight });
+      this.maybeUpgradeToBetterLateSource();
       return;
     }
     const height = Number(want);
     if (!Number.isFinite(height) || height <= 0) return;
+    this.lateSourceUpgradePending = false;
+    this.clearLateSourceUpgradeWait();
     const selectableLevels = this.qualityLevels.filter(level => level.height > 0);
     const level =
       selectableLevels.find((l) => l.height === height) ??
@@ -2968,12 +3023,12 @@ export class ElfuraPlayer {
     }
   }
 
-  getZoomMode(): 'fit' | 'cover' {
+  getZoomMode(): 'fit' | 'cover' | 'stretch' {
     return this.zoomMode;
   }
 
-  setZoomMode(mode: 'fit' | 'cover'): void {
-    const clean = mode === 'cover' ? 'cover' : 'fit';
+  setZoomMode(mode: 'fit' | 'cover' | 'stretch'): void {
+    const clean = mode === 'stretch' ? 'stretch' : mode === 'cover' ? 'cover' : 'fit';
     if (this.zoomMode === clean && this.shell.dataset.zoom === clean) return;
     this.zoomMode = clean;
     this.shell.dataset.zoom = clean;
@@ -3357,6 +3412,7 @@ export class ElfuraPlayer {
     const generation = ++this.episodeGeneration;
     this.lateSourceUpgradeUsed = false;
     this.lateSourceUpgradePending = false;
+    this.clearLateSourceUpgradeWait();
 
     // An episode is a new timeline. Stop the old source and invalidate every
     // outstanding resolver, audio race, queued seek restore and prewarm before
@@ -3532,6 +3588,8 @@ export class ElfuraPlayer {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.lateSourceUpgradePending = false;
+    this.clearLateSourceUpgradeWait();
     this.resolveGeneration++;
     this.resolveAbort?.abort();
     this.resolveAbort = null;
@@ -4658,7 +4716,10 @@ export class ElfuraPlayer {
     v.addEventListener('playing', () => {
       this.clearStartupWatchdog();
       this.emit('buffered', {});
-      if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+      // Sources may already be present in the initial response (and no later
+      // hydration event is guaranteed), so evaluate the available choices once
+      // playback is healthy as well as when a late wave arrives.
+      this.maybeUpgradeToBetterLateSource();
     });
     v.addEventListener('loadedmetadata', () => { void this.fetchBackgroundSkipMarkers(); });
     v.addEventListener('durationchange', () => {
@@ -4738,7 +4799,8 @@ export class ElfuraPlayer {
       return this.getAudioBoost();
     });
     cmd('setZoomMode', (d) => {
-      this.setZoomMode(String(val(d)) === 'cover' ? 'cover' : 'fit');
+      const mode = String(val(d));
+      this.setZoomMode(mode === 'stretch' ? 'stretch' : mode === 'cover' ? 'cover' : 'fit');
       return this.getZoomMode();
     });
     cmd('loadEpisode', async (d) => {

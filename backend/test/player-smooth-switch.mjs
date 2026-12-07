@@ -216,6 +216,8 @@ function makePlayer(video = makeVideo()) {
   assert.equal(resumed.startPosition, 312);
   const fresh = hlsEngineConfig({ manifest: 1, level: 2, fragment: 3 });
   assert.equal(fresh.startPosition, -1);
+  assert.equal(fresh.capLevelToPlayerSize, true,
+    'source-level ranking must leave the active stream free to cap Auto quality to the rendered size');
   const zero = hlsEngineConfig({ manifest: 1, level: 2, fragment: 3 }, 0);
   assert.equal(zero.startPosition, -1, 'position 0 is not a resume point');
 }

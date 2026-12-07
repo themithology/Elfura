@@ -93,7 +93,11 @@ try {
  assert(state.tracks.every(t=>t.providerHint===undefined),'tracks do not expose provider provenance labels');
  assert(state.subtitleCount>0,'subtitle choices remain available');
  step='source language labels';
- await page.locator('.elf-tabs button[aria-label="Servers"]').click();
+ await page.locator('.elf-panel-nav-item[aria-label="Subtitles"]').click();
+ assert.equal(await page.locator('.elf-panel-head .elf-panel-title').textContent(),'Subtitles',
+  'the settings sidebar opens a dedicated, scrollable subtitles page');
+ await page.locator('.elf-panel-nav-item[aria-label="Playback"]').click();
+ assert.equal(await page.locator('.elf-panel-head .elf-panel-title').textContent(),'Playback');
  const serverRows=await page.locator('.elf-panel-body .elf-menu-item').allTextContents();
  const claimedRow=serverRows.find(text=>text.includes('Source 3 · 1080P #3'));
  assert(claimedRow?.includes('Reported: French + German')&&!claimedRow.includes('Unknown'),
@@ -139,7 +143,6 @@ try {
  await page.locator('.elf-audio-option').filter({hasText:'Japanese'}).click();
  await page.waitForFunction(()=>window.__elfura.player.getState().audioLang==='ja',null,{timeout:10000});
  step='measured source labels';
- await page.locator('.elf-tabs button[aria-label="Servers"]').click();
  const manifestRows=await page.locator('.elf-panel-body .elf-menu-item').allTextContents();
  const verifiedRow=manifestRows.find(text=>text.includes('Source 3 · Multi-Audio · 1080P #4'));
  assert(verifiedRow?.includes('English + Japanese')&&!verifiedRow.includes('Reported'),

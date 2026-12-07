@@ -16,11 +16,12 @@
  *   - Cinema Paused Screen when paused: dark vignette, large Title Logo (or
  *     cartoony title fallback), `PAUSED`, italic `"Tagline"`, `Year • ★ Rating`,
  *     and synopsis paragraph.
- *   - Top-right `Quality` and `Screen Lock`; bottom-navigation Episodes with
- *     thumbnail drawer; integrated current-language Audio & Subtitles; neutral,
- *     cut-marked seekbar with tabular time; Solar Bold controls and Duotone panel
- *     headings; springy Play/Pause, replayable skip twists and sliding segmented
- *     style controls; 4-corner Fullscreen, double-tap skips and hold-for-2×.
+ *   - A quiet OTT action row for Quality & Server, Audio & Subtitles, and the
+ *     available next episode; a separate transport dock for seeking, Episodes,
+ *     settings, and fullscreen.
+ *   - A spacious Playback/Subtitles settings sheet with a scrollable content
+ *     area, verified source choices, language-aware track pickers, and a live
+ *     subtitle style editor; responsive chrome sized to the player surface.
  *
  * Strictly zero hardcoded audio tracks or static language lists.
  */
@@ -66,6 +67,8 @@ const I = {
   volMute: solarIcon('volume-cross-bold'),
   qualityTv: solarIcon('high-definition-bold-duotone'),
   audioSubsBox: solarIcon('subtitles-bold-duotone'),
+  settings: solarIcon('settings-bold'),
+  picture: solarIcon('maximize-square-minimalistic-bold-duotone'),
   pip: solarIcon('pip-bold'),
   lockOpen: solarIcon('lock-keyhole-minimalistic-unlocked-bold'),
   lockClosed: solarIcon('lock-keyhole-minimalistic-bold'),
@@ -124,7 +127,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, html?: 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
 
-type PanelMode = 'audiosubs' | 'quality' | 'sources' | 'speed' | 'style';
+type PanelMode = 'playback' | 'subtitles' | 'style';
 
 const FALLBACK_LOADING_QUOTES: { quote: string; author: string }[] = [
   { quote: 'Every great story begins with a single scene.', author: '' },
@@ -184,9 +187,11 @@ export class PlayerUI {
 
   /* Top-right chrome (visible only when UI is on) */
   private topEl!: HTMLElement;
+  private topTitleEl!: HTMLElement;
   private episodesBtn!: HTMLButtonElement;
   private qualityTopBtn!: HTMLButtonElement;
   private qualitySubText!: HTMLElement;
+  private settingsBtn!: HTMLButtonElement;
   private audioSubsBtn!: HTMLButtonElement;
   private audioCurrentLabel!: HTMLElement;
   private lockBtn!: HTMLButtonElement;
@@ -237,10 +242,7 @@ export class PlayerUI {
   private nextEpDismissBtn!: HTMLButtonElement;
   private nextEpDismissedKey = '';
 
-  /* Bottom dock: Title Logo / Cartoony Title + Submeta (left) & Source Pill (right) */
-  private dockIdentityEl!: HTMLElement;
-  private dockLogoSlot!: HTMLElement;
-  private dockSubmetaEl!: HTMLElement;
+  /* Bottom dock: active source switcher, timeline, and transport controls */
   private sourceSwitchWrap!: HTMLElement;
 
   /* Branded startup / unavailable states */
@@ -299,11 +301,12 @@ export class PlayerUI {
   /* Unified overlay sheet / panel */
   private panelBackdrop!: HTMLElement;
   private panel!: HTMLElement;
+  private panelNavEl!: HTMLElement;
   private panelHeaderTitle!: HTMLElement;
-  private panelTabsEl!: HTMLElement;
   private panelBody!: HTMLElement;
   private previewRenderer: SubtitleRenderer | null = null;
-  private panelMode: PanelMode = 'audiosubs';
+  private panelMode: PanelMode = 'playback';
+  private pictureBrightnessPct = 100;
 
   /* Timers & state */
   private raf = 0;
@@ -410,13 +413,16 @@ export class PlayerUI {
     this.brandTextEl.textContent = String(cfg.brand || DEFAULT_BRAND_NAME);
     this.brandPill.append(brandIconWrap, this.brandTextEl);
 
+    this.topTitleEl = el('div', 'elf-top-title');
+    this.topTitleEl.hidden = true;
+
     this.topEpisodeEl = el('div', 'elf-top-episode');
     this.topEpisodeEl.hidden = true;
 
-    this.topBrandCluster.append(this.backPillBtn, this.brandPill, this.topEpisodeEl);
+    this.topBrandCluster.append(this.backPillBtn, this.brandPill, this.topTitleEl, this.topEpisodeEl);
     shell.appendChild(this.topBrandCluster);
 
-    /* 1B. Top-right chrome stays intentionally small; primary navigation lives below. */
+    /* 1B. Top-right actions: Quality & Server, Audio & Subtitles, next episode, and lock. */
     this.topEl = el('div', 'elf-top');
     const topSpacer = el('div', 'elf-top-spacer');
     const topRight = el('div', 'elf-top-actions');
@@ -431,27 +437,38 @@ export class PlayerUI {
     this.episodesBtn.onclick = () => this.toggleEpisodeWheel();
 
     this.qualityTopBtn = el('button', 'elf-top-btn elf-quality-trigger') as HTMLButtonElement;
-    this.qualityTopBtn.setAttribute('aria-label', 'Quality');
+    this.qualityTopBtn.setAttribute('aria-label', 'Quality & Server');
+    this.qualityTopBtn.setAttribute('aria-haspopup', 'dialog');
+    this.qualityTopBtn.setAttribute('aria-expanded', 'false');
+    this.qualityTopBtn.title = 'Quality & Server settings';
     const qIcon = el('span', 'elf-top-icon', I.qualityTv);
-    const qLabel = el('span', 'elf-top-label', 'Quality');
+    const qLabel = el('span', 'elf-top-label', 'Quality & Server');
     this.qualitySubText = el('span', 'elf-top-meta', 'Auto');
     this.qualityTopBtn.append(qIcon, qLabel, this.qualitySubText);
+
+    this.settingsBtn = el('button', 'elf-btn elf-settings-trigger', I.settings) as HTMLButtonElement;
+    this.settingsBtn.type = 'button';
+    this.settingsBtn.title = 'Player settings';
+    this.settingsBtn.setAttribute('aria-label', 'Settings');
+    this.settingsBtn.setAttribute('aria-haspopup', 'dialog');
+    this.settingsBtn.setAttribute('aria-expanded', 'false');
 
     this.audioSubsBtn = el('button', 'elf-btn elf-audio-quick') as HTMLButtonElement;
     this.audioSubsBtn.type = 'button';
     this.audioSubsBtn.title = 'Audio & subtitles';
     this.audioSubsBtn.setAttribute('aria-label', 'Change audio and subtitles');
     this.audioSubsBtn.setAttribute('aria-haspopup', 'dialog');
-    this.audioSubsBtn.innerHTML = `<span class="elf-audio-icon" aria-hidden="true">${I.headphonesDuotone}</span><span class="elf-audio-current">Audio</span>`;
+    this.audioSubsBtn.setAttribute('aria-expanded', 'false');
+    this.audioSubsBtn.innerHTML = `<span class="elf-audio-icon" aria-hidden="true">${I.headphonesDuotone}</span><span class="elf-audio-label">Audio &amp; Subtitles</span><span class="elf-audio-current">Audio</span>`;
     this.audioCurrentLabel = this.audioSubsBtn.querySelector('.elf-audio-current') as HTMLElement;
-    this.audioSubsBtn.onclick = () => this.togglePanel('audiosubs');
+    this.audioSubsBtn.onclick = () => this.togglePanel('playback', 'audio');
 
     this.lockBtn = el('button', 'elf-top-btn elf-lock-trigger') as HTMLButtonElement;
     this.lockBtn.title = 'Lock screen';
     this.lockBtn.setAttribute('aria-label', 'Lock controls');
     this.lockBtn.appendChild(el('span', 'elf-top-icon', I.lockOpen));
 
-    topRight.append(this.qualityTopBtn, this.lockBtn);
+    topRight.append(this.qualityTopBtn, this.audioSubsBtn, this.lockBtn);
     this.topEl.append(topSpacer, topRight);
     shell.appendChild(this.topEl);
 
@@ -555,20 +572,15 @@ export class PlayerUI {
     this.nextEpDismissBtn.title = 'Dismiss';
     this.nextEpDismissBtn.setAttribute('aria-label', 'Dismiss next episode');
     this.nextEpWrap.append(this.nextEpBtn, this.nextEpDismissBtn);
-    shell.appendChild(this.nextEpWrap);
+    topRight.insertBefore(this.nextEpWrap, this.lockBtn);
 
-    /* 9. Bottom dock: [Title Logo / Cartoony Title + Submeta | Source Pill] + Inline Timeline + Control Bar */
+    /* 9. Bottom dock: source pill above the timeline and uncluttered transport controls. */
     const bottomDock = el('div', 'elf-bottom-dock');
 
     const dockUpper = el('div', 'elf-dock-upper');
-    this.dockIdentityEl = el('div', 'elf-dock-identity');
-    this.dockLogoSlot = el('div', 'elf-dock-logo-slot');
-    this.dockSubmetaEl = el('div', 'elf-dock-submeta');
-    this.dockIdentityEl.append(this.dockLogoSlot, this.dockSubmetaEl);
-
     this.sourceSwitchWrap = el('div', 'elf-source-row');
     this.sourceSwitchWrap.hidden = true;
-    dockUpper.append(this.dockIdentityEl, this.sourceSwitchWrap);
+    dockUpper.appendChild(this.sourceSwitchWrap);
     bottomDock.appendChild(dockUpper);
 
     this.timelineRow = el('div', 'elf-timeline-row');
@@ -641,9 +653,9 @@ export class PlayerUI {
     barEnd.append(
       this.endsAtBtn,
       this.episodesBtn,
-      this.audioSubsBtn,
       this.speedBtn,
       this.pipBtn,
+      this.settingsBtn,
       this.fsBtn,
     );
     this.bar.append(barStart, el('div', 'elf-spacer'), barEnd);
@@ -672,17 +684,33 @@ export class PlayerUI {
 
     this.panel = el('div', 'elf-panel');
     this.panel.dataset.open = 'false';
+    this.panel.setAttribute('role', 'dialog');
+    this.panel.setAttribute('aria-modal', 'true');
+    this.panel.setAttribute('aria-label', 'Player settings');
+    this.panel.setAttribute('aria-hidden', 'true');
 
+    const sidebar = el('aside', 'elf-panel-sidebar');
+    const sidebarHead = el('div', 'elf-panel-sidebar-head');
+    sidebarHead.appendChild(el('div', 'elf-panel-sidebar-title', 'Settings'));
+    const sidebarClose = this.iconBtn(I.close, 'Close settings');
+    sidebarClose.classList.add('elf-panel-sidebar-close');
+    sidebarClose.onclick = () => this.closePanel();
+    sidebarHead.appendChild(sidebarClose);
+    this.panelNavEl = el('nav', 'elf-panel-nav');
+    this.panelNavEl.setAttribute('aria-label', 'Settings sections');
+    sidebar.append(sidebarHead, this.panelNavEl);
+
+    const main = el('div', 'elf-panel-main');
     const panelHead = el('div', 'elf-panel-head');
-    this.panelHeaderTitle = el('div', 'elf-panel-title', 'Audio & Subtitles');
-    this.panelTabsEl = el('div', 'elf-tabs');
-    const closeBtn = this.iconBtn(I.close, 'Close');
+    this.panelHeaderTitle = el('div', 'elf-panel-title', 'Playback');
+    const closeBtn = this.iconBtn(I.close, 'Close settings');
     closeBtn.classList.add('elf-panel-close');
     closeBtn.onclick = () => this.closePanel();
-    panelHead.append(this.panelHeaderTitle, this.panelTabsEl, closeBtn);
+    panelHead.append(this.panelHeaderTitle, closeBtn);
 
     this.panelBody = el('div', 'elf-panel-body');
-    this.panel.append(panelHead, this.panelBody);
+    main.append(panelHead, this.panelBody);
+    this.panel.append(sidebar, main);
     shell.append(this.panelBackdrop, this.panel);
 
     /* 11. Startup artwork, delayed progress feedback, and a terminal unavailable state. */
@@ -1075,7 +1103,9 @@ export class PlayerUI {
     this.lastMediaSig = sig;
     this.syncStateArtwork(dm);
 
-    /* A. Top bar TV Episode indicator + Bottom-navigation Episode trigger */
+    /* A. Top-line title context + episode navigation trigger */
+    this.topTitleEl.textContent = dm.mainTitle;
+    this.topTitleEl.hidden = !dm.mainTitle;
     this.episodesBtn.hidden = dm.mediaType !== 'tv';
     if (dm.mediaType === 'tv' && dm.season && dm.episode) {
       const epCode = `S${dm.season} · E${dm.episode}`;
@@ -1087,26 +1117,7 @@ export class PlayerUI {
       if (this.epWheelOpen) this.closeEpisodeWheel();
     }
 
-    /* B. Bottom-dock Title Logo (or Cartoony Font fallback) + `Movie · Genre · Year` */
-    this.dockLogoSlot.replaceChildren();
-    const dockVisual = this.createTitleVisual(dm, 'dock');
-    if (dockVisual) this.dockLogoSlot.appendChild(dockVisual);
-
-    const dockParts: string[] = [];
-    if (dm.mainTitle || dm.logo) {
-      dockParts.push(dm.mediaType === 'tv' ? 'Series' : 'Movie');
-    }
-    if (dm.mediaType === 'tv' && dm.season && dm.episode) {
-      dockParts.push(`S${dm.season} E${dm.episode}`);
-    } else if (dm.genres.length > 0) {
-      dockParts.push(dm.genres[0]);
-    }
-    if (dm.year) dockParts.push(dm.year);
-    this.dockSubmetaEl.textContent = dockParts.join(' · ');
-    this.dockSubmetaEl.hidden = dockParts.length === 0;
-    this.dockIdentityEl.hidden = !dockVisual && dockParts.length === 0;
-
-    /* C. Cinema Paused Screen (Title Logo / Cartoony Title + PAUSED + "Tagline" + Year • ★ Rating + Overview) */
+    /* B. Cinema Paused Screen (Title Logo / Cartoony Title + PAUSED + "Tagline" + Year • ★ Rating + Overview) */
     this.pauseTitleSlot.replaceChildren();
     const pauseVisual = this.createTitleVisual(dm, 'pause');
     if (pauseVisual) this.pauseTitleSlot.appendChild(pauseVisual);
@@ -1263,9 +1274,10 @@ export class PlayerUI {
     this.volSlider.oninput = () => this.player.setVolume(Number(this.volSlider.value));
 
     this.episodesBtn.onclick = () => this.toggleEpisodeWheel();
-    this.qualityTopBtn.onclick = () => this.togglePanel('quality');
-    this.audioSubsBtn.onclick = () => this.togglePanel('audiosubs');
-    this.speedBtn.onclick = () => this.togglePanel('speed');
+    this.qualityTopBtn.onclick = () => this.togglePanel('playback', 'quality');
+    this.settingsBtn.onclick = () => this.togglePanel('playback');
+    this.audioSubsBtn.onclick = () => this.togglePanel('playback', 'audio');
+    this.speedBtn.onclick = () => this.togglePanel('playback', 'speed');
 
     const toggleRemTime = (e: Event) => {
       e.stopPropagation();
@@ -1888,6 +1900,7 @@ export class PlayerUI {
     const source = this.player.getSources().find((s) => s.id === st.source);
     const lang = selected?.lang ?? st.audioLang ?? source?.audioLang ?? null;
     const label = selected?.label ?? (lang && lang !== 'und' ? languageLabel(lang) : 'Audio');
+    this.audioSubsBtn.dataset.langKnown = String(Boolean(lang && lang !== 'und'));
     this.audioCurrentLabel.textContent = label;
     this.audioSubsBtn.setAttribute(
       'aria-label',
@@ -1970,7 +1983,7 @@ export class PlayerUI {
         b.dataset.on = String(g.sourceId === activeGroup);
         b.onclick = () => {
           if (g.sourceId === activeGroup) {
-            this.togglePanel('sources');
+            this.togglePanel('playback', 'sources');
           } else {
             void this.player.setSource(g.firstOptionId);
           }
@@ -1980,7 +1993,7 @@ export class PlayerUI {
     } else {
       const b = el('button', 'elf-source-seg', 'Servers') as HTMLButtonElement;
       b.dataset.on = 'true';
-      b.onclick = () => this.togglePanel('sources');
+      b.onclick = () => this.togglePanel('playback', 'sources');
       pillWrap.appendChild(b);
     }
 
@@ -2351,7 +2364,7 @@ export class PlayerUI {
           break;
         case 'a':
         case 's':
-          this.togglePanel('audiosubs');
+          this.togglePanel('playback', 'audio');
           break;
         case 'escape':
           if (this.epWheelOpen) {
@@ -2390,51 +2403,46 @@ export class PlayerUI {
   /* Unified OTT Overlay Panel (Audio & Subtitles, Quality, Sources...)  */
   /* ------------------------------------------------------------------ */
 
-  private availableModes(): { id: PanelMode; icon: string; label: string }[] {
-    const modes: { id: PanelMode; icon: string; label: string }[] = [
-      { id: 'audiosubs', icon: I.audioSubsBox, label: 'Audio & Subtitles' },
-    ];
-    if (this.player.getQualityLevels().length > 0) {
-      modes.push({ id: 'quality', icon: I.qualityTv, label: 'Quality' });
-    }
-    if (this.player.getSources().length > 1) {
-      modes.push({ id: 'sources', icon: I.layers, label: 'Servers' });
-    }
-    modes.push({ id: 'speed', icon: I.gauge, label: 'Speed' });
-    return modes;
-  }
-
-  private togglePanel(mode: PanelMode): void {
+  private togglePanel(mode: PanelMode, focusSection?: string): void {
     if (this.locked) return;
     if (this.epWheelOpen) this.closeEpisodeWheel();
-    if (this.panel.dataset.open === 'true' && this.panelMode === mode) {
+    if (this.panel.dataset.open === 'true' && this.panelMode === mode && !focusSection) {
       this.closePanel();
     } else {
-      this.openPanel(mode);
+      this.openPanel(mode, focusSection);
     }
   }
 
-  private openPanel(mode: PanelMode): void {
-    const modes = this.availableModes();
-    this.panelMode =
-      mode === 'style' || modes.some((m) => m.id === mode) ? mode : (modes[0]?.id ?? 'speed');
+  private openPanel(mode: PanelMode, focusSection?: string): void {
+    this.panelMode = mode;
     clearTimeout(this.pauseIdleTimer);
     this.player.shell.dataset.pauseScreen = 'false';
     this.panel.dataset.open = 'true';
-    this.panel.dataset.wide = String(this.panelMode === 'audiosubs' || this.panelMode === 'speed');
+    this.panel.dataset.wide = 'true';
+    this.panel.setAttribute('aria-hidden', 'false');
     this.panelBackdrop.dataset.open = 'true';
-    this.qualityTopBtn.dataset.active = String(this.panelMode === 'quality');
-    this.audioSubsBtn.dataset.active = String(this.panelMode === 'audiosubs' || this.panelMode === 'style');
+    this.settingsBtn.dataset.active = 'true';
+    this.settingsBtn.setAttribute('aria-expanded', 'true');
+    this.qualityTopBtn.setAttribute('aria-expanded', 'true');
+    this.audioSubsBtn.setAttribute('aria-expanded', 'true');
+    this.qualityTopBtn.dataset.active = String(mode === 'playback' && focusSection === 'quality');
+    this.audioSubsBtn.dataset.active = String(mode === 'playback' && focusSection === 'audio');
     this.buildPanelHeader();
     this.renderPanelBody();
     this.showUI();
+    if (focusSection) this.focusPanelSection(focusSection);
   }
 
   private closePanel(): void {
     this.panel.dataset.open = 'false';
+    this.panel.setAttribute('aria-hidden', 'true');
     this.panelBackdrop.dataset.open = 'false';
+    this.settingsBtn.dataset.active = 'false';
+    this.settingsBtn.setAttribute('aria-expanded', 'false');
     this.qualityTopBtn.dataset.active = 'false';
+    this.qualityTopBtn.setAttribute('aria-expanded', 'false');
     this.audioSubsBtn.dataset.active = 'false';
+    this.audioSubsBtn.setAttribute('aria-expanded', 'false');
     this.previewRenderer?.destroy();
     this.previewRenderer = null;
     if (this.player.video.paused && this.hasStartedPlayback) {
@@ -2446,95 +2454,167 @@ export class PlayerUI {
 
   private rebuildPanelIfOpen(): void {
     if (this.panel.dataset.open !== 'true') return;
-    const modes = this.availableModes();
-    if (this.panelMode !== 'style' && !modes.some((m) => m.id === this.panelMode)) {
-      this.panelMode = modes[0]?.id ?? 'speed';
-    }
-    this.panel.dataset.wide = String(this.panelMode === 'audiosubs' || this.panelMode === 'speed');
     this.buildPanelHeader();
-    this.renderPanelBody();
+    this.renderPanelBody(true);
   }
 
   private buildPanelHeader(): void {
-    const modes = this.availableModes();
-    const titles: Record<PanelMode, string> = {
-      audiosubs: 'Audio & Subtitles',
-      quality: 'Video Quality',
-      sources: 'Servers',
-      speed: 'Playback',
-      style: 'Subtitle Appearance',
-    };
-    this.panelHeaderTitle.textContent = titles[this.panelMode];
+    const inSubtitles = this.panelMode === 'subtitles' || this.panelMode === 'style';
+    this.panelHeaderTitle.textContent = inSubtitles ? 'Subtitles' : 'Playback';
+    this.panelNavEl.replaceChildren();
 
-    this.panelTabsEl.replaceChildren();
-    for (const m of modes) {
-      const b = this.iconBtn(m.icon, m.label);
-      b.dataset.on = String(this.panelMode === m.id || (this.panelMode === 'style' && m.id === 'audiosubs'));
-      b.onclick = () => {
-        this.panelMode = m.id;
-        this.panel.dataset.wide = String(this.panelMode === 'audiosubs' || this.panelMode === 'speed');
-        this.qualityTopBtn.dataset.active = String(this.panelMode === 'quality');
-        this.audioSubsBtn.dataset.active = String(this.panelMode === 'audiosubs');
+    const sections: { id: PanelMode; label: string; detail: string; icon: string }[] = [
+      { id: 'playback', label: 'Playback', detail: 'Speed, picture, sound', icon: I.gauge },
+      { id: 'subtitles', label: 'Subtitles', detail: 'Look, sync, tracks', icon: I.subtitlesDuotone },
+    ];
+    for (const section of sections) {
+      const selected = section.id === (inSubtitles ? 'subtitles' : 'playback');
+      const button = el('button', 'elf-panel-nav-item') as HTMLButtonElement;
+      button.type = 'button';
+      button.dataset.on = String(selected);
+      button.setAttribute('aria-label', section.label);
+      button.setAttribute('aria-current', selected ? 'page' : 'false');
+      const icon = el('span', 'elf-panel-nav-icon', section.icon);
+      const copy = el('span', 'elf-panel-nav-copy');
+      copy.append(el('span', 'elf-panel-nav-label', section.label));
+      copy.append(el('span', 'elf-panel-nav-detail', section.detail));
+      button.append(icon, copy);
+      button.onclick = () => {
+        const nextMode: PanelMode = section.id;
+        if (this.panelMode === nextMode) return;
+        this.panelMode = nextMode;
+        this.qualityTopBtn.dataset.active = 'false';
+        this.audioSubsBtn.dataset.active = 'false';
         this.buildPanelHeader();
         this.renderPanelBody();
       };
-      this.panelTabsEl.appendChild(b);
+      this.panelNavEl.appendChild(button);
     }
   }
 
-  private renderPanelBody(): void {
+  private focusPanelSection(name: string): void {
+    window.requestAnimationFrame(() => {
+      const section = this.panelBody.querySelector<HTMLElement>(`[data-settings-section="${name}"]`);
+      if (!section) return;
+      const bodyRect = this.panelBody.getBoundingClientRect();
+      const sectionRect = section.getBoundingClientRect();
+      const top = this.panelBody.scrollTop + sectionRect.top - bodyRect.top - 8;
+      this.panelBody.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    });
+  }
+
+  private renderPanelBody(preserveScrollTop = false): void {
+    const scrollTop = preserveScrollTop ? this.panelBody.scrollTop : 0;
     this.previewRenderer?.destroy();
     this.previewRenderer = null;
     this.clearSegmentObservers();
     this.panelBody.replaceChildren();
 
     switch (this.panelMode) {
-      case 'audiosubs':
-        this.renderAudioAndSubs();
+      case 'playback':
+        this.renderPlayback();
         break;
-      case 'quality':
-        this.renderQuality();
-        break;
-      case 'sources':
-        this.renderSources();
-        break;
-      case 'speed':
-        this.renderSpeed();
+      case 'subtitles':
+        this.renderSubtitles();
         break;
       case 'style':
         this.renderStyle();
         break;
     }
-    this.panelBody.scrollTop = 0;
+    this.panelBody.scrollTop = scrollTop;
   }
 
-  private renderAudioAndSubs(): void {
+  private renderPlayback(): void {
+    this.renderSpeed();
+    this.renderPicture();
+    this.renderAudio();
+    this.renderQuality();
+    this.renderSources();
+  }
+
+  private renderSpeed(): void {
+    const current = this.player.getState().speed;
+    const presets = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+    const hasCurrentPreset = presets.some((speed) => Math.abs(speed - current) < 0.005);
+    const speeds = hasCurrentPreset ? presets : [...presets, current].sort((a, b) => a - b);
+
+    const section = el('section', 'elf-settings-section elf-speed-settings');
+    section.dataset.settingsSection = 'speed';
+    section.appendChild(this.drawerHeading('Playback speed', I.gauge));
+
+    const segmented = el('div', 'elf-speed-segments');
+    segmented.setAttribute('role', 'group');
+    segmented.setAttribute('aria-label', 'Playback speed');
+    for (const speed of speeds) {
+      const selected = Math.abs(speed - current) < 0.005;
+      const option = el('button', 'elf-speed-option', `${trim(speed)}×`) as HTMLButtonElement;
+      option.type = 'button';
+      option.dataset.selected = String(selected);
+      option.setAttribute('aria-pressed', String(selected));
+      option.setAttribute('aria-label', speed === 1 ? 'Normal speed' : `${trim(speed)} times speed`);
+      option.onclick = () => {
+        this.player.setSpeed(speed);
+        this.renderPanelBody(true);
+      };
+      segmented.appendChild(option);
+    }
+
+    section.appendChild(segmented);
+    this.panelBody.appendChild(section);
+  }
+
+  private renderPicture(): void {
+    const section = el('section', 'elf-settings-section elf-picture-settings');
+    section.dataset.settingsSection = 'picture';
+    section.appendChild(this.drawerHeading('Picture', I.picture));
+    section.appendChild(this.segmented(
+      'Screen fit',
+      [
+        { value: 'fit', label: 'Fit' },
+        { value: 'cover', label: 'Fill' },
+        { value: 'stretch', label: 'Stretch' },
+      ],
+      this.player.getZoomMode(),
+      (mode) => this.player.setZoomMode(mode),
+    ));
+    section.appendChild(this.slider(
+      'Brightness',
+      this.pictureBrightnessPct,
+      50,
+      150,
+      1,
+      '%',
+      (value) => {
+        this.pictureBrightnessPct = value;
+        this.player.shell.style.setProperty('--elf-picture-brightness', String(value / 100));
+      },
+    ));
+    this.panelBody.appendChild(section);
+  }
+
+  private renderAudio(): void {
     const st = this.player.getState();
     const audioTracks: AudioTrack[] = this.player.getAudioTracks();
-    const subTracks = this.player.getSubtitleTracks();
+    const section = el('section', 'elf-settings-section elf-as-col');
+    section.dataset.settingsSection = 'audio';
+    section.appendChild(this.drawerHeading('Audio', I.headphonesDuotone));
 
-    const grid = el('div', 'elf-as-grid');
-    grid.dataset.dual = 'true';
-
-    /* ---- Column 1: Dynamic Audio Tracks + Phone Speaker Boost (200%) ---- */
-    const colAudio = el('div', 'elf-as-col');
-    colAudio.appendChild(this.drawerHeading('Audio', I.headphonesDuotone));
     const listAudio = el('div', 'elf-col-list');
     if (audioTracks.length > 0) {
-      for (const t of audioTracks) {
-        const selected = st.audioId ? t.id === st.audioId : t.lang === st.audioLang;
-        const row = this.row(t.label, selected ? 'Selected' : '', selected, () => {
+      for (const track of audioTracks) {
+        const selected = st.audioId ? track.id === st.audioId : track.lang === st.audioLang;
+        const row = this.row(track.label, selected ? 'Selected' : '', selected, () => {
           this.hasRenderedAudioSelection = true;
-          void this.player.setAudio(t.id);
-          this.renderPanelBody();
-        }, audioBadgeLabel(t.lang));
+          void this.player.setAudio(track.id);
+          this.renderPanelBody(true);
+        }, audioBadgeLabel(track.lang));
         row.classList.add('elf-audio-option');
         listAudio.appendChild(row);
       }
     } else {
       listAudio.appendChild(this.row('Original', '', true, () => {}));
     }
-    colAudio.appendChild(listAudio);
+    section.appendChild(listAudio);
 
     const boostPct = this.player.getAudioBoost();
     const boostCard = el('div', 'elf-qol-card');
@@ -2559,13 +2639,12 @@ export class PlayerUI {
       boostSlider.value = String(actual);
       boostVal.textContent = `${actual}%`;
       boostVal.dataset.active = String(actual > 100);
-      boostChips.querySelectorAll('button').forEach((b) => {
-        b.dataset.on = String(Number((b as HTMLButtonElement).dataset.pct) === actual);
+      boostChips.querySelectorAll('button').forEach((button) => {
+        button.dataset.on = String(Number((button as HTMLButtonElement).dataset.pct) === actual);
       });
     };
 
     boostSlider.oninput = () => syncBoostUI(Number(boostSlider.value));
-
     for (const preset of [100, 150, 200]) {
       const chip = el('button', 'elf-qol-chip', `${preset}%`) as HTMLButtonElement;
       chip.dataset.pct = String(preset);
@@ -2578,46 +2657,50 @@ export class PlayerUI {
     }
 
     boostCard.append(boostHead, boostSlider, boostChips);
-    colAudio.appendChild(boostCard);
-    grid.appendChild(colAudio);
+    section.appendChild(boostCard);
+    this.panelBody.appendChild(section);
+  }
 
-    /* ---- Column 2: Dynamic Subtitles + Subtitle Sync Fixer (-0.5s / +0.5s) ---- */
-    const colSubs = el('div', 'elf-as-col');
-    colSubs.appendChild(this.drawerHeading('Subtitles', I.subtitlesDuotone));
+  private renderSubtitles(): void {
+    const st = this.player.getState();
+    const subTracks = this.player.getSubtitleTracks();
+    const trackSection = el('section', 'elf-settings-section elf-as-col');
+    trackSection.dataset.settingsSection = 'subtitle-tracks';
+    trackSection.appendChild(this.drawerHeading('Subtitles', I.subtitlesDuotone));
+
     const listSubs = el('div', 'elf-col-list');
-    listSubs.appendChild(
-      this.row('Off', '', !st.subtitleId && !st.subtitleLang, () => {
-        void this.player.setSubtitle(null);
-        this.renderPanelBody();
-      }),
-    );
-    for (const t of subTracks) {
-      const selected = st.subtitleId ? t.id === st.subtitleId : t.lang === st.subtitleLang;
-      listSubs.appendChild(
-        this.row(t.label, '', selected, () => {
-          void this.player.setSubtitle(t.id);
-          this.renderPanelBody();
-        }),
-      );
+    listSubs.appendChild(this.row('Off', '', !st.subtitleId && !st.subtitleLang, () => {
+      void this.player.setSubtitle(null);
+      this.renderPanelBody(true);
+    }));
+    for (const track of subTracks) {
+      const selected = st.subtitleId ? track.id === st.subtitleId : track.lang === st.subtitleLang;
+      listSubs.appendChild(this.row(track.label, '', selected, () => {
+        void this.player.setSubtitle(track.id);
+        this.renderPanelBody(true);
+      }));
     }
-    if (subTracks.length > 0) {
-      const styleBtn = el('button', 'elf-sub-style-link', 'Customize subtitle style ›') as HTMLButtonElement;
-      styleBtn.onclick = () => {
-        this.panelMode = 'style';
-        this.panel.dataset.wide = 'false';
-        this.buildPanelHeader();
-        this.renderPanelBody();
-      };
-      listSubs.appendChild(styleBtn);
-    }
-    colSubs.appendChild(listSubs);
 
-    const fmtOffset = (sec: number) =>
-      sec === 0 ? '0.0s' : `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
+    const styleBtn = el('button', 'elf-sub-style-link', 'Customize subtitle style') as HTMLButtonElement;
+    styleBtn.type = 'button';
+    styleBtn.appendChild(el('span', 'elf-sub-style-chevron', '›'));
+    styleBtn.onclick = () => {
+      this.panelMode = 'style';
+      this.buildPanelHeader();
+      this.renderPanelBody();
+    };
+    listSubs.appendChild(styleBtn);
+    trackSection.appendChild(listSubs);
+    this.panelBody.appendChild(trackSection);
+
+    const fmtOffset = (sec: number) => sec === 0 ? '0.0s' : `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
     const curOffset = this.player.getSubtitleOffset();
+    const syncSection = el('section', 'elf-settings-section elf-subtitle-sync');
+    syncSection.dataset.settingsSection = 'subtitle-sync';
+    syncSection.appendChild(this.drawerHeading('Sync offset', I.gauge));
     const syncCard = el('div', 'elf-qol-card');
     const syncHead = el('div', 'elf-qol-head');
-    syncHead.appendChild(el('span', 'elf-qol-title', 'Subtitle Sync'));
+    syncHead.appendChild(el('span', 'elf-qol-title', 'Subtitle timing'));
     const syncVal = el('span', 'elf-qol-badge', fmtOffset(curOffset));
     syncVal.dataset.active = String(curOffset !== 0);
     syncHead.appendChild(syncVal);
@@ -2626,126 +2709,95 @@ export class PlayerUI {
     const updateSync = (nextSec: number) => {
       this.player.setSubtitleOffset(nextSec);
       const actual = this.player.getSubtitleOffset();
-      const txt = fmtOffset(actual);
-      syncVal.textContent = txt;
+      const label = fmtOffset(actual);
+      syncVal.textContent = label;
       syncVal.dataset.active = String(actual !== 0);
       resetChip.disabled = actual === 0;
-      this.showToast(`Subtitle sync · ${txt}`);
+      this.showToast(`Subtitle sync · ${label}`);
     };
-
     const minusChip = el('button', 'elf-qol-chip', '−0.5s') as HTMLButtonElement;
     minusChip.onclick = () => updateSync(this.player.getSubtitleOffset() - 0.5);
-
     const resetChip = el('button', 'elf-qol-chip', 'Reset') as HTMLButtonElement;
     resetChip.disabled = curOffset === 0;
     resetChip.onclick = () => updateSync(0);
-
     const plusChip = el('button', 'elf-qol-chip', '+0.5s') as HTMLButtonElement;
     plusChip.onclick = () => updateSync(this.player.getSubtitleOffset() + 0.5);
-
     syncChips.append(minusChip, resetChip, plusChip);
     syncCard.append(syncHead, syncChips);
-    colSubs.appendChild(syncCard);
-
-    grid.appendChild(colSubs);
-    this.panelBody.appendChild(grid);
+    syncSection.appendChild(syncCard);
+    this.panelBody.appendChild(syncSection);
   }
 
   private renderQuality(): void {
     const st = this.player.getState();
-    this.panelBody.appendChild(
-      this.row('Auto', st.effectiveHeight ? `${st.effectiveHeight}p` : '', st.qualityMode === 'auto', () => {
-        this.player.setQuality('auto');
-        this.renderPanelBody();
-      }),
-    );
-    // Only real renditions get a row: height-less levels are a single fixed
-    // rendition already covered by "Auto" (never a "0k" row). If the engine is
-    // still parsing the manifest, use the backend's measured master ladder as a
-    // temporary menu so a slow child request does not hide known quality choices.
-    const engineLevels = this.player.getQualityLevels().filter(level => level.height > 0);
-    const activeSource = this.player.getSources().find(source => source.id === st.source);
+    const section = el('section', 'elf-settings-section elf-quality-settings');
+    section.dataset.settingsSection = 'quality';
+    section.appendChild(this.drawerHeading('Quality', I.qualityTv));
+    const list = el('div', 'elf-col-list');
+    list.appendChild(this.row('Auto', st.effectiveHeight ? `${st.effectiveHeight}p` : '', st.qualityMode === 'auto', () => {
+      this.player.setQuality('auto');
+      this.renderPanelBody(true);
+    }));
+
+    // Prefer the browser engine's levels; use the measured source ladder only
+    // while a slow manifest is still being parsed.
+    const engineLevels = this.player.getQualityLevels().filter((level) => level.height > 0);
+    const activeSource = this.player.getSources().find((source) => source.id === st.source);
     const measuredHeights = activeSource?.qualityLabelsUnreliable
       ? []
-      : [...new Set((activeSource?.qualityLadder ?? [])
-        .filter(height => Number.isFinite(height) && height > 0))].sort((a, b) => b - a);
-    const choices = engineLevels.length
-      ? engineLevels
-      : measuredHeights.map(height => ({ height, label: `${height}p` }));
+      : [...new Set((activeSource?.qualityLadder ?? []).filter((height) => Number.isFinite(height) && height > 0))]
+        .sort((a, b) => b - a);
+    const choices = engineLevels.length ? engineLevels : measuredHeights.map((height) => ({ height, label: `${height}p` }));
     const seenHeights = new Set<number>();
     for (const level of choices) {
       if (!level.height || level.height <= 0 || seenHeights.has(level.height)) continue;
       seenHeights.add(level.height);
-      this.panelBody.appendChild(
-        this.row(level.label || `${level.height}p`, '', st.qualityMode === String(level.height), () => {
-          this.player.setQuality(level.height);
-          this.renderPanelBody();
-        }),
-      );
+      list.appendChild(this.row(level.label || `${level.height}p`, '', st.qualityMode === String(level.height), () => {
+        this.player.setQuality(level.height);
+        this.renderPanelBody(true);
+      }));
     }
+    section.appendChild(list);
+    this.panelBody.appendChild(section);
   }
 
   private renderSources(): void {
+    const sources = this.player.getSources();
+    if (sources.length < 2) return;
     const st = this.player.getState();
-    for (const s of this.player.getSources()) {
-      const qualityBadge = s.quality && s.quality !== 'auto' && !s.label.toUpperCase().includes(s.quality.toUpperCase()) ? s.quality.toUpperCase() : '';
-      const audioBadge = sourceLanguageLabel(s);
-      const languageSuffix = audioBadge && !s.label.toLowerCase().includes(audioBadge.toLowerCase()) ? audioBadge : '';
-      // Show manifest-measured ladders on inactive source rows so viewers can
-      // identify multi-quality sources before switching. For the active source,
-      // prefer the browser engine's selectable levels; fall back to the measured
-      // ladder only while its manifest is still loading. Never trust a provider's
-      // bare qualityOptions count, and never surface unreliable quality labels.
+    const section = el('section', 'elf-settings-section elf-source-settings');
+    section.dataset.settingsSection = 'sources';
+    section.appendChild(this.drawerHeading('Server', I.layers));
+    const list = el('div', 'elf-col-list');
+
+    for (const source of sources) {
+      const qualityBadge = source.quality && source.quality !== 'auto' && !source.label.toUpperCase().includes(source.quality.toUpperCase())
+        ? source.quality.toUpperCase()
+        : '';
+      const audioBadge = sourceLanguageLabel(source);
+      const languageSuffix = audioBadge && !source.label.toLowerCase().includes(audioBadge.toLowerCase()) ? audioBadge : '';
+      // Show only verified manifest ladders; provider counts do not imply
+      // engine-selectable quality choices.
       const measuredHeights = new Set(
-        (s.qualityLabelsUnreliable ? [] : s.qualityLadder ?? [])
+        (source.qualityLabelsUnreliable ? [] : source.qualityLadder ?? [])
           .filter((height) => Number.isFinite(height) && height > 0),
       );
       const engineHeights = new Set(
-        this.player.getQualityLevels().map((level) => level.height).filter((height) => height > 0),
+        source.id === st.source
+          ? this.player.getQualityLevels().map((level) => level.height).filter((height) => height > 0)
+          : [],
       );
-      const optionCount = s.id === st.source
-        ? new Set([...engineHeights, ...measuredHeights]).size
-        : measuredHeights.size;
+      const optionCount = new Set([...engineHeights, ...measuredHeights]).size;
       const quality = optionCount > 1
         ? `${qualityBadge ? `${qualityBadge} · ` : ''}${optionCount} QUALITIES`
         : qualityBadge;
       const badge = [languageSuffix, quality].filter(Boolean).join(' · ');
-      this.panelBody.appendChild(
-        this.row(s.label, badge, s.id === st.source, () => {
-          void this.player.setSource(s.id);
-          this.renderPanelBody();
-        }),
-      );
+      list.appendChild(this.row(source.label, badge, source.id === st.source, () => {
+        void this.player.setSource(source.id);
+        this.renderPanelBody(true);
+      }));
     }
-  }
-
-  private renderSpeed(): void {
-    const current = this.player.getState().speed;
-    const presets = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-    const hasCurrentPreset = presets.some((speed) => Math.abs(speed - current) < 0.005);
-    const speeds = hasCurrentPreset ? presets : [...presets, current].sort((a, b) => a - b);
-
-    const section = el('section', 'elf-speed-settings');
-    section.appendChild(el('div', 'elf-speed-label', 'Playback speed'));
-
-    const segmented = el('div', 'elf-speed-segments');
-    segmented.setAttribute('role', 'group');
-    segmented.setAttribute('aria-label', 'Playback speed');
-    for (const speed of speeds) {
-      const selected = Math.abs(speed - current) < 0.005;
-      const option = el('button', 'elf-speed-option', `${trim(speed)}×`) as HTMLButtonElement;
-      option.type = 'button';
-      option.dataset.selected = String(selected);
-      option.setAttribute('aria-pressed', String(selected));
-      option.setAttribute('aria-label', speed === 1 ? 'Normal speed' : `${trim(speed)} times speed`);
-      option.onclick = () => {
-        this.player.setSpeed(speed);
-        this.renderPanelBody();
-      };
-      segmented.appendChild(option);
-    }
-
-    section.appendChild(segmented);
+    section.appendChild(list);
     this.panelBody.appendChild(section);
   }
 
@@ -2765,10 +2817,9 @@ export class PlayerUI {
   private renderStyle(): void {
     const style = this.player.getSubtitleStyle();
 
-    const back = el('button', 'elf-style-back', `${I.back}<span>Back to Audio & Subtitles</span>`) as HTMLButtonElement;
+    const back = el('button', 'elf-style-back', `${I.back}<span>Back to Subtitles</span>`) as HTMLButtonElement;
     back.onclick = () => {
-      this.panelMode = 'audiosubs';
-      this.panel.dataset.wide = 'true';
+      this.panelMode = 'subtitles';
       this.buildPanelHeader();
       this.renderPanelBody();
     };
@@ -2776,7 +2827,7 @@ export class PlayerUI {
 
     const preview = el('div', 'elf-sub-preview');
     this.panelBody.appendChild(preview);
-    this.previewRenderer = new SubtitleRenderer({ host: preview, baselineHeight: 720 }, style);
+    this.previewRenderer = new SubtitleRenderer({ host: preview, baselineHeight: 200 }, style);
     this.previewRenderer.bindClock(() => 1.5);
     this.previewRenderer.setCues([
       {
@@ -2915,6 +2966,7 @@ export class PlayerUI {
     head.appendChild(out);
     const input = el('input') as HTMLInputElement;
     input.type = 'range';
+    input.setAttribute('aria-label', label);
     input.min = String(min);
     input.max = String(max);
     input.step = String(step);

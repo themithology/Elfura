@@ -1,6 +1,6 @@
-// A better source arriving in later discovery waves may replace the active
-// stream once per episode, preserve the playhead, and must not keep interrupting
-// playback when an even better candidate arrives in a subsequent wave.
+// A better source already listed or arriving in a later discovery wave may
+// replace the active stream once per episode, preserve the playhead, and choose
+// the best candidate when a still-pending source group reports shortly after.
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
@@ -24,21 +24,22 @@ globalThis.window = {
   location: { href: 'https://player.example/embed.html' },
 };
 
-const lane = (id, sourceId, quality) => ({
+const lane = (id, sourceId, quality, qualityLadder) => ({
   id,
   sourceId,
   label: `${sourceId} · ${quality}`,
-  type: 'mp4',
+  type: qualityLadder ? 'hls' : 'mp4',
   url: `/api/v1/stream?id=${id}`,
   quality,
+  ...(qualityLadder ? { qualityLadder } : {}),
   fingerprint: `fp-${id}`,
   audioTracks: [],
   subtitles: [],
 });
 
 const active720 = lane('active-720', 'source-1', '720p');
-const late1080 = lane('late-1080', 'source-2', '1080p');
-const later2160 = lane('later-2160', 'source-3', '2160p');
+const late1080 = lane('late-1080', 'source-2', '1080p', [1080, 720]);
+const later2160 = lane('later-2160', 'source-3', '2160p', [2160, 1080]);
 
 const emitted = [];
 const loadCalls = [];
@@ -93,6 +94,8 @@ Object.assign(player, {
   lateHydrationToken: 0,
   lateSourceUpgradeUsed: false,
   lateSourceUpgradePending: false,
+  lateSourceUpgradeDeferredAt: 0,
+  lateSourceUpgradeTimer: null,
   codecSupportCache: new Map(),
   exhaustedRecoveryAttempted: false,
   exhaustedRecoveryInFlight: false,
@@ -159,15 +162,85 @@ try {
   assert.equal(wave, 2, 'two successive discovery waves should be consumed');
   assert.ok(player.sources.some((source) => source.id === late1080.id), 'the first late lane must be merged');
   assert.ok(player.sources.some((source) => source.id === later2160.id), 'the later, better lane must be merged');
-  assert.equal(player.currentSource?.id, late1080.id,
-    'the first strictly better verified lane should become active');
+  assert.equal(player.currentSource?.id, later2160.id,
+    'the best verified lane from the pending source wave should become active');
   assert.equal(player.lateSourceUpgradeUsed, true, 'the episode upgrade guard must be consumed');
   assert.equal(loadCalls.length, 1, 'only one automatic source re-attach may occur in an episode');
-  assert.equal(loadCalls[0].url, late1080.url);
+  assert.equal(loadCalls[0].url, later2160.url);
   assert.equal(loadCalls[0].startHint, 418, 'the one automatic switch must resume at the saved playhead');
   assert.equal(video.currentTime, 418, 'the viewer position must remain unchanged');
   assert.equal(emitted.filter((entry) => entry.event === 'sourceChange').length, 1);
   assert.equal(emitted.find((entry) => entry.event === 'sourceChange')?.payload?.manual, false);
+
+  // A source already present in the initial list is considered when playback
+  // becomes healthy, even if no source-hydration update happens afterwards.
+  const hadDocument = Object.hasOwn(globalThis, 'document');
+  const originalDocument = globalThis.document;
+  const mediaListeners = new Map();
+  video.addEventListener = (type, listener) => mediaListeners.set(type, listener);
+  globalThis.document = { addEventListener() {} };
+  player.sources = [active720, later2160];
+  player.currentSource = active720;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradeUsed = false;
+  player.lateSourceUpgradePending = false;
+  player.qualityMode = 'auto';
+  player.shell.dataset.buffering = 'false';
+  video.readyState = 4;
+  video.ended = false;
+  video.currentTime = 418;
+  loadCalls.length = 0;
+  player.bindMediaEvents();
+  mediaListeners.get('playing')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, later2160.id,
+    'the playing event should promote the best higher-quality source already in the initial list');
+  assert.equal(loadCalls.length, 1);
+
+  // An explicit rendition choice must not be overridden by source ranking.
+  player.currentSource = active720;
+  player.lateSourceUpgradeUsed = false;
+  player.qualityMode = '720';
+  loadCalls.length = 0;
+  mediaListeners.get('playing')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, active720.id);
+  assert.equal(loadCalls.length, 0, 'manual quality mode keeps the selected stream in place');
+
+  // A raw high-quality claim is not enough: a candidate still needs verified
+  // liveness and reliable quality evidence before it can replace playback.
+  player.qualityMode = 'auto';
+  player.lateSourceUpgradeUsed = false;
+  player.sources = [active720, {
+    ...later2160,
+    id: 'unverified-2160',
+    sourceId: 'source-4',
+    url: '/api/v1/stream?id=unverified-2160',
+    fingerprint: 'fp-unverified-2160',
+    livenessUnverified: true,
+  }];
+  loadCalls.length = 0;
+  mediaListeners.get('playing')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, active720.id);
+  assert.equal(loadCalls.length, 0, 'an unverified high-quality source is not promoted');
+
+  player.sources = [active720, {
+    ...later2160,
+    id: 'unreliable-2160',
+    sourceId: 'source-4',
+    url: '/api/v1/stream?id=unreliable-2160',
+    fingerprint: 'fp-unreliable-2160',
+    qualityLabelsUnreliable: true,
+  }];
+  loadCalls.length = 0;
+  mediaListeners.get('playing')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, active720.id);
+  assert.equal(loadCalls.length, 0, 'unreliable quality labels do not trigger an automatic upgrade');
+
+  if (hadDocument) globalThis.document = originalDocument;
+  else delete globalThis.document;
 
   // A genuinely new TV episode resets the one-shot guard, but selecting the
   // current episode again does not constitute a new playback episode.
@@ -193,7 +266,7 @@ try {
   await player.loadEpisode(1, 2);
   assert.equal(player.lateSourceUpgradeUsed, true, 'same-episode selection must not reset the guard');
 
-  console.log('✓ late source upgrade switches once, preserves position, and resets only on a new episode');
+  console.log('✓ Auto source upgrade waits for the best pending candidate, preserves position, and respects manual quality');
 } finally {
   globalThis.fetch = originalFetch;
 }
