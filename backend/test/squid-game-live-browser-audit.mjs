@@ -232,10 +232,34 @@ const short = report.cases.map((result) => {
     pendingSourceIds: final?.pendingSourceIds || [],
     capabilities: result.capabilityCounts || null,
     playbackAdvanced: result.playbackAdvanced ?? false,
+    playback: final?.playback || null,
+    engine: final?.engine || null,
+    qualityMode: final?.qualityMode || null,
+    effectiveHeight: final?.effectiveHeight || null,
+    selectedHlsAudioTrack: final?.hlsAudioTracks?.find((track) => track.selected)?.lang || null,
     frames: final?.playback?.frames ?? 0,
+    qualityAudioOptions: (final?.sources || []).slice(0, 40).map((source) => ({
+      sourceId: source.sourceId,
+      id: source.id,
+      label: source.label,
+      type: source.type,
+      quality: source.quality,
+      qualityOptions: source.qualityOptions,
+      qualityLadder: source.qualityLadder,
+      audioLang: source.audioLang,
+      availableAudioLangs: source.availableAudioLangs,
+      reportedAudioLangs: source.reportedAudioLangs,
+      multiAudio: source.multiAudio,
+      measuredMultiAudio: source.measuredMultiAudio,
+      hindiAvailable: source.hindiAvailable,
+    })),
   };
 });
-console.log(`[audit-summary] ${JSON.stringify(short)}`);
+const summaryJson = JSON.stringify(short);
+console.log(`[audit-summary] ${summaryJson}`);
+// Expose the small, sanitized comparison in check-run annotations as well as
+// the full artifact; this remains inspectable when artifact storage is blocked.
+console.log(`::notice title=SquidGamePlayerComparison::${summaryJson.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`);
 if (process.env.AUDIT_REPORT_PATH) {
   await writeFile(process.env.AUDIT_REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
 }

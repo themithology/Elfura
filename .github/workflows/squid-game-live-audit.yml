@@ -98,7 +98,6 @@ jobs:
         run: node backend/test/live-sources.mjs
 
       - name: Compare actual player startup with and without URL language selection
-        continue-on-error: true
         env:
           NODE_ENV: production
           ELFURA_SECRET: live-audit-only-not-a-production-secret
