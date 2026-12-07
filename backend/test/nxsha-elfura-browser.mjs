@@ -1,25 +1,138 @@
-import {createBackendServer} from '../../dist/backend/index.js';
-import {loadBackendConfig} from '../../dist/backend/config.js';
-import {chromium} from 'playwright-core';
+// Live Source 3 browser qualification: resolve Nxsha from the live provider,
+// play its real stream through the local relay, then switch to a real Hindi
+// audio rendition. The report contains no media URLs, tickets, or request data.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { createBackendServer } from '../../dist/backend/index.js';
+import { loadBackendConfig } from '../../dist/backend/config.js';
+import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
-const base=loadBackendConfig();
-const {server}=createBackendServer({...base,isProd:false,resolveTimeoutMs:10000});
-await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const port=server.address().port; let browser; let step='open';
+
+const config = loadBackendConfig();
+const { server } = createBackendServer({ ...config, isProd: false, resolveTimeoutMs: 10_000 });
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const base = `http://127.0.0.1:${server.address().port}`;
+const reportPath = process.env.NXSHA_BROWSER_AUDIT_OUTPUT;
+let browser;
+let page;
+let step = 'open';
+let report = { success: false, step };
+
+async function browserSnapshot() {
+  return page.evaluate(() => {
+    const player = window.__elfura?.player;
+    const video = player?.video;
+    const hls = player?.hls;
+    const language = value => {
+      const text = String(value ?? '').trim();
+      return /^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$/i.test(text) ? text : 'und';
+    };
+    const tracks = hls?.audioTracks ?? [];
+    const selectedTrack = tracks[hls?.audioTrack];
+    const current = player?.currentSource;
+    const options = player?.getSources?.() ?? [];
+    return {
+      playback: video ? {
+        timeSec: Number.isFinite(video.currentTime) ? Math.round(video.currentTime * 10) / 10 : null,
+        durationSec: Number.isFinite(video.duration) ? Math.round(video.duration) : null,
+        width: video.videoWidth || 0,
+        height: video.videoHeight || 0,
+        readyState: video.readyState,
+        paused: video.paused,
+      } : null,
+      engine: player?.engineKind ?? null,
+      currentSource: current ? {
+        sourceId: current.sourceId ?? null,
+        type: current.type ?? null,
+        quality: current.quality ?? null,
+      } : null,
+      audio: {
+        trackCount: tracks.length,
+        selectedLanguage: selectedTrack ? language(selectedTrack.lang) : null,
+        languages: [...new Set(tracks.map(track => language(track.lang)))],
+        hindiFragmentsBuffered: Number(window.__hiAudioFragmentsBuffered ?? 0),
+      },
+      sourceOptions: options.map(option => ({
+        language: option.audioLang ? language(option.audioLang) : null,
+        multiAudio: !!option.multiAudio,
+        languages: Array.isArray(option.availableAudioLangs)
+          ? [...new Set(option.availableAudioLangs.map(language))]
+          : [],
+      })),
+    };
+  });
+}
+
 try {
- browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
- const page=await browser.newPage();
- await page.goto(`http://127.0.0.1:${port}/embed/tv/93405/1/1?source=source-3&lang=hi`,{waitUntil:'domcontentloaded',timeout:30000});
- step='source'; await page.waitForFunction(()=>window.__elfura?.player?.getSources().length>0,null,{timeout:45000});
- step='play'; await page.evaluate(async()=>{const p=window.__elfura.player;p.video.muted=true;await p.play();});
- await page.waitForFunction(()=>window.__elfura?.player?.video?.currentTime>2,null,{timeout:45000});
- step='hindi-track';
- await page.waitForFunction(()=>window.__elfura?.player?.hls?.audioTracks?.some(t=>/^(hi|hin)(-|$)/i.test(t.lang||'')),null,{timeout:20000});
- const switched=await page.evaluate(async()=>{const p=window.__elfura.player;window.__hiAudio=0;p.hls.on('hlsFragBuffered',(_e,d)=>{if(d.frag?.type==='audio' && d.frag.level===p.hls.audioTrack)window.__hiAudio++});const ok=await p.setAudio('hi');return {ok,lang:p.hls.audioTracks[p.hls.audioTrack]?.lang};});
- if(!switched.ok || switched.lang !== 'hi') throw new Error('Hindi switch failed');
- await page.waitForFunction(()=>window.__hiAudio>0,null,{timeout:35000});
- const state=await page.evaluate(()=>({time:window.__elfura.player.video.currentTime,source:window.__elfura.player.currentSource?.sourceId,options:window.__elfura.player.getSources().map(s=>({lang:s.audioLang,multi:!!s.multiAudio,languages:s.availableAudioLangs}))}));
- if(state.source!=='source-3') throw new Error('unexpected source');
- console.log('::notice title=NxshaBrowser::'+JSON.stringify({success:true,switched,...state}));
-} catch(e){console.log('::notice title=NxshaBrowser::'+JSON.stringify({success:false,step,error:e.name}));process.exitCode=1;}
-finally {await browser?.close();await new Promise(r=>server.close(r));}
+  browser = await chromium.launch({
+    executablePath: await chromiumBinary.executablePath(),
+    args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
+  });
+  page = await browser.newPage();
+  await page.goto(`${base}/embed/tv/93405/1/1?source=source-3&lang=hi`, {
+    waitUntil: 'domcontentloaded',
+    timeout: 30_000,
+  });
+
+  step = 'live-source-resolution';
+  await page.waitForFunction(() => window.__elfura?.player?.getSources?.().length > 0, null, { timeout: 45_000 });
+
+  step = 'live-video-playback';
+  await page.evaluate(async () => {
+    const player = window.__elfura.player;
+    player.video.muted = true;
+    await player.play();
+  });
+  await page.waitForFunction(() => {
+    const video = window.__elfura?.player?.video;
+    return video?.videoWidth > 0 && video.currentTime > 2 && video.getVideoPlaybackQuality().totalVideoFrames > 0;
+  }, null, { timeout: 45_000 });
+
+  step = 'Hindi-track-discovery';
+  await page.waitForFunction(
+    () => window.__elfura?.player?.hls?.audioTracks?.some(track => /^(hi|hin)(-|$)/i.test(track.lang || '')),
+    null,
+    { timeout: 20_000 },
+  );
+
+  step = 'Hindi-track-switch';
+  const switched = await page.evaluate(async () => {
+    const player = window.__elfura.player;
+    window.__hiAudioFragmentsBuffered = 0;
+    player.hls.on('hlsFragBuffered', (_event, data) => {
+      if (data.frag?.type === 'audio' && data.frag.level === player.hls.audioTrack) {
+        window.__hiAudioFragmentsBuffered++;
+      }
+    });
+    const ok = await player.setAudio('hi');
+    return { ok, language: player.hls.audioTracks[player.hls.audioTrack]?.lang ?? null };
+  });
+  if (!switched.ok || !/^(hi|hin)(-|$)/i.test(switched.language || '')) {
+    throw new Error('requested audio rendition was not selected');
+  }
+
+  step = 'Hindi-audio-fragment';
+  await page.waitForFunction(() => window.__hiAudioFragmentsBuffered > 0, null, { timeout: 35_000 });
+  const state = await browserSnapshot();
+  if (state.currentSource?.sourceId !== 'source-3') throw new Error('playback did not use Source 3');
+
+  report = { success: true, requestedLanguage: 'hi', switched, ...state };
+  console.log(`::notice title=NxshaBrowser::${JSON.stringify(report)}`);
+} catch (error) {
+  const state = page ? await browserSnapshot().catch(() => null) : null;
+  report = {
+    success: false,
+    step,
+    error: error instanceof Error ? error.name : 'Error',
+    ...(state ? { state } : {}),
+  };
+  console.log(`::notice title=NxshaBrowser::${JSON.stringify(report)}`);
+  process.exitCode = 1;
+} finally {
+  await browser?.close().catch(() => {});
+  await new Promise(resolve => server.close(resolve));
+  if (reportPath) {
+    mkdirSync(path.dirname(reportPath), { recursive: true });
+    writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  }
+}
