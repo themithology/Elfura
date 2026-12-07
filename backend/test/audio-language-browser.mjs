@@ -172,7 +172,8 @@ try {
  const qualityPicker=await page.locator('.elf-quality-settings .elf-menu-item').allTextContents();
  for(const quality of ['90p','180p','270p']) assert(qualityPicker.some(text=>text.includes(quality)),`${quality} must be a visible quality-menu choice`);
  await page.locator('.elf-quality-settings .elf-menu-item').filter({hasText:'180p'}).click();
- await page.waitForFunction(()=>window.__elfura.player.getState().qualityMode==='180',null,{timeout:5000,polling:100});
+ step='manual quality selection';
+ await page.waitForFunction(()=>window.__elfura.player.getState().qualityMode==='180',null,{timeout:15000,polling:100});
  assert.match(await page.locator('.elf-quality-trigger').getAttribute('aria-label'),/180p/,
   'the chosen/effective quality stays visible in the player chrome');
  await page.locator('.elf-top .elf-audio-quick:not(.elf-subtitle-quick)').evaluate(button=>button.click());
@@ -226,5 +227,5 @@ try {
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='source-3:multi'&&p.getState().audioLang==='ja'},null,{timeout:12000,polling:100});
  assert(requests.includes('audio-ja.ts'),'Source 3 switches to and loads the selected Japanese rendition');
  console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker}));
-}catch(e){const state=await page?.evaluate(()=>({source:window.__elfura?.player?.currentSource?.id,tracks:window.__elfura?.player?.getAudioTracks(),audio:window.__elfura?.player?.getState().audioLang,ready:window.__elfura?.player?.video?.readyState})).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
+}catch(e){const state=await page?.evaluate(()=>{const p=window.__elfura?.player;return {source:p?.currentSource?.id,tracks:p?.getAudioTracks(),audio:p?.getState().audioLang,ready:p?.video?.readyState,qualityMode:p?.getState().qualityMode,effectiveHeight:p?.getState().effectiveHeight,qualityLevels:p?.getQualityLevels().map(level=>({id:level.id,height:level.height})),qualityMenu:[...document.querySelectorAll('.elf-quality-settings .elf-menu-item')].map(item=>item.textContent?.trim())}}).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
 finally{await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

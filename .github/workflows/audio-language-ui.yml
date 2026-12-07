@@ -1,4 +1,4 @@
-name: Audio language UI, fixture, and live Nxsha regression
+name: Audio language UI, fixtures, and live Nxsha regression
 on:
   workflow_dispatch:
   push:
@@ -23,9 +23,10 @@ concurrency:
   group: audio-language-live-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  browser:
+  fixtures:
+    name: deterministic UI and media fixtures
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,11 +36,23 @@ jobs:
       - run: node backend/test/audio-evidence-provenance.mjs
       - run: node --experimental-strip-types backend/test/audio-language-ui.mjs
       - run: node backend/test/fixture-anime-priority.mjs
-      - name: Install browser and synthetic media tools
+      - name: Install synthetic media tools
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium @ffmpeg-installer/ffmpeg
-      - name: Deterministic local fixture — audio UI and track switching
+      - name: Verify browser controls and audio switching against local fixtures
         run: node backend/test/audio-language-browser.mjs
-      - name: Live Nxsha — resolve, play, and switch a Hindi audio rendition
+  live-nxsha:
+    name: real Nxsha playback and Hindi-track switch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Resolve live Source 3 and install Chromium runtime
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Test real Nxsha stream playback and Hindi audio rendition
         run: node backend/test/nxsha-elfura-browser.mjs
         env:
           NODE_ENV: production
