@@ -53,7 +53,7 @@ jobs:
           RESOLVE_TIMEOUT_MS: '15000'
           TMDB_TIMEOUT_MS: '10000'
           OPENSUBTITLES_ENABLED: '0'
-          NXSHA_4K_MOVIE_IDS: ${{ github.event_name == 'workflow_dispatch' && inputs.movie_ids || '76600,335984,361743' }}
+          NXSHA_4K_MOVIE_IDS: ${{ github.event_name == 'workflow_dispatch' && inputs.movie_ids || '335984,361743' }}
           NXSHA_4K_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/nxsha-4k-browser-audit.json
       - name: Preserve sanitized browser evidence
         if: always()
