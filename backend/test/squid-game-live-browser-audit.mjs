@@ -9,8 +9,8 @@ import chromiumBinary from '@sparticuz/chromium';
 
 const expectedSourceIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 const cases = [
-  { name: 'no-language-preference', lang: null, query: '?autoplay=1&muted=1' },
-  { name: 'hindi-url-preference', lang: 'hi', query: '?lang=hi&autoplay=1&muted=1' },
+  { name: 'no-language-preference', lang: null, query: '' },
+  { name: 'hindi-url-preference', lang: 'hi', query: '?lang=hi' },
 ];
 const report = {
   title: 'Squid Game S1E1',
