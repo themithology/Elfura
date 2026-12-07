@@ -14,7 +14,9 @@ assert.match(styles, /\.elf-shell button:focus-visible,[\s\S]*?outline: 2px soli
 // Keep the latest-main dynamic audio/server UX intact during visual restyles.
 assert.match(controls, /el\('button', 'elf-btn elf-audio-quick'\)/);
 assert.match(controls, /private syncAudioQuickLabel\(\): void \{[\s\S]*?this\.player\.getAudioTracks\(\)[\s\S]*?this\.player\.getSources\(\)/);
-assert.match(controls, /`Audio: \$\{label\}\. Change audio and subtitles`/);
+assert.match(controls, /`Audio: \$\{label\}\. Open audio selector`/);
+assert.match(controls, /private syncSubtitleQuickLabel\(\): void \{[\s\S]*?Subtitles: \$\{label\}\. Open subtitle selector/);
+assert.match(controls, /this\.subtitleQuickBtn = el\('button', 'elf-btn elf-audio-quick elf-subtitle-quick'\)/);
 assert.match(controls, /bus\.on\('server:switch',[\s\S]*?Server failed\. Trying another option/);
 assert.match(controls, /row\.classList\.add\('elf-audio-option'\)/);
 assert.match(styles, /\.elf-menu-item\.elf-audio-option\[data-selected='true'\][\s\S]*?border-color: #fff/);
@@ -30,6 +32,10 @@ assert.match(controls, /panelNavEl = el\('nav', 'elf-panel-nav'\)/);
 assert.match(controls, /detail: 'Speed, picture, sound'/);
 assert.match(controls, /private renderPlayback\(\): void \{[\s\S]*?this\.renderSpeed\(\)[\s\S]*?this\.renderSources\(\)/);
 assert.match(controls, /private renderSubtitles\(\): void/);
+assert.match(controls, /private renderTracks\(\): void \{[\s\S]*?elf-track-grid[\s\S]*?grid\.append\(audioSection, subtitleSection\)/);
+assert.match(controls, /this\.qualityTopBtn\.hidden = false/);
+assert.match(styles, /\.elf-panel\[data-mode='tracks'\][\s\S]*?grid-template-columns: minmax\(0, 1fr\)/);
+assert.match(styles, /\.elf-top \.elf-quality-trigger \.elf-top-meta \{ display: inline/);
 assert.match(controls, /\{ value: 'stretch', label: 'Stretch' \}/);
 assert.match(controls, /'Brightness',[\s\S]*?this\.player\.shell\.style\.setProperty\('--elf-picture-brightness'/);
 assert.match(styles, /data-zoom='stretch'[\s\S]*?object-fit: fill/);

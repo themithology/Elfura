@@ -3576,3 +3576,86 @@
 @container elf-player (max-width: 420px) {
   .elf-brand-cluster { right: calc(184px + env(safe-area-inset-right, 0px)); }
 }
+
+/* The track picker is a dedicated, equal-width Audio | Subtitles sheet. */
+.elf-panel[data-mode='tracks'] {
+  grid-template-columns: minmax(0, 1fr);
+  height: min(560px, 78%);
+}
+.elf-panel[data-mode='tracks'] .elf-panel-sidebar { display: none; }
+.elf-panel .elf-track-grid[data-dual='true'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+}
+.elf-panel .elf-track-column { min-width: 0; }
+.elf-panel .elf-track-column:first-child { padding-right: 18px; }
+.elf-panel .elf-track-column + .elf-track-column {
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  padding-left: 18px;
+}
+
+/* Keep active quality and language visible on the player chrome. */
+.elf-top .elf-quality-trigger .elf-top-meta { display: inline; white-space: nowrap; }
+.elf-top .elf-audio-current { display: inline; }
+.elf-top .elf-audio-quick[data-lang-known='false'] .elf-audio-current { display: inline; }
+@container elf-player (max-width: 960px) {
+  .elf-top .elf-quality-trigger .elf-top-label,
+  .elf-top .elf-audio-label { display: none; }
+  .elf-top .elf-quality-trigger .elf-top-meta { display: inline; }
+  .elf-top .elf-audio-current { display: inline; max-width: 62px; }
+  .elf-top .elf-audio-quick[data-lang-known='false'] .elf-audio-current { display: inline; }
+}
+@container elf-player (max-width: 620px) {
+  .elf-top-actions { gap: 1px; }
+  .elf-top .elf-quality-trigger {
+    width: auto;
+    min-width: 44px;
+    max-width: 54px;
+    min-height: 34px;
+    gap: 3px;
+    padding: 0 4px;
+  }
+  .elf-top .elf-quality-trigger .elf-top-meta {
+    display: inline;
+    max-width: 30px;
+    overflow: hidden;
+    font-size: 0;
+    text-overflow: clip;
+  }
+  .elf-top .elf-quality-trigger .elf-top-meta::after {
+    content: attr(data-compact);
+    font-size: 8.5px;
+    font-weight: 750;
+  }
+  .elf-top .elf-quality-trigger .elf-top-icon { width: 15px; height: 15px; }
+  .elf-top .elf-audio-quick {
+    width: auto;
+    min-width: 43px;
+    max-width: 52px;
+    height: 34px;
+    gap: 3px;
+    padding: 0 4px;
+  }
+  .elf-top .elf-audio-quick .elf-audio-icon { width: 15px; height: 15px; }
+  .elf-top .elf-audio-current {
+    max-width: none;
+    overflow: visible;
+    font-size: 0;
+  }
+  .elf-top .elf-audio-current::after {
+    content: attr(data-compact);
+    font-size: 9px;
+    font-weight: 750;
+  }
+  .elf-top .elf-audio-quick[data-lang-known='false'] .elf-audio-current { display: inline; }
+  .elf-top .elf-lock-trigger { width: 32px; min-width: 32px; min-height: 34px; }
+}
+@container elf-player (max-width: 420px) {
+  .elf-top .elf-quality-trigger { min-width: 43px; max-width: 48px; }
+  .elf-top .elf-audio-quick { min-width: 40px; max-width: 46px; }
+}
+@container elf-player (max-height: 460px) {
+  .elf-panel[data-mode='tracks'] {
+    height: calc(100% - 12px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  }
+}
