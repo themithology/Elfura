@@ -44,6 +44,64 @@ async function snapshot() {
     const player = window.__elfura?.player;
     const video = player?.video;
     const hls = player?.hls;
+    const mediaEvents = window.__nxsha4kMediaEvents ??= [];
+    const recordEvent = (kind, extra = {}) => {
+      const current = player?.currentSource;
+      mediaEvents.push({
+        kind,
+        id: current?.id ?? null,
+        sourceId: current?.sourceId ?? null,
+        timeMs: Date.now(),
+        ...extra,
+      });
+      if (mediaEvents.length > 60) mediaEvents.shift();
+    };
+    if (player && !window.__nxsha4kObserversInstalled) {
+      window.__nxsha4kObserversInstalled = true;
+      if (typeof player.emit === 'function') {
+        const originalEmit = player.emit.bind(player);
+        player.emit = function (type, payload) {
+          if (type === 'sourceChange') {
+            recordEvent('player:sourceChange', {
+              id: payload?.id ?? null,
+              sourceId: payload?.sourceId ?? null,
+              quality: payload?.quality ?? null,
+              manual: !!payload?.manual,
+            });
+          } else if (type === 'error') {
+            recordEvent('player:error', { code: payload?.code ?? null });
+          }
+          return originalEmit(type, payload);
+        };
+      }
+      if (video) {
+        for (const name of ['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'playing', 'error', 'stalled', 'abort', 'waiting']) {
+          video.addEventListener(name, () => recordEvent(`video:${name}`, {
+            readyState: video.readyState,
+            networkState: video.networkState,
+            timeSec: Number.isFinite(video.currentTime) ? Math.round(video.currentTime * 10) / 10 : null,
+            errorCode: video.error?.code ?? null,
+          }));
+        }
+        if (typeof video.requestVideoFrameCallback === 'function') {
+          window.__nxsha4kFrameObserver = true;
+          const recordFrame = (_now, metadata) => {
+            const current = player?.currentSource;
+            const frames = window.__nxsha4kDecodedFrames ??= [];
+            frames.push({
+              id: current?.id ?? null,
+              sourceId: current?.sourceId ?? null,
+              width: video.videoWidth || 0,
+              height: video.videoHeight || 0,
+              mediaTimeSec: Number.isFinite(metadata.mediaTime) ? Math.round(metadata.mediaTime * 10) / 10 : null,
+            });
+            if (frames.length > 80) frames.shift();
+            video.requestVideoFrameCallback(recordFrame);
+          };
+          video.requestVideoFrameCallback(recordFrame);
+        }
+      }
+    }
     if (hls && window.__nxsha4kObservedHls !== hls) {
       window.__nxsha4kObservedHls = hls;
       window.__nxsha4kErrors = [];
@@ -78,6 +136,8 @@ async function snapshot() {
       selectedQuality: player?.getState?.().qualityMode ?? null,
       levels: levels.map(level => ({ id: level.id, height: level.height })).slice(0, 12),
       hlsErrors: window.__nxsha4kErrors ?? [],
+      mediaEvents: mediaEvents.slice(-24),
+      decodedFrameEvents: (window.__nxsha4kDecodedFrames ?? []).slice(-12),
       source3OptionCount: player?.getSources?.().filter(option => option.sourceId === 'source-3').length ?? 0,
     };
   });
@@ -137,6 +197,7 @@ try {
           : caseResult.discovery;
         continue;
       }
+      await snapshot();
 
       for (const candidate of uhdCandidates.slice(0, 2)) {
         if (attemptBudget <= 0) break;
@@ -151,7 +212,12 @@ try {
             player.video.muted = true;
             player.video.volume = 0;
             const ok = await player.setSource(id);
-            return { ok, type: option.type, quality: option.quality ?? 'auto' };
+            return {
+              ok,
+              currentSourceId: player.currentSource?.id ?? null,
+              type: option.type,
+              quality: option.quality ?? 'auto',
+            };
           }, candidate.id);
           if (!selected.ok) {
             attempt.failure = selected.reason ?? 'source-selection-rejected';
@@ -161,8 +227,25 @@ try {
           attempt.stage = 'engine-load';
           await page.waitForFunction(id => {
             const player = window.__elfura?.player;
-            return player?.currentSource?.id === id && player.video?.readyState >= 1;
-          }, candidate.id, { timeout: 45_000 });
+            const changedSource = player?.currentSource?.id !== id || player.currentSource.sourceId !== 'source-3';
+            const mediaStarted = (window.__nxsha4kMediaEvents ?? []).some(event =>
+              event.id === id && event.kind.startsWith('video:'));
+            return changedSource || mediaStarted;
+          }, candidate.id, { timeout: 25_000 });
+          const engineState = await snapshot();
+          attempt.startingDecodedFrames = engineState?.playback?.decodedFrames ?? 0;
+          if (engineState?.source?.id !== candidate.id || engineState.source.sourceId !== 'source-3') {
+            attempt.failure = 'player-fell-back-before-candidate-playback';
+            attempt.finalState = engineState;
+            continue;
+          }
+          const mediaError = engineState.mediaEvents?.find(event =>
+            event.id === candidate.id && event.kind === 'video:error');
+          if (mediaError) {
+            attempt.failure = `media-error-${mediaError.errorCode ?? 'unknown'}`;
+            attempt.finalState = engineState;
+            continue;
+          }
 
           // Wait until either the real browser exposes a 2160p engine level or
           // the direct media has already rendered at UHD. A browser can report
@@ -196,17 +279,43 @@ try {
             video.muted = true;
             try { await video.play(); } catch { /* readiness assertions report the actual result */ }
           });
-          await page.waitForFunction(id => {
+          const playbackOutcome = await page.waitForFunction(({ id, startingFrames }) => {
             const player = window.__elfura?.player;
             const video = player?.video;
-            const frames = video?.getVideoPlaybackQuality?.().totalVideoFrames ?? video?.webkitDecodedFrameCount ?? 0;
-            return player?.currentSource?.id === id && player.currentSource.sourceId === 'source-3' &&
-              video?.videoWidth >= 3840 && video?.videoHeight >= 2160 &&
-              video.currentTime >= 3 && frames > 0;
-          }, candidate.id, { timeout: 75_000 });
+            const mediaEvents = window.__nxsha4kMediaEvents ?? [];
+            const frameEvents = window.__nxsha4kDecodedFrames ?? [];
+            if (player?.currentSource?.id !== id || player.currentSource.sourceId !== 'source-3') return 'source-changed';
+            const mediaError = mediaEvents.some(event => event.id === id && event.kind === 'video:error');
+            if (mediaError) return 'media-error';
+            const loaded = mediaEvents.some(event => event.id === id &&
+              ['video:loadedmetadata', 'video:loadeddata', 'video:playing'].includes(event.kind));
+            const targetFrames = frameEvents.filter(frame => frame.id === id && frame.sourceId === 'source-3');
+            const uhdFrames = targetFrames.filter(frame => frame.width >= 3840 && frame.height >= 2160);
+            const visibleFrames = targetFrames.filter(frame => frame.width > 0 && frame.height > 0);
+            const currentFrames = video?.getVideoPlaybackQuality?.().totalVideoFrames ?? video?.webkitDecodedFrameCount ?? 0;
+            const frameProgress = currentFrames > startingFrames || (startingFrames === 0 && currentFrames > 0);
+            const loadedAt = mediaEvents.find(event => event.id === id && event.kind === 'video:loadedmetadata')?.timeSec;
+            const timeProgress = Number.isFinite(loadedAt)
+              ? video?.currentTime >= loadedAt + 2
+              : video?.currentTime >= 3;
+            if (loaded && !video?.paused && timeProgress && uhdFrames.length >= 2) return 'uhd-decoded';
+            if (loaded && !video?.paused && timeProgress && visibleFrames.length >= 2 &&
+              visibleFrames.every(frame => frame.height < 2160)) return 'decoded-below-2160p';
+            if (loaded && !video?.paused && timeProgress && video?.videoWidth >= 3840 &&
+              video?.videoHeight >= 2160 && frameProgress) return 'uhd-decoded';
+            return false;
+          }, { id: candidate.id, startingFrames: attempt.startingDecodedFrames }, { timeout: 45_000 })
+            .then(handle => handle.jsonValue())
+            .catch(() => 'playback-timeout');
+          const finalState = await snapshot();
+          if (playbackOutcome !== 'uhd-decoded') {
+            attempt.failure = playbackOutcome;
+            attempt.finalState = finalState;
+            continue;
+          }
           attempt.success = true;
           attempt.stage = '4k-video-decoded';
-          attempt.finalState = await snapshot();
+          attempt.finalState = finalState;
           report.success = true;
           report.confirmed = { tmdbId, option: candidate, selectedLevel: attempt.selectedLevel, state: attempt.finalState };
           break;
