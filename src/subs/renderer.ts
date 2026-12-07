@@ -8,7 +8,9 @@
  *
  * Performance notes:
  *  - cues are sorted; lookup is a binary search + a small active window, so
- *    cost per frame is O(active cues), not O(all cues).
+ *    each refresh is O(log cues + active cues), not O(all cues).
+ *  - paused/seek/rate events and the next cue boundary drive playback refreshes;
+ *    recurring `timeupdate` events do no work while playing, and no frame loop runs.
  *  - style is applied via CSS custom properties on the root, so a style change
  *    touches one element's style attribute and never re-renders cue text.
  *  - text nodes are only rebuilt when the cue set actually changes.
@@ -38,8 +40,13 @@ export class SubtitleRenderer {
   private enabled = true;
   private hostHeight = BASELINE;
   private ro?: ResizeObserver;
-  private rafId = 0;
+  private clockTimer = 0;
+  private clockWaiting = false;
   private getTime: () => number = () => 0;
+  private clockVideo: HTMLMediaElement | null = null;
+  private clockListeners: { event: string; listener: EventListener }[] = [];
+  private visibilityListener: EventListener | null = null;
+  private cueBoundaries: number[] = [];
   private opts: RendererOptions;
 
   constructor(opts: RendererOptions, initial?: Partial<SubtitleStyle>) {
@@ -71,31 +78,69 @@ export class SubtitleRenderer {
 
   setCues(cues: Cue[]): void {
     this.cues = [...cues].sort((a, b) => a.start - b.start || a.end - b.end);
+    this.cueBoundaries = [...new Set(this.cues.flatMap((cue) => [cue.start, cue.end]).filter(Number.isFinite))]
+      .sort((a, b) => a - b);
     this.active = [];
     this.render(true);
+    this.syncClockLoop();
   }
 
   clear(): void {
     this.cues = [];
+    this.cueBoundaries = [];
     this.active = [];
     this.render(true);
+    this.syncClockLoop();
   }
 
-  /** Supply the clock so the renderer can drive itself from rAF. */
-  bindClock(getTime: () => number): void {
+  /** Bind the media clock; captions refresh at cue boundaries, not every frame. */
+  bindClock(getTime: () => number, video?: HTMLMediaElement): void {
+    this.unbindClock();
     this.getTime = getTime;
-    cancelAnimationFrame(this.rafId);
-    const loop = () => {
-      this.render(false);
-      this.rafId = requestAnimationFrame(loop);
+    this.clockVideo = video ?? null;
+    this.clockWaiting = false;
+
+    if (video) {
+      const refreshFromMedia = (event: Event) => {
+        // During playback the boundary timer follows the clock. Avoid doing a
+        // cue lookup for every timeupdate event (browsers can emit those often).
+        if (event.type === 'timeupdate' && !video.paused) return;
+        if (event.type === 'waiting') this.clockWaiting = true;
+        else if (['play', 'playing', 'pause', 'ended', 'canplay'].includes(event.type)) this.clockWaiting = false;
+        this.render(false);
+        this.syncClockLoop();
+      };
+      for (const event of [
+        'play', 'playing', 'pause', 'ended', 'timeupdate', 'seeking', 'seeked',
+        'loadedmetadata', 'emptied', 'ratechange', 'waiting', 'canplay',
+      ]) {
+        video.addEventListener(event, refreshFromMedia);
+        this.clockListeners.push({ event, listener: refreshFromMedia });
+      }
+    }
+
+    this.visibilityListener = () => {
+      if (!document.hidden) this.render(false);
+      this.syncClockLoop();
     };
-    this.rafId = requestAnimationFrame(loop);
+    document.addEventListener('visibilitychange', this.visibilityListener);
+
+    this.render(true);
+    this.syncClockLoop();
+  }
+
+  /** Refresh after changing a clock offset without a media seek event. */
+  refresh(): void {
+    this.render(false);
+    this.syncClockLoop();
   }
 
   setEnabled(on: boolean): void {
     this.enabled = on;
     this.root.hidden = !on;
     if (!on) this.clearBox();
+    else this.render(true);
+    this.syncClockLoop();
   }
 
   getEnabled(): boolean {
@@ -123,6 +168,59 @@ export class SubtitleRenderer {
   /* -------------------------------------------------------------- */
   /* Rendering                                                       */
   /* -------------------------------------------------------------- */
+
+  private unbindClock(): void {
+    clearTimeout(this.clockTimer);
+    this.clockTimer = 0;
+    if (this.clockVideo) {
+      for (const { event, listener } of this.clockListeners) {
+        this.clockVideo.removeEventListener(event, listener);
+      }
+    }
+    this.clockListeners = [];
+    if (this.visibilityListener) {
+      document.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
+    this.clockVideo = null;
+  }
+
+  private syncClockLoop(): void {
+    clearTimeout(this.clockTimer);
+    this.clockTimer = 0;
+
+    const video = this.clockVideo;
+    if (
+      !this.enabled ||
+      !this.cues.length ||
+      !this.cueBoundaries.length ||
+      !video ||
+      video.paused ||
+      video.ended ||
+      this.clockWaiting ||
+      document.hidden
+    ) return;
+
+    const time = this.getTime();
+    let lo = 0;
+    let hi = this.cueBoundaries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.cueBoundaries[mid] <= time) lo = mid + 1;
+      else hi = mid;
+    }
+    const nextBoundary = this.cueBoundaries[lo];
+    if (nextBoundary === undefined) return;
+
+    const rate = Math.max(0.01, video.playbackRate || 1);
+    const untilBoundaryMs = ((nextBoundary - time) / rate) * 1000;
+    const delay = Math.min(2_147_000_000, Math.max(16, untilBoundaryMs + 8));
+    this.clockTimer = window.setTimeout(() => {
+      this.clockTimer = 0;
+      this.render(false);
+      this.syncClockLoop();
+    }, delay);
+  }
 
   private measure(): void {
     const h = this.opts.host.clientHeight || BASELINE;
@@ -189,7 +287,7 @@ export class SubtitleRenderer {
     if (this.box.childElementCount) this.box.replaceChildren();
   }
 
-  /** Binary search for the first cue whose end >= t. */
+  /** Binary search for the first cue whose end has not passed t. */
   private firstCandidate(t: number): number {
     const c = this.cues;
     let lo = 0;
@@ -210,7 +308,7 @@ export class SubtitleRenderer {
     for (let i = startIdx; i < this.cues.length; i++) {
       const cue = this.cues[i];
       if (cue.start > t) break;
-      if (cue.end >= t && cue.start <= t) next.push(cue);
+      if (cue.end > t && cue.start <= t) next.push(cue);
     }
 
     const changed =
@@ -308,7 +406,7 @@ export class SubtitleRenderer {
   }
 
   destroy(): void {
-    cancelAnimationFrame(this.rafId);
+    this.unbindClock();
     this.ro?.disconnect();
     this.root.remove();
   }

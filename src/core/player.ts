@@ -514,7 +514,7 @@ export class ElfuraPlayer {
       { host: this.surface, onStyleChange: (s) => this.emit('subtitleStyle', s), draggable: true },
       this.input.subtitleStyle,
     );
-    this.renderer.bindClock(() => this.video.currentTime - this.subtitleOffsetSec);
+    this.renderer.bindClock(() => this.video.currentTime - this.subtitleOffsetSec, this.video);
     this.renderer.setEnabled(cfg.subtitles !== false);
 
     this.setupBridge();
@@ -3105,6 +3105,7 @@ export class ElfuraPlayer {
   setSubtitleOffset(sec: number): void {
     const clean = Math.round(Math.max(-30, Math.min(30, Number(sec) || 0)) * 20) / 20;
     this.subtitleOffsetSec = Object.is(clean, -0) ? 0 : clean;
+    this.renderer?.refresh();
     this.emit('subtitleOffsetChange', { offsetSec: this.subtitleOffsetSec });
   }
 

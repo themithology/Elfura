@@ -311,7 +311,9 @@ export class PlayerUI {
   private pictureBrightnessPct = 100;
 
   /* Timers & state */
-  private raf = 0;
+  private playbackUiTimer = 0;
+  private playbackUiListeners: { event: string; listener: EventListener }[] = [];
+  private playbackUiVisibilityListener: EventListener | null = null;
   private hideTimer = 0;
   private toastTimer = 0;
   private toastWarnUntil = 0;
@@ -2081,7 +2083,7 @@ export class PlayerUI {
   }
 
   /* ------------------------------------------------------------------ */
-  /* Smooth 60fps rAF Timeline Loop                                      */
+  /* Event-driven playback UI updates                                   */
   /* ------------------------------------------------------------------ */
 
   private formatClientFinishTime(remainingSec: number): string {
@@ -2131,11 +2133,11 @@ export class PlayerUI {
   }
 
   private startLoop(): void {
-    const tick = () => {
-      this.raf = requestAnimationFrame(tick);
-      const v = this.player.video;
+    const v = this.player.video;
+    // Second-resolution readouts need no frame loop; 4 Hz keeps seek/buffer UI responsive.
+    const refreshMs = 250;
+    const update = () => {
       const d = Number.isFinite(v.duration) ? v.duration : 0;
-
       const pct = d ? (v.currentTime / d) * 100 : 0;
       if (Math.abs(pct - this.lastPct) > 0.04) {
         this.lastPct = pct;
@@ -2156,7 +2158,43 @@ export class PlayerUI {
       this.refreshTimeReadouts();
       this.updateSkip();
     };
-    this.raf = requestAnimationFrame(tick);
+
+    const playbackUiCanTick = () =>
+      !v.paused && !document.hidden && this.player.shell.dataset.buffering !== 'true';
+
+    const tick = () => {
+      this.playbackUiTimer = 0;
+      if (!playbackUiCanTick()) {
+        update();
+        return;
+      }
+      update();
+      this.playbackUiTimer = window.setTimeout(tick, refreshMs);
+    };
+
+    const refresh = () => {
+      if (!playbackUiCanTick()) {
+        clearTimeout(this.playbackUiTimer);
+        this.playbackUiTimer = 0;
+        update();
+        return;
+      }
+      if (!this.playbackUiTimer) {
+        update();
+        this.playbackUiTimer = window.setTimeout(tick, refreshMs);
+      }
+    };
+
+    for (const event of [
+      'play', 'playing', 'pause', 'ended', 'timeupdate', 'progress',
+      'durationchange', 'loadedmetadata', 'emptied', 'seeking', 'seeked', 'ratechange',
+    ]) {
+      v.addEventListener(event, refresh);
+      this.playbackUiListeners.push({ event, listener: refresh });
+    }
+    this.playbackUiVisibilityListener = refresh;
+    document.addEventListener('visibilitychange', refresh);
+    refresh();
   }
 
   /* ------------------------------------------------------------------ */
@@ -3469,7 +3507,16 @@ export class PlayerUI {
   }
 
   destroy(): void {
-    cancelAnimationFrame(this.raf);
+    clearTimeout(this.playbackUiTimer);
+    this.playbackUiTimer = 0;
+    for (const { event, listener } of this.playbackUiListeners) {
+      this.player.video.removeEventListener(event, listener);
+    }
+    this.playbackUiListeners = [];
+    if (this.playbackUiVisibilityListener) {
+      document.removeEventListener('visibilitychange', this.playbackUiVisibilityListener);
+      this.playbackUiVisibilityListener = null;
+    }
     clearTimeout(this.hideTimer);
     clearTimeout(this.pauseIdleTimer);
     clearTimeout(this.startWindowTimer);
