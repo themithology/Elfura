@@ -85,6 +85,7 @@ const source2LateHydration = {
   finalPendingSources: [],
   waitMs: 0,
 };
+const resolutionSummaries = [];
 const source2IdentityCase = {
   type: TYPE,
   tmdbId: TMDB_ID,
@@ -647,7 +648,25 @@ function annotate(level, title, message) {
   console.log(`::${level} title=${title}::${clean}`);
 }
 
-annotate('notice', 'ElfuraAudit', `${TITLE_LABEL}: sources=${AUDIT_SOURCES.join(',')} requireAllOptions=${REQUIRE_ALL_OPTIONS}`);
+function safeSourceOption(option) {
+  if (!option || typeof option !== 'object') return null;
+  return {
+    ...(option.id ? { id: String(option.id).slice(0, 80) } : {}),
+    sourceId: option.sourceId || null,
+    label: String(option.label || '').slice(0, 80),
+    type: option.type || null,
+    quality: option.quality || 'auto',
+    qualityOptions: Number.isFinite(option.qualityOptions) ? option.qualityOptions : null,
+    qualityLadder: Array.isArray(option.qualityLadder) ? option.qualityLadder.slice(0, 12) : [],
+    measuredAudio: option.audioLang || null,
+    reportedAudio: Array.isArray(option.reportedAudioLangs) ? option.reportedAudioLangs.slice(0, 8) : [],
+    availableAudio: Array.isArray(option.availableAudioLangs) ? option.availableAudioLangs.slice(0, 8) : [],
+    multiAudio: option.multiAudio === true,
+    livenessUnverified: option.livenessUnverified === true,
+  };
+}
+
+annotate('notice', 'ElfuraAudit', `${TITLE_LABEL}: sources=${AUDIT_SOURCES.join(',')} lang=${AUDIT_LANG || '(none)'} requireAllOptions=${REQUIRE_ALL_OPTIONS}`);
 
 async function resolveSource(sourceId) {
   const seasonQuery = TYPE === 'tv' ? `&s=${SEASON}&e=${EPISODE}` : '';
@@ -662,6 +681,7 @@ async function resolveSource(sourceId) {
   const payloadHasSources = (value) => Boolean(value?.ok && Array.isArray(value.sources));
   let usablePayload = res.ok && payloadHasSources(payload);
   let options = usablePayload ? [...payload.sources] : [];
+  const initialOptionCount = options.length;
   const needsSource2Check = REQUIRE_EXACT_SOURCE2_IDENTITY && (sourceId === 'source-2' || sourceId === 'combined');
   const emptyInitialWave = sourceId === 'combined' && needsSource2Check && res.status === 404 &&
     payload?.error === 'no playable streams available for this title';
@@ -855,6 +875,24 @@ async function resolveSource(sourceId) {
   console.log(`[resolve] ${sourceId}: ${options.length} option(s) in ${resolveMs}ms` +
     `${source2LateHydration.polls.length ? ` + late-wave wait ${lateWaitMs}ms (${source2LateHydration.polls.length} poll(s))` : ''}`);
   annotate('notice', 'ElfuraResolve', `${TITLE_LABEL} ${sourceId}: ${resolveMs}ms initial, ${options.length} option(s), latePolls=${source2LateHydration.polls.length}, lateWait=${lateWaitMs}ms, multiLang=${hasMultiLangEvidence(options)}`);
+  const returnedSourceIds = [...new Set(options.map((option) => option.sourceId).filter(Boolean))];
+  const auditedSourceIds = AUDIT_SOURCES.filter((id) => id !== 'combined');
+  const missingSourceIds = sourceId === 'combined'
+    ? auditedSourceIds.filter((id) => !returnedSourceIds.includes(id))
+    : options.length ? [] : [sourceId];
+  const selection = {
+    request: sourceId,
+    initialOptions: initialOptionCount,
+    totalOptions: options.length,
+    primary: safeSourceOption(payload?.primary),
+    returnedSourceIds,
+    notReturnedSourceIds: missingSourceIds,
+    pendingSourceIds: Array.isArray(payload?.pendingSources) ? payload.pendingSources.filter((id) => typeof id === 'string') : [],
+    options: options.slice(0, 60).map(safeSourceOption),
+  };
+  resolutionSummaries.push(selection);
+  console.log(`[selection] ${sourceId}: primary=${selection.primary?.sourceId || 'none'} returned=${returnedSourceIds.join(',') || 'none'} notReturned=${missingSourceIds.join(',') || 'none'} pending=${selection.pendingSourceIds.join(',') || 'none'}`);
+  annotate('notice', 'ElfuraSelection', `${TITLE_LABEL} ${sourceId}: ${JSON.stringify({ primary: selection.primary, returnedSourceIds, notReturnedSourceIds: missingSourceIds, pendingSourceIds: selection.pendingSourceIds })}`);
   if (MAX_RESOLVE_MS > 0 && resolveMs > MAX_RESOLVE_MS) {
     throw new Error(`${sourceId} initial resolution too slow: ${resolveMs}ms > ${MAX_RESOLVE_MS}ms budget`);
   }
@@ -952,6 +990,9 @@ try {
       failed++;
       const message = error instanceof Error ? error.message : String(error);
       report.push({ id: sourceId, ok: false, error: message });
+      if (!resolutionSummaries.some((row) => row.request === sourceId)) {
+        resolutionSummaries.push({ request: sourceId, status: 'error', error: message });
+      }
       console.error(`[fail] ${message}`);
       annotate('error', 'ElfuraVerify', `${TITLE_LABEL} ${sourceId}: ${message}`);
     }
@@ -977,7 +1018,9 @@ const auditSummary = {
   type: TYPE,
   tmdb: TMDB_ID,
   ...(TYPE === 'tv' ? { season: Number(SEASON), episode: Number(EPISODE) } : {}),
+  preferredLanguage: AUDIT_LANG || null,
   sources: AUDIT_SOURCES,
+  resolutionSummaries,
   playableOptions: report.filter((row) => row.ok).length,
   candidateFailures,
   failedSourcesOrGates: failed,
@@ -1006,10 +1049,16 @@ if (process.env.AUDIT_REPORT_PATH) {
 }
 
 if (process.env.GITHUB_STEP_SUMMARY) {
+  const combinedSelection = resolutionSummaries.find((row) => row.request === 'combined');
   const markdown = [
     `## Live source audit — ${TITLE_LABEL}`,
     '',
+    `- Requested language: ${AUDIT_LANG || '(none)'}`,
     `- Requested sources: \`${AUDIT_SOURCES.join(', ')}\``,
+    `- Combined primary: ${combinedSelection?.primary?.sourceId || 'none'}`,
+    `- Combined sources returned: ${combinedSelection?.returnedSourceIds?.join(', ') || 'none'}`,
+    `- Combined sources not returned: ${combinedSelection?.notReturnedSourceIds?.join(', ') || 'none'}`,
+    `- Combined sources still pending: ${combinedSelection?.pendingSourceIds?.join(', ') || 'none'}`,
     `- Playable options: ${auditSummary.playableOptions}`,
     `- Candidate-level failures: ${candidateFailures}`,
     `- Source/gate failures: ${failed}`,
