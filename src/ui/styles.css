@@ -3378,6 +3378,27 @@
   border-color: rgba(255, 255, 255, 0.19);
   font-weight: 700;
 }
+.elf-panel .elf-source-settings .elf-source-option {
+  min-height: 56px;
+  align-items: flex-start;
+}
+.elf-panel .elf-source-settings .elf-source-option .elf-mi-label {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  line-height: 1.35;
+}
+.elf-panel .elf-source-settings .elf-source-option .elf-mi-sub {
+  display: block;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
 .elf-panel .elf-menu-item.elf-audio-option[data-selected='true'] {
   border-color: rgba(255, 255, 255, 0.35);
   background: rgba(255, 255, 255, 0.12);

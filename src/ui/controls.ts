@@ -2891,7 +2891,7 @@ export class PlayerUI {
 
   private renderSources(): void {
     const sources = this.player.getSources();
-    if (sources.length < 2) return;
+    if (sources.length === 0) return;
     const st = this.player.getState();
     const section = el('section', 'elf-settings-section elf-source-settings');
     section.dataset.settingsSection = 'sources';
@@ -2920,10 +2920,23 @@ export class PlayerUI {
         ? `${qualityBadge ? `${qualityBadge} · ` : ''}${optionCount} QUALITIES`
         : qualityBadge;
       const badge = [languageSuffix, quality].filter(Boolean).join(' · ');
-      list.appendChild(this.row(source.label, badge, source.id === st.source, () => {
+      const selected = source.id === st.source;
+      const option = this.row(source.label, badge, selected, () => {
         void this.player.setSource(source.id);
         this.renderPanelBody(true);
-      }));
+      });
+      option.classList.add('elf-source-option');
+      const detail = option.querySelector<HTMLElement>('.elf-mi-sub');
+      if (detail) detail.textContent = ` ${badge}`;
+      option.dataset.sourceId = source.sourceId;
+      option.dataset.sourceOptionId = source.id;
+      option.setAttribute('aria-label', [
+        source.label,
+        audioBadge ? `Audio: ${audioBadge}` : '',
+        quality ? `Video: ${quality}` : '',
+        selected ? 'Currently selected' : '',
+      ].filter(Boolean).join('. '));
+      list.appendChild(option);
     }
     section.appendChild(list);
     this.panelBody.appendChild(section);

@@ -195,6 +195,36 @@ try {
  const multiQualityRow=manifestRows.find(text=>text.includes('Fixture · Manifest Multi-Audio'));
  assert(multiQualityRow?.includes('English + Japanese')&&multiQualityRow.includes('3 QUALITIES'),
   'inactive sources with a measured multi-audio manifest and quality ladder advertise both before switching');
- console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker}));
+
+ // Source 3 can be the only surviving candidate for a title. Its measured
+ // multi-audio languages and quality ladder still need to be visible in the
+ // Quality & Server sheet, and its native tracks must remain switchable.
+ step='Source 3 multi-audio';
+ const source3Multi={...manifestSource,id:'source-3:multi',sourceId:'source-3',label:'Source 3 · Multi-Audio · 1080P',quality:'1080p'};
+ await page.evaluate(()=>localStorage.clear());
+ await page.locator('.elf-panel-close').click();
+ await page.unroute('**/api/v1/playback**');
+ await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:source3Multi,sources:[source3Multi],sourceGroups:['source-3'],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:4}}}));
+ await page.goto(`${base}/embed/tv/46260/1/4?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>{const p=window.__elfura?.player;return p?.currentSource?.id==='source-3:multi'&&p.video.readyState>=2&&p.getAudioTracks().some(t=>t.kind==='native'&&t.lang==='en')&&p.getAudioTracks().some(t=>t.kind==='native'&&t.lang==='ja')},null,{timeout:20000,polling:100});
+ await page.locator('.elf-quality-trigger').evaluate(button=>button.click());
+ await page.waitForSelector('.elf-panel[data-mode="quality"][data-open="true"]');
+ const source3Options=page.locator('.elf-source-settings .elf-source-option');
+ const source3Rows=await source3Options.allTextContents();
+ assert.equal(source3Rows.length,1,'the source tab shows Source 3 details even when it is the only playable source');
+ assert.equal(await source3Options.first().isVisible(),true,'the Source 3 information row is visible');
+ assert(source3Rows[0].includes('Source 3 · Multi-Audio · 1080P')&&source3Rows[0].includes('English + Japanese')&&source3Rows[0].includes('3 QUALITIES'),
+  'the Source 3 row exposes its measured languages and quality ladder');
+ assert.match(await source3Options.first().getAttribute('aria-label'),/Audio: English \+ Japanese\. Video: 3 QUALITIES/,
+  'assistive technology receives the full measured Source 3 details');
+ await page.locator('.elf-panel-close').click();
+ await page.locator('.elf-top .elf-audio-quick:not(.elf-subtitle-quick)').evaluate(button=>button.click());
+ const source3AudioRows=await page.locator('.elf-audio-option').allTextContents();
+ assert(source3AudioRows.some(text=>text.includes('English'))&&source3AudioRows.some(text=>text.includes('Japanese')),
+  'Source 3 manifest languages appear as selectable audio tracks');
+ await page.locator('.elf-audio-option').filter({hasText:'Japanese'}).click();
+ await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='source-3:multi'&&p.getState().audioLang==='ja'},null,{timeout:12000,polling:100});
+ assert(requests.includes('audio-ja.ts'),'Source 3 switches to and loads the selected Japanese rendition');
+ console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker}));
 }catch(e){const state=await page?.evaluate(()=>({source:window.__elfura?.player?.currentSource?.id,tracks:window.__elfura?.player?.getAudioTracks(),audio:window.__elfura?.player?.getState().audioLang,ready:window.__elfura?.player?.video?.readyState})).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
 finally{await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}
