@@ -8,8 +8,8 @@ import { loadBackendConfig } from '../../dist/backend/config.js';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
-const DEFAULT_MOVIE_IDS = '579974,801688,872906,350312,864692,27205,603692,569094,575264,438631';
-const DEFAULT_TV_EPISODES = '46260:1:1,84105:1:1,79352:1:1,1399:1:1';
+const DEFAULT_MOVIE_IDS = '872585,414906,299534,157336,27205,603692,579974,801688,872906,350312,864692,361743';
+const DEFAULT_TV_EPISODES = '94997:1:1,82856:1:1,100088:1:1,106379:1:1';
 const movieIdInput = process.env.NXSHA_4K_MOVIE_IDS ?? DEFAULT_MOVIE_IDS;
 const tvEpisodeInput = process.env.NXSHA_4K_TV_EPISODES ?? DEFAULT_TV_EPISODES;
 const movieIds = [...new Set(String(movieIdInput)
