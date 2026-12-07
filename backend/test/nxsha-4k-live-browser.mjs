@@ -448,63 +448,67 @@ try {
     }
   }
 
+  const caseSummaries = caseResults.map(result => ({
+    tmdbId: result.tmdbId,
+    discovery: result.discovery,
+    source3OptionCount: result.source3OptionCount,
+    candidates: result.candidates.slice(0, 4).map(option => `${option.id}:${option.type}:${option.quality}`),
+    attempts: result.attempts.map(attempt => ({
+      id: attempt.option.id,
+      success: attempt.success,
+      failure: attempt.failure ?? null,
+      relay: (attempt.relayResponses ?? []).slice(-3).map(response => ({
+        candidateId: response.candidateId,
+        status: response.status,
+        contentType: response.contentType,
+        contentLength: response.contentLength,
+        contentRange: response.contentRange,
+      })),
+      otherSource: (attempt.otherSourceRelayResponses ?? []).slice(-3).map(response => ({
+        candidateId: response.candidateId,
+        status: response.status,
+        contentType: response.contentType,
+      })),
+      final: attempt.finalState ? {
+        source: attempt.finalState.source ? {
+          id: attempt.finalState.source.id,
+          type: attempt.finalState.source.type,
+          quality: attempt.finalState.source.quality,
+        } : null,
+        playback: attempt.finalState.playback ? {
+          timeSec: attempt.finalState.playback.timeSec,
+          width: attempt.finalState.playback.width,
+          height: attempt.finalState.playback.height,
+          decodedFrames: attempt.finalState.playback.decodedFrames,
+          errorCode: attempt.finalState.playback.errorCode,
+        } : null,
+        mediaErrorCode: (attempt.finalState.mediaEvents ?? []).find(event =>
+          event.id === attempt.option.id && event.kind === 'video:error')?.errorCode ?? null,
+        levels: (attempt.finalState.levels ?? []).map(level => level.height),
+        decodedFrameEvents: (attempt.finalState.decodedFrameEvents ?? []).slice(-2).map(frame => ({
+          width: frame.width,
+          height: frame.height,
+          mediaTimeSec: frame.mediaTimeSec,
+        })),
+      } : null,
+    })),
+    ...(result.failure ? { failure: result.failure } : {}),
+  }));
+  for (const caseSummary of caseSummaries) {
+    console.log(`::notice title=Nxsha4KCase-${caseSummary.tmdbId}::${JSON.stringify(caseSummary)}`);
+  }
   const summary = {
     success: report.success,
     triedMovieCount: report.triedMovieCount,
     moviesWithSource3Options: caseResults.filter(result => result.source3OptionCount > 0).length,
     moviesWithUhdOptions: caseResults.filter(result => result.candidates.length > 0).length,
-    confirmed: report.confirmed ?? null,
-    caseResults: caseResults.map(result => ({
-      tmdbId: result.tmdbId,
-      discovery: result.discovery,
-      source3OptionCount: result.source3OptionCount,
-      candidates: result.candidates.slice(0, 4).map(option => ({
-        id: option.id,
-        type: option.type,
-        quality: option.quality,
-        qualityLadder: option.qualityLadder,
-        qualityOptions: option.qualityOptions,
-      })),
-      attempts: result.attempts.map(attempt => ({
-        option: { id: attempt.option.id, type: attempt.option.type, quality: attempt.option.quality },
-        success: attempt.success,
-        stage: attempt.stage,
-        selectedLevel: attempt.selectedLevel ?? null,
-        failure: attempt.failure ?? null,
-        relayResponses: (attempt.relayResponses ?? []).slice(-3).map(response => ({
-          candidateId: response.candidateId,
-          status: response.status,
-          contentType: response.contentType,
-          contentLength: response.contentLength,
-          contentRange: response.contentRange,
-          resourceType: response.resourceType,
-        })),
-        otherSourceRelayResponses: (attempt.otherSourceRelayResponses ?? []).slice(-3).map(response => ({
-          candidateId: response.candidateId,
-          status: response.status,
-          contentType: response.contentType,
-          resourceType: response.resourceType,
-        })),
-        finalState: attempt.finalState ? {
-          source: attempt.finalState.source,
-          playback: attempt.finalState.playback,
-          levels: (attempt.finalState.levels ?? []).map(level => level.height),
-          mediaEvents: (attempt.finalState.mediaEvents ?? []).slice(-4).map(event => ({
-            kind: event.kind,
-            id: event.id,
-            errorCode: event.errorCode ?? null,
-            timeSec: event.timeSec ?? null,
-          })),
-          decodedFrameEvents: (attempt.finalState.decodedFrameEvents ?? []).slice(-2).map(frame => ({
-            id: frame.id,
-            width: frame.width,
-            height: frame.height,
-            mediaTimeSec: frame.mediaTimeSec,
-          })),
-        } : null,
-      })),
-      ...(result.failure ? { failure: result.failure, finalState: result.finalState } : {}),
-    })),
+    confirmed: report.confirmed ? {
+      tmdbId: report.confirmed.tmdbId,
+      option: report.confirmed.option,
+      selectedLevel: report.confirmed.selectedLevel,
+      playback: report.confirmed.state?.playback ?? null,
+      decodedFrameEvents: report.confirmed.state?.decodedFrameEvents?.slice(-2) ?? [],
+    } : null,
   };
   console.log(`::${report.success ? 'notice' : 'error'} title=Nxsha4KPlayback::${JSON.stringify(summary)}`);
   if (!report.success) process.exitCode = 1;
