@@ -37,7 +37,9 @@ try {
   console.log('::notice title=BrowserDashProgress::quality levels discovered');
   const levels = await page.evaluate(() => window.__elfura.player.getQualityLevels().map(l => l.height));
   assert(levels.includes(180) && levels.includes(360), `missing real DASH levels: ${levels}`);
-  await page.getByRole('button', {name:'Quality', exact:true}).click();
+  // The visible quick action is labelled "Quality & Server" (and appends the
+  // active quality summary to its accessible name once playback starts).
+  await page.getByRole('button', {name:/Quality & Server/}).click();
   await page.locator('.elf-menu-item').filter({hasText:'180p'}).click();
   console.log('::notice title=BrowserDashProgress::clicked 180p');
   assert.equal(await page.evaluate(() => window.__elfura.player.getState().qualityMode), '180');

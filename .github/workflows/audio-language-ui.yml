@@ -70,11 +70,31 @@ jobs:
           TMDB_TIMEOUT_MS: '10000'
           OPENSUBTITLES_ENABLED: '0'
           NXSHA_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/nxsha-browser-audit.json
+      - name: Verify real combined-priority Hindi audio and quality in Chromium
+        run: node backend/test/audio-language-priority-browser.mjs
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: nxsha-browser-audit-only-not-production
+          ELFURA_NXSHA_ENABLED: '1'
+          ELFURA_RAM_CACHE: 'off'
+          ELFURA_RESOLVE_BUDGET_MS: '15000'
+          RESOLVE_TIMEOUT_MS: '15000'
+          TMDB_TIMEOUT_MS: '10000'
+          OPENSUBTITLES_ENABLED: '0'
+          AUDIO_PRIORITY_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/audio-priority-browser-audit.json
       - name: Upload sanitized live Nxsha browser evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: nxsha-live-browser-${{ github.run_id }}
           path: ${{ runner.temp }}/nxsha-browser-audit.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload selected-language priority browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-priority-live-browser-${{ github.run_id }}
+          path: ${{ runner.temp }}/audio-priority-browser-audit.json
           if-no-files-found: warn
           retention-days: 14
