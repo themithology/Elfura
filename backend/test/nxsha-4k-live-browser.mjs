@@ -7,8 +7,12 @@ import { createBackendServer } from '../../dist/backend/index.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
+import {
+  classifyNxshaUhdAttemptFailure,
+  selectNxshaLiveCases,
+} from './nxsha-live-case-utils.mjs';
 
-const DEFAULT_MOVIE_IDS = '872585,414906,299534,157336,27205,603692,579974,801688,872906,350312,864692,361743';
+const DEFAULT_MOVIE_IDS = '438631,872585,414906,299534,157336,27205,603692,579974,801688,872906,350312,864692';
 const DEFAULT_TV_EPISODES = '94997:1:1,82856:1:1,100088:1:1,106379:1:1';
 const movieIdInput = process.env.NXSHA_4K_MOVIE_IDS ?? DEFAULT_MOVIE_IDS;
 const tvEpisodeInput = process.env.NXSHA_4K_TV_EPISODES ?? DEFAULT_TV_EPISODES;
@@ -20,10 +24,7 @@ const tvEpisodes = [...new Set(String(tvEpisodeInput)
     const [tmdbId, season, episode] = value.split(':');
     return { tmdbId, season: Number(season), episode: Number(episode) };
   });
-const playbackCases = [
-  ...movieIds.map(tmdbId => ({ mediaType: 'movie', tmdbId })),
-  ...tvEpisodes.map(episode => ({ mediaType: 'tv', ...episode })),
-].slice(0, 12);
+const playbackCases = selectNxshaLiveCases(movieIds, tvEpisodes);
 if (!playbackCases.length) throw new Error('no-valid-playback-cases');
 
 const config = loadBackendConfig();
@@ -503,14 +504,7 @@ try {
           attempt.unattributedRelayResponses = attemptResponses
             .filter(response => !response.candidateId).slice(-24);
           if (!attempt.success) {
-            const mediaError = attempt.finalState?.mediaEvents?.find(event =>
-              event.id === candidate.id && event.kind === 'video:error');
-            const rejectedContainer = attempt.relayResponses.some(response => response.status === 415);
-            const matroskaResponse = attempt.relayResponses.some(response =>
-              response.contentType === 'video/mkv' || response.contentType === 'video/x-matroska' ||
-              response.contentType === 'application/x-matroska');
-            if (rejectedContainer || (mediaError && matroskaResponse)) attempt.failure = 'unsupported-matroska-container';
-            else if (mediaError) attempt.failure = `media-error-${mediaError.errorCode ?? 'unknown'}`;
+            attempt.failure = classifyNxshaUhdAttemptFailure(attempt, candidate.id) ?? attempt.failure;
           }
           activeCandidateId = null;
         }

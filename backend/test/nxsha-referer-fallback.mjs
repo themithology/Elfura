@@ -14,6 +14,7 @@ const segmentUrl = 'https://cdn-segment.fixture/segment.ts';
 const bareUrl = 'https://cdn.fixture/bare.m3u8';
 const unmarkedUrl = 'https://cdn.fixture/unmarked.m3u8';
 const mp4Url = 'https://cdn.fixture/uhd-2160.mp4';
+const transientMp4Url = 'https://cdn.fixture/transient-uhd-502.mp4';
 const mislabeledMatroskaUrl = 'https://cdn.fixture/claimed-mp4.mkv';
 const mislabeledWebmUrl = 'https://cdn.fixture/claimed-mp4.webm';
 const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=320x180\nhttps://cdn-variant.fixture/variant.m3u8\n';
@@ -62,6 +63,12 @@ globalThis.fetch = async (input, init = {}) => {
         'content-range': `bytes 0-${media.length - 1}/${media.length}`,
         'accept-ranges': 'bytes',
       },
+    });
+  }
+  if (url === transientMp4Url) {
+    return new Response('{"error":"upstream unavailable"}', {
+      status: 502,
+      headers: { 'content-type': 'application/json' },
     });
   }
   if (url === mislabeledMatroskaUrl || url === mislabeledWebmUrl) {
@@ -254,7 +261,25 @@ try {
   assert.equal(matroskaLiveness.candidates.length, 0,
     'a genuine Matroska file is excluded from the player MP4 options');
 
-  console.log('✓ Nxsha 403-only site Referer fallback, MP4 MIME correction, and Matroska rejection');
+  const transientUhdCandidate = {
+    url: transientMp4Url,
+    type: 'mp4',
+    quality: '2160p',
+    fallbackReferer: siteReferer,
+  };
+  const transientLiveness = await verifyAndFilterCandidatesDetailed([transientUhdCandidate]);
+  assert.equal(transientLiveness.verifiedAliveCount, 0,
+    'a 502 JSON response cannot verify the provider-declared UHD quality');
+  assert.equal(transientLiveness.probedAlive.has(transientMp4Url), false);
+  assert.equal(transientLiveness.probedDead.has(transientMp4Url), false,
+    'a transient 502 remains unknown instead of permanently deleting a possibly recoverable lane');
+  assert.equal(transientLiveness.candidates.length, 1,
+    'the unverified lane remains a fallback, distinct from a confirmed playable source');
+  assert.equal(transientLiveness.candidates[0].quality, '2160p',
+    'the provider label remains a claim and is not converted into liveness evidence');
+  assert.equal(transientLiveness.candidates[0].measuredThisRequest, undefined);
+
+  console.log('✓ Nxsha 403-only Referer fallback, container rejection, and unverified 502 handling');
 } finally {
   globalThis.fetch = originalFetch;
   if (server?.listening) await new Promise((resolve) => server.close(resolve));
