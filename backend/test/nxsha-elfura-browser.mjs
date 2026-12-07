@@ -1,7 +1,7 @@
 // Live Source 3 browser qualification: resolve Nxsha from the live provider,
 // play its real stream through the local relay, then switch to a real Hindi
 // audio rendition. The report contains no media URLs, tickets, or request data.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createBackendServer } from '../../dist/backend/index.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
@@ -77,12 +77,24 @@ try {
   step = 'live-source-resolution';
   await page.waitForFunction(() => window.__elfura?.player?.getSources?.().length > 0, null, { timeout: 45_000 });
 
+  step = 'live-media-ready';
+  await page.waitForFunction(() => {
+    const player = window.__elfura?.player;
+    return player?.currentSource?.sourceId === 'source-3' && player.video?.readyState >= 2;
+  }, null, { timeout: 45_000 });
+
   step = 'live-video-playback';
-  await page.evaluate(async () => {
-    const player = window.__elfura.player;
-    player.video.muted = true;
-    await player.play();
+  const started = await page.evaluate(async () => {
+    const video = window.__elfura.player.video;
+    video.muted = true;
+    try {
+      await video.play();
+      return { accepted: true, paused: video.paused };
+    } catch (error) {
+      return { accepted: false, paused: video.paused, error: error instanceof Error ? error.name : 'Error' };
+    }
   });
+  if (!started.accepted || started.paused) throw new Error(`video did not start (${started.error ?? 'paused'})`);
   await page.waitForFunction(() => {
     const video = window.__elfura?.player?.video;
     return video?.videoWidth > 0 && video.currentTime > 2 && video.getVideoPlaybackQuality().totalVideoFrames > 0;
@@ -126,13 +138,20 @@ try {
     error: error instanceof Error ? error.name : 'Error',
     ...(state ? { state } : {}),
   };
-  console.log(`::notice title=NxshaBrowser::${JSON.stringify(report)}`);
+  console.log(`::error title=NxshaBrowser::${JSON.stringify(report)}`);
   process.exitCode = 1;
 } finally {
   await browser?.close().catch(() => {});
   await new Promise(resolve => server.close(resolve));
+  const serialized = `${JSON.stringify(report, null, 2)}\n`;
   if (reportPath) {
     mkdirSync(path.dirname(reportPath), { recursive: true });
-    writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+    writeFileSync(reportPath, serialized);
+  }
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### Nxsha live browser ${report.success ? 'passed' : 'failed'}\n\n\`\`\`json\n${serialized}\`\`\`\n`,
+    );
   }
 }
