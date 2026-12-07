@@ -52,7 +52,7 @@ jobs:
       - run: npm run build
       - name: Resolve live Source 3 and install Chromium runtime
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
-      - name: Test real Nxsha stream playback and Hindi audio rendition
+      - name: Test live Nxsha playback and Hindi audio track switching
         run: node backend/test/nxsha-elfura-browser.mjs
         env:
           NODE_ENV: production
