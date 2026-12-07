@@ -6,6 +6,7 @@ import {
   advertisedLanes,
   createNxshaAdapter,
   nxCandidatesDetailed,
+  qualityOf,
   openAny,
   seal,
 } from '../../dist/backend/sources/nxsha.js';
@@ -34,6 +35,12 @@ const expectedListing = advertisedLanes(serverAds);
 assert.equal(expectedListing.lanes.length, advertisedNames.length);
 assert.equal(expectedListing.duplicates.find(item => item.lane === 'nitro')?.count, 2);
 assert.equal(expectedListing.invalid.length, 3);
+
+assert.deepEqual(
+  ['2160p', '3840x2160', '4096×2160', '4K', '4K UHD', 'Ultra HD', '8K', '4320p', '1080p'].map(qualityOf),
+  ['2160p', '2160p', '2160p', '2160p', '2160p', '2160p', '4320p', '4320p', '1080p'],
+  'provider shorthand must normalize to the actual playback height rather than silently becoming auto',
+);
 
 const sourceRows = [
   {
@@ -163,6 +170,27 @@ assert.deepEqual(parsed.rejected, {
   'missing-url': 1,
   'invalid-row': 1,
 });
+
+const nxshaQualityFixture = nxCandidatesDetailed({ sources: [
+  {
+    url: 'https://cdn.nxsha-fixture.example/four-k/master.m3u8',
+    type: 'hls', quality: 'auto', label: '4K UHD | Hindi',
+  },
+  {
+    url: 'https://cdn.nxsha-fixture.example/1080/master.m3u8',
+    type: 'hls', quality: '1080p', label: 'Hindi',
+  },
+] }, 'https://nxsha.fixture');
+const nxsha4k = nxshaQualityFixture.candidates.find(candidate => candidate.url.includes('/four-k/'));
+assert.equal(nxsha4k.quality, '2160p',
+  'an `auto` API field must not hide the 4K resolution in the provider label');
+const nxshaQualityOrder = selectPlaybackCandidates(nxshaQualityFixture.candidates.map(candidate => ({
+  adapter: { id: 'source-3', label: 'Source 3' }, candidate,
+})), 'hi');
+assert.equal(nxshaQualityOrder[0].candidate.url, nxsha4k.url,
+  'a fixed Nxsha 4K candidate must rank ahead of its 1080p fallback in the player list');
+assert.equal(nxshaQualityOrder[0].candidate.quality, '2160p',
+  'the normalized quality survives language-aware source selection');
 
 const requests = [];
 const adapter = createNxshaAdapter({
@@ -306,6 +334,15 @@ assert.equal(sealedNxshaFilename.claimedAudioLangs, undefined,
 assert.equal(sealedNxshaFilename.availableAudioLangs, undefined,
   'unmeasured claims do not advertise native multi-audio tracks; reported source choices remain separate');
 assert.equal(sealedNxshaFilename.audioLang, undefined);
+const sealedNxsha4k = capRegistry.sealCandidate(
+  source3,
+  nxshaQualityOrder[0].candidate,
+  2,
+  new Map(),
+  '/api/v1/stream',
+);
+assert.equal(sealedNxsha4k.quality, '2160p',
+  'the normalized Nxsha 4K height is retained in the client playback option');
 const lateWave = { expiresAt: Date.now() + 60_000, entries: new Map(), bytes: 0 };
 capRegistry.finishedLate.set('nxsha-cap-fixture', lateWave);
 capRegistry.recordWaveResult('nxsha-cap-fixture', lateWave, source3, {

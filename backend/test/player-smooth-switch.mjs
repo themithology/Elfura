@@ -152,12 +152,16 @@ function makePlayer(video = makeVideo()) {
   player.qualityLevels = [
     { id: 0, height: 720, width: 1280, bitrate: 2_500_000, label: '720p' },
     { id: 1, height: 1080, width: 1920, bitrate: 4_500_000, label: '1080p' },
+    { id: 2, height: 2160, width: 3840, bitrate: 18_000_000, label: '2160p' },
   ];
   player.qualityMode = 'auto';
   video.readyState = 4;
   video.paused = false;
   player.setQuality('1080');
   assert.equal(hls.currentLevel, 1, 'explicit pick applies immediately');
+  player.setQuality('2160');
+  assert.equal(hls.currentLevel, 2,
+    'the explicit 2160p pick reaches hls.js even though Auto is allowed to cap to the rendered player size');
   video.paused = true;
   player.setQuality('720');
   assert.equal(hls.currentLevel, 0);
