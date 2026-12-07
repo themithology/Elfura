@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { handleStreamRelay } from '../../dist/backend/relay.js';
 import { openStreamTicket, sealStreamTicket } from '../../dist/backend/security.js';
 import { diagnoseCandidatePlayback, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
+import { sniffMediaBytes } from '../../dist/backend/sources/media-sniff.js';
 
 const secret = crypto.randomBytes(32);
 const siteReferer = 'https://nxsha.fixture/';
@@ -20,6 +21,8 @@ const leaf = `#EXTM3U\n#EXTINF:5,\n${segmentUrl}\n#EXT-X-ENDLIST\n`;
 const calls = [];
 const originalFetch = globalThis.fetch;
 let server;
+assert.equal(sniffMediaBytes(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x42, 0x82, 0x88, ...Buffer.from('matroska')])), 'matroska');
+assert.equal(sniffMediaBytes(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x42, 0x82, 0x84, ...Buffer.from('webm')])), 'webm');
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
@@ -62,16 +65,17 @@ globalThis.fetch = async (input, init = {}) => {
     });
   }
   if (url === mislabeledMatroskaUrl || url === mislabeledWebmUrl) {
-    const documentType = url === mislabeledWebmUrl ? 'webm' : 'matroska';
-    const media = Buffer.concat([
-      Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x42, 0x82, documentType.length | 0x80]),
-      Buffer.from(documentType),
-      Buffer.alloc(1000),
-    ]);
+    const media = url === mislabeledWebmUrl
+      ? Buffer.concat([
+          Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x42, 0x82, 0x84]),
+          Buffer.from('webm'),
+          Buffer.alloc(1000),
+        ])
+      : Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(1004)]);
     return new Response(media, {
       status: 206,
       headers: {
-        'content-type': 'video/mkv',
+        'content-type': url === mislabeledMatroskaUrl ? 'video/x-matroska' : 'video/mkv',
         'content-range': `bytes 0-${media.length - 1}/${media.length}`,
         'accept-ranges': 'bytes',
       },
@@ -197,7 +201,7 @@ try {
   });
   const matroskaResponse = await get(matroskaTicket, { headers: { range: 'bytes=0-1023' } });
   assert.equal(matroskaResponse.status, 206);
-  assert.equal(matroskaResponse.headers.get('content-type'), 'video/mkv',
+  assert.equal(matroskaResponse.headers.get('content-type'), 'video/x-matroska',
     'the relay does not relabel a genuine Matroska container as MP4');
   await matroskaResponse.arrayBuffer();
 

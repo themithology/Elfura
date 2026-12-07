@@ -497,7 +497,14 @@ async function runSingleProbe(
           // sample a strict bounded prefix so mislabeled containers cannot be
           // called live merely because their CDN answered the request.
           mp4Sample = await readBoundedBytes(res, 64 * 1024);
-          if (sniffMediaBytes(mp4Sample) === 'matroska') {
+          const mediaKind = sniffMediaBytes(mp4Sample);
+          const declaredMatroska = /^(?:video\/mkv|video\/x-matroska|application\/x-matroska|application\/matroska)$/i
+            .test(ct.split(';', 1)[0].trim());
+          // A Matroska file advertised as MP4 is not a Chromium-native direct
+          // source. Keep a mislabeled response only if its bytes prove that it
+          // is actually ISO-BMFF or browser-supported WebM.
+          if (mediaKind === 'matroska' ||
+              (declaredMatroska && mediaKind !== 'mp4' && mediaKind !== 'webm')) {
             const dead = { alive: false, confirmedDead: true };
             setCachedLiveness(key, dead);
             return dead;

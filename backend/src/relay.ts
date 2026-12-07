@@ -1633,7 +1633,7 @@ export async function handleStreamRelay(
     // MIME type. When the sealed Source 3 MP4 ticket requests byte zero, sniff a
     // small prefix and correct only a confirmed ISO-BMFF/WebM response. This is
     // a bounded streaming pass-through: bytes and Range headers are preserved.
-    const source3ContainerMime = /^(?:video\/mkv|video\/x-matroska|application\/x-matroska|application\/octet-stream)$/i.test(ct.split(';', 1)[0].trim());
+    const source3ContainerMime = /^(?:video\/mkv|video\/x-matroska|application\/mkv|application\/x-matroska|application\/matroska|application\/octet-stream)$/i.test(ct.split(';', 1)[0].trim());
     const startsAtZero = !req.headers.range || /^bytes=0-/i.test(req.headers.range);
     if (ticket.k === 'a' && fallbackReferer && req.method !== 'HEAD' && upstreamRes.body && source3ContainerMime && startsAtZero) {
       const reader = upstreamRes.body.getReader();
