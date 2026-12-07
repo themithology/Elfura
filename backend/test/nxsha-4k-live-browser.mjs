@@ -21,6 +21,8 @@ const reportPath = process.env.NXSHA_4K_BROWSER_AUDIT_OUTPUT;
 let browser;
 let page;
 const caseResults = [];
+let activeCandidateId = null;
+let activeRelayResponses = [];
 const report = { success: false, triedMovieCount: movieIds.length, movieIds, caseResults };
 
 function summarizeOption(option) {
@@ -150,6 +152,24 @@ try {
   });
   page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   page.setDefaultTimeout(25_000);
+  page.on('response', response => {
+    if (!activeCandidateId) return;
+    try {
+      const url = new URL(response.url());
+      if (url.origin !== base || url.pathname !== '/api/v1/stream') return;
+      const headers = response.headers();
+      const length = headers['content-length'];
+      activeRelayResponses.push({
+        candidateId: activeCandidateId,
+        status: response.status(),
+        contentType: (headers['content-type'] ?? '').split(';', 1)[0].slice(0, 80) || null,
+        contentLength: /^\d+$/.test(length ?? '') ? Number(length) : null,
+        contentRange: (headers['content-range'] ?? '').slice(0, 80) || null,
+        resourceType: response.request().resourceType(),
+      });
+      if (activeRelayResponses.length > 24) activeRelayResponses.shift();
+    } catch { /* diagnostic-only; never inspect or report request URLs */ }
+  });
   let attemptBudget = 8;
 
   for (const tmdbId of movieIds) {
@@ -204,6 +224,8 @@ try {
         attemptBudget--;
         const attempt = { option: candidate, success: false, stage: 'select-option' };
         caseResult.attempts.push(attempt);
+        activeCandidateId = candidate.id;
+        activeRelayResponses = [];
         try {
           const selected = await page.evaluate(async id => {
             const player = window.__elfura?.player;
@@ -322,6 +344,10 @@ try {
         } catch (error) {
           attempt.failure = error instanceof Error ? error.name : 'Error';
           attempt.finalState = await snapshot().catch(() => null);
+        } finally {
+          attempt.relayResponses = activeRelayResponses.slice(-24);
+          activeCandidateId = null;
+          activeRelayResponses = [];
         }
       }
       if (report.success) break;
@@ -349,6 +375,7 @@ try {
         stage: attempt.stage,
         selectedLevel: attempt.selectedLevel ?? null,
         failure: attempt.failure ?? null,
+        relayResponses: attempt.relayResponses ?? [],
         finalState: attempt.finalState ?? null,
       })),
       ...(result.failure ? { failure: result.failure, finalState: result.finalState } : {}),
