@@ -306,6 +306,7 @@ function safeProbe(evidence, status) {
     manifestKind: evidence?.manifestKind ?? null,
     audioRenditions: evidence?.manifestAudioRenditions ?? null,
     videoVariants: evidence?.manifestVideoVariants ?? null,
+    qualityHeights: evidence?.qualityLadder ?? [],
     durationSec: evidence?.durationSec ?? null,
     rttMs: evidence?.rttMs ?? null,
   };
@@ -653,6 +654,26 @@ async function runCase(sample) {
       manifestStatus: candidate?.probe.status ?? 'candidate-not-returned',
     };
   });
+  const qualityCounts = {};
+  for (const candidate of candidateReports) {
+    const quality = candidate.quality || 'auto';
+    qualityCounts[quality] = (qualityCounts[quality] ?? 0) + 1;
+  }
+  const fourKCandidateSamples = candidateReports
+    .filter(candidate => candidate.quality === '2160p' || candidate.quality === '4320p' ||
+      (candidate.probe.qualityHeights ?? []).some(height => height >= 2160))
+    .slice(0, 12)
+    .map(candidate => ({
+      fingerprint: candidate.fingerprint,
+      lanes: candidate.lanes.map(laneFingerprint),
+      type: candidate.type,
+      quality: candidate.quality,
+      qualityHeights: candidate.probe.qualityHeights ?? [],
+      manifestStatus: candidate.probe.status,
+      selectedForPlayback: candidate.selectedForPlayback,
+      playbackStatus: candidate.playback.status,
+      playbackFailureStage: candidate.playback.failureStage ?? null,
+    }));
   const unknownCandidateAudioLabelCounts = {};
   for (const candidate of unknownClaimCandidates) {
     const label = candidate.audioLabel ?? 'none';
@@ -694,6 +715,10 @@ async function runCase(sample) {
     unknownNeitherRows: unknownModeCounts.neither,
     unknownModeCounts,
     unknownRowFieldKeys: [...unknownRowFieldKeys].sort(),
+    qualityCounts,
+    fourKCandidateCount: candidateReports.filter(candidate => candidate.quality === '2160p' || candidate.quality === '4320p' ||
+      (candidate.probe.qualityHeights ?? []).some(height => height >= 2160)).length,
+    fourKCandidateSamples,
     compactLanguageMarkerCount: compactLanguageMarkerRows.length,
     compactLanguageMarkerSamples,
     unknownCandidateAudioLabelCounts,
