@@ -219,47 +219,87 @@ for (const result of report.cases) {
   };
 }
 
-const short = report.cases.map((result) => {
-  const final = result.snapshots.find((item) => item.phase === 'after-play') || result.snapshots.at(-1);
+const finalSnapshot = (result) =>
+  result.snapshots.find((item) => item.phase === 'after-play') || result.snapshots.at(-1) || null;
+const comparison = report.cases.map((result) => {
+  const final = finalSnapshot(result);
+  const hlsAudio = final?.hlsAudioTracks?.find((track) => track.selected)?.lang || null;
+  const appAudio = final?.selectedAudioLanguage || null;
   return {
     scenario: result.scenario,
     requestedLanguage: result.requestedLanguage,
-    forwarded: result.urlLanguageForwarded ?? false,
-    selectedSource: final?.selectedSource?.sourceId || null,
-    selectedAudioLanguage: final?.selectedAudioLanguage || null,
-    sourceIds: final?.sourceIds || [],
-    notReturnedSourceIds: final?.notReturnedSourceIds || [],
-    pendingSourceIds: final?.pendingSourceIds || [],
-    capabilities: result.capabilityCounts || null,
-    playbackAdvanced: result.playbackAdvanced ?? false,
-    playback: final?.playback || null,
+    playbackRequestLanguages: result.playbackRequests.map((request) => request.language),
+    languageForwarded: result.urlLanguageForwarded ?? false,
+    selectedSource: final?.selectedSource ? {
+      sourceId: final.selectedSource.sourceId,
+      label: final.selectedSource.label,
+      type: final.selectedSource.type,
+      quality: final.selectedSource.quality,
+      qualityOptions: final.selectedSource.qualityOptions,
+      qualityLadder: final.selectedSource.qualityLadder,
+    } : null,
+    playerAudioState: appAudio,
+    selectedHlsAudioTrack: hlsAudio,
+    audioStateMatchesHls: appAudio && hlsAudio ? appAudio === hlsAudio : null,
     engine: final?.engine || null,
     qualityMode: final?.qualityMode || null,
     effectiveHeight: final?.effectiveHeight || null,
-    selectedHlsAudioTrack: final?.hlsAudioTracks?.find((track) => track.selected)?.lang || null,
-    frames: final?.playback?.frames ?? 0,
-    qualityAudioOptions: (final?.sources || []).slice(0, 40).map((source) => ({
-      sourceId: source.sourceId,
-      id: source.id,
-      label: source.label,
+    returnedSourceIds: final?.sourceIds || [],
+    notReturnedSourceIds: final?.notReturnedSourceIds || [],
+    pendingSourceIds: final?.pendingSourceIds || [],
+    capabilityCounts: result.capabilityCounts || null,
+    playbackAdvanced: result.playbackAdvanced ?? false,
+    playback: final?.playback ? {
+      timeSec: final.playback.timeSec,
+      width: final.playback.width,
+      height: final.playback.height,
+      readyState: final.playback.readyState,
+      frames: final.playback.frames,
+      paused: final.playback.paused,
+      error: final.playback.error,
+    } : null,
+  };
+});
+const optionReports = report.cases.map((result) => {
+  const final = finalSnapshot(result);
+  const grouped = new Map();
+  for (const source of final?.sources || []) {
+    if (!source?.sourceId) continue;
+    if (!grouped.has(source.sourceId)) grouped.set(source.sourceId, { sourceId: source.sourceId, optionCount: 0, modes: new Map() });
+    const group = grouped.get(source.sourceId);
+    group.optionCount += 1;
+    const mode = {
       type: source.type,
       quality: source.quality,
-      qualityOptions: source.qualityOptions,
       qualityLadder: source.qualityLadder,
       audioLang: source.audioLang,
       availableAudioLangs: source.availableAudioLangs,
       reportedAudioLangs: source.reportedAudioLangs,
       multiAudio: source.multiAudio,
-      measuredMultiAudio: source.measuredMultiAudio,
       hindiAvailable: source.hindiAvailable,
+    };
+    group.modes.set(JSON.stringify(mode), mode);
+  }
+  return {
+    scenario: result.scenario,
+    optionsBySource: [...grouped.values()].map((group) => ({
+      sourceId: group.sourceId,
+      optionCount: group.optionCount,
+      distinctQualityAudioModes: [...group.modes.values()].slice(0, 10),
     })),
   };
 });
-const summaryJson = JSON.stringify(short);
-console.log(`[audit-summary] ${summaryJson}`);
-// Expose the small, sanitized comparison in check-run annotations as well as
-// the full artifact; this remains inspectable when artifact storage is blocked.
-console.log(`::notice title=SquidGamePlayerComparison::${summaryJson.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`);
+const encodeWorkflowMessage = (value) => JSON.stringify(value)
+  .replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+console.log(`[audit-summary] ${JSON.stringify({ comparison, optionsByScenario: optionReports })}`);
+// Split concise actual-selection evidence from compact option inventories so
+// neither GitHub's annotation size limit nor inaccessible artifact storage can
+// hide the second scenario's result.
+console.log(`::notice title=SquidGamePlayerSummary::${encodeWorkflowMessage(comparison)}`);
+for (const optionReport of optionReports) {
+  const suffix = optionReport.scenario === 'hindi-url-preference' ? 'Hindi' : 'Default';
+  console.log(`::notice title=SquidGameOptions${suffix}::${encodeWorkflowMessage(optionReport)}`);
+}
 if (process.env.AUDIT_REPORT_PATH) {
   await writeFile(process.env.AUDIT_REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
 }
@@ -267,9 +307,9 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   const markdown = [
     '## Squid Game S1E1 live browser source comparison (TMDB 93405)',
     '',
-    '| Scenario | Request lang | Selected source | Selected audio | Returned sources | Not returned | Pending | Multi-audio options | Adaptive ladders | Playback advanced / frames |',
+    '| Scenario | Request lang | Selected source | Player audio state / HLS track | Returned sources | Not returned | Pending | Multi-audio options | Adaptive ladders | Playback advanced / frames |',
     '|---|---|---|---|---|---|---|---:|---:|---|',
-    ...short.map((row) => `| ${row.scenario} | ${row.requestedLanguage || '(none)'} | ${row.selectedSource || 'none'} | ${row.selectedAudioLanguage || 'unknown'} | ${row.sourceIds.join(', ') || 'none'} | ${row.notReturnedSourceIds.join(', ') || 'none'} | ${row.pendingSourceIds.join(', ') || 'none'} | ${row.capabilities?.measuredMultiAudio ?? 0} | ${row.capabilities?.adaptiveQualityLadders ?? 0} | ${row.playbackAdvanced} / ${row.frames} |`),
+    ...comparison.map((row) => `| ${row.scenario} | ${row.requestedLanguage || '(none)'} | ${row.selectedSource?.sourceId || 'none'} | ${row.playerAudioState || 'unknown'} / ${row.selectedHlsAudioTrack || 'unknown'} | ${row.returnedSourceIds.join(', ') || 'none'} | ${row.notReturnedSourceIds.join(', ') || 'none'} | ${row.pendingSourceIds.join(', ') || 'none'} | ${row.capabilityCounts?.measuredMultiAudio ?? 0} | ${row.capabilityCounts?.adaptiveQualityLadders ?? 0} | ${row.playbackAdvanced} / ${row.playback?.frames ?? 0} |`),
     '',
   ].join('\n');
   await appendFile(process.env.GITHUB_STEP_SUMMARY, markdown, 'utf8');
