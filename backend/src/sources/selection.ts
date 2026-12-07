@@ -79,19 +79,25 @@ function isSingleAudioOption(option: PlaybackPriorityOption): boolean {
 
 /**
  * Priority class for a playback source:
- *   0 = manifest-measured multi-language that carries the selected language;
- *   1 = a real quality ladder in the selected language (or any language when
- *       no preference has been chosen);
- *   2 = the best known fixed-quality single-audio source across providers;
- *   3 = everything else, including multilingual lanes that lack the preference.
+ *   0 = selected-language, manifest-measured multi-language with a real quality ladder;
+ *   1 = a real quality ladder in the selected language (or any language without a preference);
+ *   2 = selected-language multi-language without a real quality ladder;
+ *   3 = the best known fixed-quality single-audio source across providers;
+ *   4 = everything else, including multilingual lanes that lack the preference.
  */
 export function playbackOptionTier(option: PlaybackPriorityOption, preferredLang?: string | null): number {
   const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
-  const languageMatches = !hasPreferredLanguage || playbackLanguageTier(option, preferredLang) < 2;
-  if (isMeasuredMultiLanguageOption(option) && languageMatches) return 0;
-  if (hasRealQualityLadder(option) && languageMatches) return 1;
-  if (playbackQualityRank(option) > 0 && isSingleAudioOption(option)) return 2;
-  return 3;
+  const languageTier = hasPreferredLanguage ? playbackLanguageTier(option, preferredLang) : 0;
+  const languageMatches = !hasPreferredLanguage || languageTier < 2;
+  const measuredLanguageMatches = !hasPreferredLanguage || languageTier === 0;
+  const multiLanguage = isMeasuredMultiLanguageOption(option);
+  const qualityLadder = hasRealQualityLadder(option);
+
+  if (multiLanguage && qualityLadder && measuredLanguageMatches) return 0;
+  if (qualityLadder && languageMatches) return 1;
+  if (multiLanguage && measuredLanguageMatches) return 2;
+  if (playbackQualityRank(option) > 0 && isSingleAudioOption(option)) return 3;
+  return 4;
 }
 
 /** Measured language match outranks a provider-reported source-level choice. */
@@ -107,10 +113,11 @@ export function playbackLanguageTier(option: PlaybackPriorityOption, preferredLa
 }
 
 /**
- * Shared source order: selected-language multi-audio first, then a requested-
- * language ABR ladder, then fixed-quality single-audio and fallbacks. When a
- * language is selected, Source 1 is kept last among options that can carry it;
- * it remains ahead of unrelated-language fallbacks if it is the only match.
+ * Shared source order: a selected-language multi-language source with a real
+ * quality ladder first, a selected-language quality ladder second, then a
+ * selected-language multi-language source without a ladder. Fixed-quality and
+ * unrelated fallbacks follow. Source 1 stays last among matching-language
+ * options, but ahead of unrelated-language fallbacks when it is the only match.
  */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
@@ -134,7 +141,7 @@ export function comparePlaybackOptionPriority(
   if (tierDiff) return tierDiff;
   const qualityDiff = playbackQualityRank(b) - playbackQualityRank(a);
   const languageDiff = playbackLanguageTier(a, preferredLang) - playbackLanguageTier(b, preferredLang);
-  return tierA === 2 ? qualityDiff || languageDiff : languageDiff || qualityDiff;
+  return tierA === 3 ? qualityDiff || languageDiff : languageDiff || qualityDiff;
 }
 
 function isAudioDiscoveryHint(candidate: RawStreamCandidate): boolean {
@@ -375,8 +382,9 @@ export function selectPlaybackCandidates(
     sourceId: entry.adapter.id,
   });
   // Correctness and liveness precede presentation priority. With a selected
-  // language, measured matches rank first: multi-audio, then its ABR ladder,
-  // then fixed-quality choices; unmatched language layouts remain fallbacks.
+  // language, a measured multi-language ladder ranks first, a selected-language
+  // ladder second, and measured multi-language without a ladder third; fixed
+  // quality and unmatched language layouts remain lower-priority choices.
   single.sort((a, b) =>
     Number(b.alive) - Number(a.alive) ||
     a.tier - b.tier ||
