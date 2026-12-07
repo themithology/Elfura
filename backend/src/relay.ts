@@ -1629,11 +1629,12 @@ export async function handleStreamRelay(
       return;
     }
 
-    // Nxsha can advertise an MP4 row whose CDN answers with a generic Matroska
-    // MIME type. When the sealed Source 3 MP4 ticket requests byte zero, sniff a
-    // small prefix and correct only a confirmed ISO-BMFF/WebM response. This is
-    // a bounded streaming pass-through: bytes and Range headers are preserved.
-    const source3ContainerMime = /^(?:video\/mkv|video\/x-matroska|application\/mkv|application\/x-matroska|application\/matroska|application\/octet-stream)$/i.test(ct.split(';', 1)[0].trim());
+    // Nxsha can advertise an MP4 row whose CDN serves Matroska, WebM, or a
+    // generic MIME type. For a Source 3 MP4 ticket at byte zero, sniff a small
+    // prefix, correct confirmed ISO-BMFF/WebM types, and reject real Matroska
+    // instead of streaming a container Chromium cannot decode. Bytes and Range
+    // headers are otherwise preserved through a bounded streaming pass-through.
+    const source3ContainerMime = /^(?:video\/mp4|video\/mkv|video\/x-matroska|application\/mkv|application\/x-matroska|application\/matroska|application\/octet-stream)$/i.test(ct.split(';', 1)[0].trim());
     const startsAtZero = !req.headers.range || /^bytes=0-/i.test(req.headers.range);
     if (ticket.k === 'a' && fallbackReferer && req.method !== 'HEAD' && upstreamRes.body && source3ContainerMime && startsAtZero) {
       const reader = upstreamRes.body.getReader();
@@ -1651,6 +1652,19 @@ export async function handleStreamRelay(
         sampledBytes += sample.byteLength;
       }
       const mediaKind = sniffMediaBytes(Buffer.concat(sampleParts.map(part => Buffer.from(part)), sampledBytes));
+      const declaredMatroska = /^(?:video\/mkv|video\/x-matroska|application\/mkv|application\/x-matroska|application\/matroska)$/i
+        .test(ct.split(';', 1)[0].trim());
+      if (mediaKind === 'matroska' ||
+          (declaredMatroska && mediaKind !== 'mp4' && mediaKind !== 'webm')) {
+        await reader.cancel().catch(() => {});
+        setCloudflareCache(res, 'no-store');
+        res.writeHead(415, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(JSON.stringify({ ok: false, error: 'upstream container is not browser-playable' }));
+        return;
+      }
       const outContentType = mediaKind === 'mp4'
         ? 'video/mp4'
         : mediaKind === 'webm'

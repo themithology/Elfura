@@ -200,10 +200,10 @@ try {
     rf: siteReferer,
   });
   const matroskaResponse = await get(matroskaTicket, { headers: { range: 'bytes=0-1023' } });
-  assert.equal(matroskaResponse.status, 206);
-  assert.equal(matroskaResponse.headers.get('content-type'), 'video/x-matroska',
-    'the relay does not relabel a genuine Matroska container as MP4');
-  await matroskaResponse.arrayBuffer();
+  assert.equal(matroskaResponse.status, 415,
+    'the Source 3 MP4 relay rejects a genuine Matroska payload instead of sending an unsupported file');
+  assert.equal(matroskaResponse.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.match(await matroskaResponse.text(), /not browser-playable/);
 
   const webmTicket = sealStreamTicket(secret, {
     u: mislabeledWebmUrl,

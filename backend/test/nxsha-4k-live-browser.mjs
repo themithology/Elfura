@@ -505,9 +505,11 @@ try {
           if (!attempt.success) {
             const mediaError = attempt.finalState?.mediaEvents?.find(event =>
               event.id === candidate.id && event.kind === 'video:error');
+            const rejectedContainer = attempt.relayResponses.some(response => response.status === 415);
             const matroskaResponse = attempt.relayResponses.some(response =>
-              response.contentType === 'video/x-matroska' || response.contentType === 'application/x-matroska');
-            if (mediaError && matroskaResponse) attempt.failure = 'unsupported-matroska-container';
+              response.contentType === 'video/mkv' || response.contentType === 'video/x-matroska' ||
+              response.contentType === 'application/x-matroska');
+            if (rejectedContainer || (mediaError && matroskaResponse)) attempt.failure = 'unsupported-matroska-container';
             else if (mediaError) attempt.failure = `media-error-${mediaError.errorCode ?? 'unknown'}`;
           }
           activeCandidateId = null;
