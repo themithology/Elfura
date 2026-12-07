@@ -1,0 +1,127 @@
+name: Squid Game S1E1 live source/language comparison
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/squid-game-live-audit.yml'
+      - 'backend/test/squid-game-live-browser-audit.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: squid-game-s1e1-live-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: compare live sources and actual player selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+
+      - name: Resolve and relay-test every active source without lang preference
+        continue-on-error: true
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: live-audit-only-not-a-production-secret
+          ELFURA_SELF_TEST: '0'
+          ELFURA_CITADEL_ENABLED: '1'
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          ELFURA_NXSHA_ENABLED: '1'
+          ELFURA_VIDLY_ENABLED: '1'
+          ELFURA_ANIMESALT_ENABLED: '1'
+          ELFURA_VIDSYNC_R2_ENABLED: '1'
+          ELFURA_RESOLVE_BUDGET_MS: '9000'
+          ELFURA_VERIFY_BREADTH: '72'
+          ELFURA_MIN_ADAPTER_PROBES: '3'
+          ELFURA_MAX_ADAPTER_PROBES: '16'
+          RESOLVE_TIMEOUT_MS: '15000'
+          TMDB_TIMEOUT_MS: '8000'
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          RELAY_MODE: full
+          OPENSUBTITLES_ENABLED: '0'
+          ROXY_DATA_DIR: ${{ runner.temp }}/squid-game-source-no-lang-${{ github.run_id }}
+          AUDIT_TYPE: tv
+          AUDIT_TMDB: '93405'
+          AUDIT_TITLE: Squid Game S1E1
+          AUDIT_SEASON: '1'
+          AUDIT_EPISODE: '1'
+          AUDIT_SOURCES: source-1,source-2,source-3,source-4,source-5,source-6,combined
+          AUDIT_MAX_RESOLVE_MS: '30000'
+          AUDIT_REQUIRE_ALL_OPTIONS: '0'
+          AUDIT_REQUIRE_MULTI_LANG: '0'
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/squid-game-sources-no-lang-${{ github.run_id }}.json
+        run: node backend/test/live-sources.mjs
+
+      - name: Resolve and relay-test every active source with lang=hi
+        continue-on-error: true
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: live-audit-only-not-a-production-secret
+          ELFURA_SELF_TEST: '0'
+          ELFURA_CITADEL_ENABLED: '1'
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          ELFURA_NXSHA_ENABLED: '1'
+          ELFURA_VIDLY_ENABLED: '1'
+          ELFURA_ANIMESALT_ENABLED: '1'
+          ELFURA_VIDSYNC_R2_ENABLED: '1'
+          ELFURA_RESOLVE_BUDGET_MS: '9000'
+          ELFURA_VERIFY_BREADTH: '72'
+          ELFURA_MIN_ADAPTER_PROBES: '3'
+          ELFURA_MAX_ADAPTER_PROBES: '16'
+          RESOLVE_TIMEOUT_MS: '15000'
+          TMDB_TIMEOUT_MS: '8000'
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          RELAY_MODE: full
+          OPENSUBTITLES_ENABLED: '0'
+          ROXY_DATA_DIR: ${{ runner.temp }}/squid-game-source-hi-${{ github.run_id }}
+          AUDIT_TYPE: tv
+          AUDIT_TMDB: '93405'
+          AUDIT_TITLE: Squid Game S1E1
+          AUDIT_SEASON: '1'
+          AUDIT_EPISODE: '1'
+          AUDIT_SOURCES: source-1,source-2,source-3,source-4,source-5,source-6,combined
+          AUDIT_LANG: hi
+          AUDIT_MAX_RESOLVE_MS: '30000'
+          AUDIT_REQUIRE_ALL_OPTIONS: '0'
+          AUDIT_REQUIRE_MULTI_LANG: '0'
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/squid-game-sources-hi-${{ github.run_id }}.json
+        run: node backend/test/live-sources.mjs
+
+      - name: Compare actual player startup with and without URL language selection
+        continue-on-error: true
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: live-audit-only-not-a-production-secret
+          ELFURA_SELF_TEST: '0'
+          ELFURA_CITADEL_ENABLED: '1'
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          ELFURA_NXSHA_ENABLED: '1'
+          ELFURA_VIDLY_ENABLED: '1'
+          ELFURA_ANIMESALT_ENABLED: '1'
+          ELFURA_VIDSYNC_R2_ENABLED: '1'
+          RESOLVE_TIMEOUT_MS: '18000'
+          TMDB_TIMEOUT_MS: '8000'
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          RELAY_MODE: full
+          OPENSUBTITLES_ENABLED: '0'
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/squid-game-player-comparison-${{ github.run_id }}.json
+        run: node backend/test/squid-game-live-browser-audit.mjs
+
+      - name: Upload sanitized source, relay, and browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: squid-game-s1e1-live-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/squid-game-*.json
+          if-no-files-found: warn
+          retention-days: 14
