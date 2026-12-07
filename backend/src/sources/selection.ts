@@ -19,6 +19,7 @@ export const MAX_SINGLE_TRACK_FALLBACKS = MAX_LISTED_SOURCES;
 export const MAX_SEPARATE_DUBS = 24;
 
 export interface PlaybackPriorityOption {
+  sourceId?: string;
   audioLang?: string;
   availableAudioLangs?: string[];
   reportedAudioLangs?: string[];
@@ -78,17 +79,17 @@ function isSingleAudioOption(option: PlaybackPriorityOption): boolean {
 
 /**
  * Priority class for a playback source:
- *   0 = manifest-measured multi-language;
+ *   0 = manifest-measured multi-language that carries the selected language;
  *   1 = a real quality ladder in the selected language (or any language when
  *       no preference has been chosen);
  *   2 = the best known fixed-quality single-audio source across providers;
- *   3 = everything else.
+ *   3 = everything else, including multilingual lanes that lack the preference.
  */
 export function playbackOptionTier(option: PlaybackPriorityOption, preferredLang?: string | null): number {
-  if (isMeasuredMultiLanguageOption(option)) return 0;
   const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
-  if (hasRealQualityLadder(option) &&
-      (!hasPreferredLanguage || playbackLanguageTier(option, preferredLang) < 2)) return 1;
+  const languageMatches = !hasPreferredLanguage || playbackLanguageTier(option, preferredLang) < 2;
+  if (isMeasuredMultiLanguageOption(option) && languageMatches) return 0;
+  if (hasRealQualityLadder(option) && languageMatches) return 1;
   if (playbackQualityRank(option) > 0 && isSingleAudioOption(option)) return 2;
   return 3;
 }
@@ -106,16 +107,27 @@ export function playbackLanguageTier(option: PlaybackPriorityOption, preferredLa
 }
 
 /**
- * Shared source order: multilingual first, then a requested-language ABR
- * ladder, then the best fixed-quality single-audio lane, and finally fallbacks.
- * Language is a tie-break inside the first/second/fallback classes; quality is
- * deliberately primary inside the global fixed-quality single-audio class.
+ * Shared source order: selected-language multi-audio first, then a requested-
+ * language ABR ladder, then fixed-quality single-audio and fallbacks. When a
+ * language is selected, Source 1 is kept last among options that can carry it;
+ * it remains ahead of unrelated-language fallbacks if it is the only match.
  */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
   b: PlaybackPriorityOption,
   preferredLang?: string | null,
 ): number {
+  const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
+  if (hasPreferredLanguage) {
+    const languageTierA = playbackLanguageTier(a, preferredLang);
+    const languageTierB = playbackLanguageTier(b, preferredLang);
+    // Keep Source 1 available as a fallback when it is the only matching lane,
+    // but place every other selected-language option ahead of it.
+    if (languageTierA < 2 && languageTierB < 2) {
+      const sourceOneDiff = Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
+      if (sourceOneDiff) return sourceOneDiff;
+    }
+  }
   const tierA = playbackOptionTier(a, preferredLang);
   const tierB = playbackOptionTier(b, preferredLang);
   const tierDiff = tierA - tierB;
@@ -358,13 +370,17 @@ export function selectPlaybackCandidates(
     });
   }
   const preferred = preferredLang ? normalizeLang(preferredLang).code : null;
-  // Correctness and liveness precede presentation priority. Within those hard
-  // gates the hierarchy is manifest-measured multi-language, an ABR ladder in
-  // the selected language, best fixed-quality single-audio lane, then fallbacks.
+  const priorityOption = (entry: CandidateEntry): PlaybackPriorityOption => ({
+    ...entry.candidate,
+    sourceId: entry.adapter.id,
+  });
+  // Correctness and liveness precede presentation priority. With a selected
+  // language, measured matches rank first: multi-audio, then its ABR ladder,
+  // then fixed-quality choices; unmatched language layouts remain fallbacks.
   single.sort((a, b) =>
     Number(b.alive) - Number(a.alive) ||
     a.tier - b.tier ||
-    comparePlaybackOptionPriority(a.candidate, b.candidate, preferred) ||
+    comparePlaybackOptionPriority(priorityOption(a), priorityOption(b), preferred) ||
     a.latency - b.latency ||
     a.order - b.order,
   );
@@ -447,7 +463,7 @@ export function selectPlaybackCandidates(
   finalEntries.sort((a, b) =>
     Number(!evidenceOf(a)?.alive) - Number(!evidenceOf(b)?.alive) ||
     correctnessTier(a) - correctnessTier(b) ||
-    comparePlaybackOptionPriority(a.candidate, b.candidate, preferred) ||
+    comparePlaybackOptionPriority(priorityOption(a), priorityOption(b), preferred) ||
     latencyOf(a) - latencyOf(b) ||
     (stableOrder.get(a) ?? 0) - (stableOrder.get(b) ?? 0),
   );

@@ -1156,10 +1156,10 @@ export class SourceRegistry {
             }
         }
         // Reachability and title correctness remain hard gates. Within those,
-        // measured multi-language comes first, then a real quality ladder in the
-        // selected language, the best fixed-quality single-audio source across
-        // providers, and finally fallbacks. Provider reports never become
-        // measured multi-audio tracks or ABR ladders.
+        // selected-language multi-audio comes first, then a real quality ladder
+        // in that language, fixed-quality single-audio sources, and finally
+        // unrelated fallbacks. Source 1 stays last among matching language
+        // options; provider reports never become measured tracks or ABR ladders.
         const preferredSortLanguage = params.preferredLang && normalizeLang(params.preferredLang).code !== 'und'
             ? params.preferredLang
             : null;

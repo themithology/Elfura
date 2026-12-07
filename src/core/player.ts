@@ -1608,6 +1608,16 @@ export class ElfuraPlayer {
     if (runtimeDiff) return runtimeDiff;
 
     const lang = canonLang(preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? '');
+    if (lang !== 'und') {
+      const languageTierA = this.selectedLanguageTier(a, lang);
+      const languageTierB = this.selectedLanguageTier(b, lang);
+      // Keep Source 1 as a last-resort choice within the selected-language
+      // hierarchy, but don't let it displace it when it's the only language match.
+      if (languageTierA < 2 && languageTierB < 2) {
+        const sourceOneDiff = Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
+        if (sourceOneDiff) return sourceOneDiff;
+      }
+    }
     const priorityTierA = this.sourcePriorityTier(a, lang);
     const priorityTierB = this.sourcePriorityTier(b, lang);
     const tierDiff = priorityTierA - priorityTierB;
