@@ -297,7 +297,7 @@ try {
  },null,{timeout:15000,polling:100});
  const qualityPicker=await page.locator('.elf-quality-settings .elf-menu-item').allTextContents();
  for(const quality of ['90p','180p','270p']) assert(qualityPicker.some(text=>text.includes(quality)),`${quality} must be a visible quality-menu choice`);
- await page.locator('.elf-quality-settings .elf-menu-item').filter({hasText:'180p'}).click();
+ await page.locator('.elf-quality-settings').getByRole('button',{name:'180p',exact:true}).click();
  step='manual quality selection';
  await page.waitForFunction(()=>window.__elfura.player.getState().qualityMode==='180',null,{timeout:15000,polling:100});
  assert.match(await page.locator('.elf-quality-trigger').getAttribute('aria-label'),/180p/,
@@ -515,7 +515,7 @@ try {
  const selectedLateSource=page.locator('.elf-source-settings .elf-source-option[aria-pressed="true"]');
  assert.equal(await selectedLateSource.getAttribute('data-source-option-id'),lateUpgradeCandidate.id,
   'the Sources picker marks the actually playing multilingual/ABR source as selected');
- await page.locator('.elf-quality-settings .elf-menu-item').filter({hasText:'180p'}).click();
+ await page.locator('.elf-quality-settings').getByRole('button',{name:'180p',exact:true}).click();
  await page.waitForFunction(expectedId=>{
   const p=window.__elfura?.player;
   const selected=p?.getQualityLevels?.().find(level=>level.id===p.hls?.currentLevel);
