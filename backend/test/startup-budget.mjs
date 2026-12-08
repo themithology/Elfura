@@ -47,6 +47,48 @@ try {
  assert(boundedAnime?.sources.some(source=>source.sourceId==='fixture-fast'));
  assert(boundedAnime?.pendingSources.includes('fixture-anime-stuck'));
  assert(boundedAnimeMs<2300,`A stuck anime trait held the fast response for ${boundedAnimeMs}ms`);
+
+ // A preferred-language request gets the previous 1.5 s join window so a
+ // matching multilingual source that is just behind the fast fallback can be
+ // measured and ranked before first playback.
+ const hlsMaster=`#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",LANGUAGE="en",URI="audio-en.m3u8",DEFAULT=YES,AUTOSELECT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Hindi",LANGUAGE="hi",URI="audio-hi.m3u8",DEFAULT=NO,AUTOSELECT=YES
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,AUDIO="audio"
+video-1080.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,AUDIO="audio"
+video-720.m3u8
+`;
+ const hlsMedia=`#EXTM3U
+#EXT-X-TARGETDURATION:10
+#EXTINF:10,
+segment.ts
+#EXT-X-ENDLIST
+`;
+ const preferred={key:'preferred-hindi',url:'https://cdn.example.org/preferred/master.m3u8',type:'hls',quality:'auto',rank:0};
+ globalThis.fetch=async input=>{
+  const url=String(input);
+  if(url.endsWith('/preferred/master.m3u8'))return new Response(hlsMaster,{status:200,headers:{'content-type':'application/vnd.apple.mpegurl'}});
+  if(url.startsWith('https://cdn.example.org/preferred/')&&url.endsWith('.m3u8'))return new Response(hlsMedia,{status:200,headers:{'content-type':'application/vnd.apple.mpegurl'}});
+  if(url.startsWith('https://cdn.example.org/'))return new Response(new Uint8Array(2048),{status:206,headers:{'content-type':'video/mp4'}});
+  return never();
+ };
+ reg=new SourceRegistry(cfg);reg.adapters=[
+  fake('fixture-fast-language',async()=>({candidates:[good]})),
+  fake('fixture-preferred-language',async()=>{await new Promise(resolve=>setTimeout(resolve,1200));return{candidates:[preferred]};}),
+  fake('fixture-stalled-language',never),
+ ];
+ start=Date.now();
+ const preferredFirst=await reg.resolvePlayback({type:'movie',tmdbId:'999008',preferredLang:'hi'});
+ const preferredJoinMs=Date.now()-start;
+ assert.equal(preferredFirst?.primary?.sourceId,'fixture-preferred-language',
+  `The Hindi multi-audio source should join the requested-language first wave: ${JSON.stringify(preferredFirst?.sources?.slice(0,2))}`);
+ assert.equal(preferredFirst.primary.multiAudio,true,'The matching HLS manifest must be measured as multi-audio');
+ assert.deepEqual([...preferredFirst.primary.availableAudioLangs].sort(),['en','hi']);
+ assert.ok(new Set(preferredFirst.primary.qualityLadder).size>1,'The preferred source must keep its measured quality ladder');
+ assert(preferredFirst.pendingSources.includes('fixture-stalled-language'),'the extra language grace must not wait for a hung provider');
+ assert(preferredJoinMs<3000,`Preferred-language source waited too long to join: ${preferredJoinMs}ms`);
+
  // The first playable lane should return after the shorter join window. A
  // source still resolving at that point must remain pending, then appear via the
  // existing late-wave path rather than being dropped or delaying first playback.
@@ -75,5 +117,5 @@ try {
  const late=await reg.resolvePlayback({type:'movie',tmdbId:'999005',late:true});
  assert(late?.sources.some(source=>source.sourceId==='fixture-slow'),'the early late-wave poll recovers the source after it completes');
 
- console.log(`✓ Startup budget: fixture fast ${fastMs}ms, no sources ${failMs}ms, stalled verification ${probeMs}ms, current registry ${newSourcesMs}ms, anime join ${traitMs}ms (hung ${boundedAnimeMs}ms), first ${fairMs}ms then late source recovered.`);
+ console.log(`✓ Startup budget: fixture fast ${fastMs}ms, no sources ${failMs}ms, stalled verification ${probeMs}ms, current registry ${newSourcesMs}ms, anime join ${traitMs}ms (hung ${boundedAnimeMs}ms), Hindi-priority join ${preferredJoinMs}ms, first ${fairMs}ms then late source recovered.`);
 }finally{globalThis.fetch=original;clearInterval(keepAlive)}

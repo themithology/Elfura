@@ -35,10 +35,10 @@ const MAX_ADAPTER_CACHE_ENTRIES = 1024;
 const ADAPTER_CACHE_TTL_MS = 4 * 60_000;
 /** Small collection grace; slow sources are returned by the existing late-wave path. */
 const EARLY_GRACE_MS = 150;
-/** Give concurrent adapters 1.0 s to join the first playable wave before returning it.
- * Slower providers remain discoverable through the early late-wave poll, so the
- * first playable response no longer waits for the full source board to settle. */
+/** Default first-wave join: return a verified fallback without waiting for the full source board. */
 const MIN_JOIN_MS = 1_000;
+/** Preserve the previous 1.5 s join when a viewer explicitly requests an audio language. */
+const PREFERRED_LANGUAGE_JOIN_MS = 1_500;
 /** Total trait-gated first-wave window for a quick AnimeSalt result to join a fallback. */
 const ANIME_FIRST_WAVE_JOIN_MS = 1_800;
 /** Floor for one probe window; an inconclusive lane stays available as fallback. */
@@ -531,6 +531,11 @@ export class SourceRegistry {
         const requestedAdapter = singleSource ? this.adapters.find(adapter => adapter.id === params.sourceId) : null;
         const requestedDiscoveryMs = Number(requestedAdapter?.discoveryTimeoutMs ?? 0);
         const hasAniListRouteHint = Boolean(params.anilistId || params.anilistEpisode !== undefined);
+        const hasPreferredAudioLanguage = typeof params.preferredLang === 'string' &&
+            params.preferredLang.trim().length > 0 && normalizeLang(params.preferredLang).code !== 'und';
+        // Spend only the previous 500 ms of join headroom on a language-hinted
+        // request, where a matching multi-audio source can change what is useful.
+        const firstWaveJoinMs = hasPreferredAudioLanguage ? PREFERRED_LANGUAGE_JOIN_MS : MIN_JOIN_MS;
         // Only an operator switch removes a source here. A source that has failed
         // every time for a week is still asked, because nothing here may decide on
         // its own that a provider is finished — that judgment belongs to the person
@@ -549,7 +554,7 @@ export class SourceRegistry {
         );
         const deadline = resolveStartedAt +
             (lateOnly ? 2_200 : singleSource ? singleSourceBudgetMs : hasAniListRouteHint ? 7_000 : resolveBudgetMs());
-        // Fairness window for the adapter race (see EARLY_GRACE_MS / MIN_JOIN_MS).
+        // Fairness window for the adapter race (see EARLY_GRACE_MS / firstWaveJoinMs).
         const remaining = () => Math.max(0, deadline - Date.now());
         const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
         this.lastEmptyReason = null;
@@ -743,10 +748,10 @@ export class SourceRegistry {
                     firstWithCandidatesDone = true;
                     if (activeAdapters.length > 1 && doneCount + 1 < activeAdapters.length) {
                         // Never let the fastest source decide the window for everyone else:
-                        // wait out a minimum join period, then a short grace, so a source
-                        // that needs ~2 s is not cut because another answered in 700 ms.
+                        // wait out the request-specific join period, then a short grace, so
+                        // a source is not cut just because another answered quickly.
                         const elapsed = Date.now() - resolveStartedAt;
-                        const grace = Math.max(EARLY_GRACE_MS, MIN_JOIN_MS - elapsed);
+                        const grace = Math.max(EARLY_GRACE_MS, firstWaveJoinMs - elapsed);
                         lagTimer = setTimeout(() => earlyRelease?.(), grace);
                     }
                 }
