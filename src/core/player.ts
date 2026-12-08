@@ -476,6 +476,10 @@ export class ElfuraPlayer {
   private lateSourceUpgradePending = false;
   private lateSourceUpgradeDeferredAt = 0;
   private lateSourceUpgradeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A listed but unverified better lane is preflighted without touching playback. */
+  private lateSourceUpgradeProbeInFlight = false;
+  private lateSourceUpgradeProbeSeq = 0;
+  private lateSourceUpgradeProbeRetryAfter = new Map<string, number>();
   private audioSelectionInFlight = 0;
   private currentSource: SourceOption | null = null;
   // A manual server choice is a group preference: try its sibling options before
@@ -664,6 +668,7 @@ export class ElfuraPlayer {
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
     this.clearLateSourceUpgradeInFlight();
+    this.clearLateSourceUpgradeProbe();
     this.resolveGeneration++;
     this.resolveAbort?.abort();
     this.resolveAbort = null;
@@ -766,6 +771,7 @@ export class ElfuraPlayer {
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
     this.clearLateSourceUpgradeInFlight();
+    this.clearLateSourceUpgradeProbe();
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
     this.manualSourceGroup = opt.sourceId;
@@ -1017,9 +1023,39 @@ export class ElfuraPlayer {
     this.lateSourceUpgradeLoadSeq = 0;
   }
 
+  private clearLateSourceUpgradeProbe(): void {
+    this.lateSourceUpgradeProbeSeq = (this.lateSourceUpgradeProbeSeq ?? 0) + 1;
+    this.lateSourceUpgradeProbeInFlight = false;
+    (this.lateSourceUpgradeProbeRetryAfter ??= new Map()).clear();
+  }
+
+  /** Playback itself is positive liveness evidence for the active lane. */
+  private markSourceLivenessVerified(option: SourceOption): void {
+    const targets = new Set<SourceOption>([option]);
+    for (const source of this.sources) {
+      if (source.id === option.id || (option.fingerprint && source.fingerprint === option.fingerprint)) {
+        targets.add(source);
+      }
+    }
+    if (this.currentSource &&
+        (this.currentSource.id === option.id ||
+          (option.fingerprint && this.currentSource.fingerprint === option.fingerprint))) {
+      targets.add(this.currentSource);
+    }
+    let changed = false;
+    for (const target of targets) {
+      if (target.livenessUnverified) {
+        delete target.livenessUnverified;
+        changed = true;
+      }
+    }
+    if (changed) this.emit('sourcesUpdated', this.sources);
+  }
+
   /**
    * In Auto mode, promote playback whenever a better verified source becomes
-   * available. Keep the selected language and any explicit provider preference;
+   * available, preflighting promising unverified rows off-stream first. Keep the
+   * selected language and any explicit provider preference;
    * promotions are monotonic by source priority and can repeat when stronger
    * evidence arrives after an earlier switch. Wait for each promoted source to
    * play before starting another switch, and briefly wait on known pending
@@ -1040,7 +1076,7 @@ export class ElfuraPlayer {
       this.clearLateSourceUpgradeWait();
       return;
     }
-    if (this.lateSourceUpgradeInFlight) {
+    if (this.lateSourceUpgradeInFlight || this.lateSourceUpgradeProbeInFlight) {
       this.lateSourceUpgradePending = true;
       return;
     }
@@ -1083,20 +1119,34 @@ export class ElfuraPlayer {
     // that family (or the configured source), never silently hop elsewhere.
     const requiredSource = this.manualSourceGroup ??
       (this.input.config.source ? String(this.input.config.source) : null);
+    const now = Date.now();
+    const probeKey = (candidate: SourceOption) => `${candidate.id}\n${candidate.url}`;
+    // Liveness-unverified rows can still carry measured capability metadata.
+    // Compare their capability as if verified, but only admit them when the
+    // browser can preflight the same-origin/backend-owned stream first.
+    const rankCandidate = (candidate: SourceOption): SourceOption => candidate.livenessUnverified
+      ? { ...candidate, livenessUnverified: false }
+      : candidate;
     const best = this.sources
       .filter(candidate =>
         candidate.id !== current.id &&
         candidate.url !== current.url &&
         !(candidate.fingerprint && current.fingerprint && candidate.fingerprint === current.fingerprint) &&
         !this.isCandidateFailed(candidate) &&
-        !candidate.livenessUnverified &&
         !candidate.animeUnverified &&
+        (!candidate.livenessUnverified || (
+          this.canPreProbeViaFetch(candidate) &&
+          (this.lateSourceUpgradeProbeRetryAfter.get(probeKey(candidate)) ?? 0) <= now
+        )) &&
         (!requiredSource || candidate.sourceId === requiredSource) &&
         (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!)) &&
         this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang) &&
-        this.compareSourcePriority(candidate, current, preferredLang) < 0,
+        this.compareSourcePriority(rankCandidate(candidate), current, preferredLang) < 0,
       )
-      .sort((a, b) => this.compareSourcePriority(a, b, preferredLang))[0];
+      .sort((a, b) =>
+        Number(Boolean(a.livenessUnverified)) - Number(Boolean(b.livenessUnverified)) ||
+        this.compareSourcePriority(rankCandidate(a), rankCandidate(b), preferredLang),
+      )[0];
 
     if (!best) {
       this.lateSourceUpgradePending = false;
@@ -1124,12 +1174,74 @@ export class ElfuraPlayer {
 
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
+    if (best.livenessUnverified) {
+      this.preflightLateSourceUpgrade(best, preferredLang);
+      return;
+    }
     this.lateSourceUpgradeInFlight = true;
     this.lateSourceUpgradeLoadSeq = 0;
     this.attemptPulseAt = Date.now();
     void this.activateSourceOption(best, true).catch(() => {
       this.clearLateSourceUpgradeInFlight();
       if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+    });
+  }
+
+  /** Verify a promising unverified candidate off-stream before it can replace playback. */
+  private preflightLateSourceUpgrade(option: SourceOption, preferredLang: string | null): void {
+    const probeSeq = ++this.lateSourceUpgradeProbeSeq;
+    const resolveGeneration = this.resolveGeneration;
+    const episodeGeneration = this.episodeGeneration;
+    const key = `${option.id}\n${option.url}`;
+    this.lateSourceUpgradeProbeInFlight = true;
+    this.lateSourceUpgradePending = false;
+    this.attemptPulseAt = Date.now();
+
+    const stillCurrent = () => !this.destroyed &&
+      this.lateSourceUpgradeProbeSeq === probeSeq &&
+      this.resolveGeneration === resolveGeneration &&
+      this.episodeGeneration === episodeGeneration;
+    const stillListed = () => this.sources.some(source =>
+      source.id === option.id && source.url === option.url &&
+      (!option.fingerprint || source.fingerprint === option.fingerprint),
+    );
+    const deferRetry = () => this.lateSourceUpgradeProbeRetryAfter.set(key, Date.now() + 15_000);
+
+    void this.probeCandidateViaFetch(
+      option,
+      preferredLang && canonLang(preferredLang) !== 'und' ? canonLang(preferredLang) : null,
+      new AbortController().signal,
+      3_500,
+      true,
+    ).then(result => {
+      if (!stillCurrent()) return;
+      if (!stillListed() || this.isCandidateFailed(option)) {
+        this.lateSourceUpgradePending = true;
+        return;
+      }
+      if (result.ok && !option.animeUnverified) {
+        this.lateSourceUpgradeProbeRetryAfter.delete(key);
+        this.markSourceLivenessVerified(option);
+        this.lateSourceUpgradePending = true;
+      } else if (result.loadFailed) {
+        this.lateSourceUpgradeProbeRetryAfter.delete(key);
+        this.markCandidateFailed(option);
+        this.emit('sourcesUpdated', this.sources);
+        this.lateSourceUpgradePending = true;
+      } else {
+        // A timeout or language mismatch is inconclusive, not proof of death.
+        // Keep the current source and retry after a cooldown if new evidence arrives.
+        deferRetry();
+      }
+    }).catch(() => {
+      if (stillCurrent()) deferRetry();
+    }).finally(() => {
+      if (!stillCurrent()) return;
+      this.lateSourceUpgradeProbeInFlight = false;
+      if (this.lateSourceUpgradePending) {
+        this.lateSourceUpgradePending = false;
+        this.maybeUpgradeToBetterLateSource();
+      }
     });
   }
 
@@ -2093,6 +2205,7 @@ export class ElfuraPlayer {
   private async resolveFromBackend(): Promise<void> {
     const cfg = this.input.config;
     if (!cfg.tmdb || this.destroyed) return;
+    this.clearLateSourceUpgradeProbe();
     this.manualSourceGroup = null;
     this.resolveAbort?.abort();
     const controller = new AbortController();
@@ -3770,6 +3883,7 @@ export class ElfuraPlayer {
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
     this.clearLateSourceUpgradeInFlight();
+    this.clearLateSourceUpgradeProbe();
 
     // An episode is a new timeline. Stop the old source and invalidate every
     // outstanding resolver, audio race, queued seek restore and prewarm before
@@ -3951,6 +4065,7 @@ export class ElfuraPlayer {
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
     this.clearLateSourceUpgradeInFlight();
+    this.clearLateSourceUpgradeProbe();
     this.resolveGeneration++;
     this.resolveAbort?.abort();
     this.resolveAbort = null;
@@ -5093,6 +5208,7 @@ export class ElfuraPlayer {
       if (this.lateSourceUpgradeInFlight && this.lateSourceUpgradeLoadSeq === this.engineLoadSeq) {
         this.clearLateSourceUpgradeInFlight();
       }
+      if (this.currentSource) this.markSourceLivenessVerified(this.currentSource);
       // Sources may already be present in the initial response (and no later
       // hydration event is guaranteed), so evaluate the available choices once
       // playback is healthy as well as when a late wave arrives.

@@ -99,6 +99,9 @@ Object.assign(player, {
   lateSourceUpgradePending: false,
   lateSourceUpgradeDeferredAt: 0,
   lateSourceUpgradeTimer: null,
+  lateSourceUpgradeProbeInFlight: false,
+  lateSourceUpgradeProbeSeq: 0,
+  lateSourceUpgradeProbeRetryAfter: new Map(),
   codecSupportCache: new Map(),
   exhaustedRecoveryAttempted: false,
   exhaustedRecoveryInFlight: false,
@@ -230,22 +233,58 @@ try {
   assert.equal(player.currentSource?.id, active720.id);
   assert.equal(loadCalls.length, 0, 'manual quality mode keeps the selected stream in place');
 
-  // A raw high-quality claim is not enough: a candidate still needs verified
-  // liveness and reliable quality evidence before it can replace playback.
+  // An unverified capability row cannot displace healthy playback unless the
+  // browser can inspect its own-origin/backend-owned manifest first.
   player.qualityMode = 'auto';
-  player.sources = [active720, {
+  const unverified2160 = {
     ...later2160,
     id: 'unverified-2160',
     sourceId: 'source-4',
     url: '/api/v1/stream?id=unverified-2160',
     fingerprint: 'fp-unverified-2160',
     livenessUnverified: true,
-  }];
+  };
+  player.sources = [active720, unverified2160];
+  player.currentSource = active720;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.canPreProbeViaFetch = () => false;
   loadCalls.length = 0;
   mediaListeners.get('playing')();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(player.currentSource?.id, active720.id);
-  assert.equal(loadCalls.length, 0, 'an unverified high-quality source is not promoted');
+  assert.equal(loadCalls.length, 0, 'an unverified cross-origin candidate is not activated blindly');
+
+  // If the candidate can be safely preflighted, a positive manifest response
+  // verifies it and automatically promotes playback while preserving position.
+  const preflight2160 = { ...unverified2160, id: 'preflight-2160', url: '/api/v1/stream?id=preflight-2160', fingerprint: 'fp-preflight-2160' };
+  player.sources = [active720, preflight2160];
+  player.currentSource = active720;
+  player.canPreProbeViaFetch = () => true;
+  let preflightCalls = 0;
+  player.probeCandidateViaFetch = async (option, _targetLang, _signal, _timeoutMs, applyMetadata) => {
+    preflightCalls += 1;
+    assert.equal(option.id, preflight2160.id);
+    assert.equal(applyMetadata, true, 'the preflight records any fresh manifest evidence');
+    return { ok: true, loadFailed: false, rttMs: 1 };
+  };
+  loadCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(preflightCalls, 1, 'the unverified best candidate is checked off-stream exactly once');
+  assert.equal(preflight2160.livenessUnverified, undefined, 'a positive browser preflight upgrades the liveness evidence');
+  assert.equal(player.currentSource?.id, preflight2160.id, 'verified higher-priority playback replaces the single-quality source');
+  assert.equal(loadCalls.length, 1);
+  assert.equal(loadCalls[0].startHint, 418, 'preflight and promotion preserve the viewer position');
+
+  player.currentSource = active720;
+  player.sources = [active720];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.lateSourceUpgradeProbeRetryAfter.clear();
 
   player.sources = [active720, {
     ...later2160,

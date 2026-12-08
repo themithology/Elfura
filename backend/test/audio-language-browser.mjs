@@ -26,6 +26,7 @@ const nxshaClaim={id:'source-3:claim',sourceId:'source-3',label:'Source 3 · 108
 const nxshaVerified={id:'source-3:verified',sourceId:'source-3-verified',label:'Source 3 · Multi-Audio · 1080P #4',type:'hls',url:'/fixture/multi.m3u8',quality:'1080p',qualityOptions:3,qualityLadder:[270,180,90],multiAudio:true,availableAudioLangs:['en','ja'],audioTracks:[],subtitles:[]};
 const fixedQualitySource={id:'fixture-quality:1',sourceId:'fixture-quality',label:'Fixture · Fixed quality source',type:'hls',url:'/fixture/en.m3u8',quality:'720p',qualityOptions:4,audioTracks:[],subtitles:[]};
 const manifestSource={id:'fixture-multi:1',sourceId:'fixture-multi',label:'Fixture · Manifest Multi-Audio',type:'hls',url:'/fixture/multi.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],availableAudioLangs:['en','ja'],multiAudio:true,fingerprint:'manifest-multi-fixture',audioTracks:[],subtitles:[]};
+const lateUpgradeCandidate={...manifestSource,id:'fixture-late-upgrade:1',sourceId:'source-3',label:'Fixture · Late Multi-Audio + ABR',url:'/fixture/late-upgrade.m3u8',fingerprint:'late-upgrade-fixture',livenessUnverified:true};
 const priorityHindiMultiAudio={id:'fixture-priority-multi-audio:1',sourceId:'fixture-priority-multi-audio',label:'Fixture · Hindi Multi-Audio',type:'hls',url:'/fixture/priority-hindi-multi-audio.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],availableAudioLangs:['en','hi'],multiAudio:true,fingerprint:'priority-hindi-multi-audio',audioTracks:[],subtitles:[]};
 const priorityHindiMultiQuality={id:'fixture-priority-multi-quality:1',sourceId:'fixture-priority-multi-quality',label:'Fixture · Hindi Multi-Quality',type:'hls',url:'/fixture/priority-hindi-multi-quality.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],audioLang:'hi',availableAudioLangs:['hi'],fingerprint:'priority-hindi-multi-quality',audioTracks:[],subtitles:[]};
 const priorityHindiFixed={id:'fixture-priority-fixed-hindi:1',sourceId:'fixture-priority-fixed-hindi',label:'Fixture · Fixed Hindi 2160p',type:'hls',url:'/fixture/fixed-hi.m3u8',quality:'2160p',qualityOptions:1,audioLang:'hi',availableAudioLangs:['hi'],fingerprint:'priority-fixed-hindi',audioTracks:[],subtitles:[]};
@@ -68,6 +69,25 @@ let releaseUnmeasuredDashManifest=()=>{};
 let markUnmeasuredDashManifestRequested=()=>{};
 const unmeasuredDashManifestRequested=new Promise(resolve=>{markUnmeasuredDashManifestRequested=resolve;});
 const unmeasuredDashManifestGate=new Promise(resolve=>{releaseUnmeasuredDashManifest=resolve;});
+let releaseLateUpgradeSourceWave=()=>{};
+let markLateUpgradeSourceWaveRequested=()=>{};
+const lateUpgradeSourceWaveRequested=new Promise(resolve=>{markLateUpgradeSourceWaveRequested=resolve;});
+const lateUpgradeSourceWaveGate=new Promise(resolve=>{releaseLateUpgradeSourceWave=resolve;});
+let releaseLateUpgradeManifest=()=>{};
+let markLateUpgradeManifestRequested=()=>{};
+const lateUpgradeManifestRequested=new Promise(resolve=>{markLateUpgradeManifestRequested=resolve;});
+const lateUpgradeManifestGate=new Promise(resolve=>{releaseLateUpgradeManifest=resolve;});
+const waitForSignal=async(signal,message)=>{
+ let timeout;
+ try{
+  await Promise.race([
+   signal,
+   new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error(message)),15000);}),
+  ]);
+ }finally{if(timeout)clearTimeout(timeout);}
+};
+const waitForLateUpgradeSourceWave=()=>waitForSignal(lateUpgradeSourceWaveRequested,'automatic upgrade never discovered the late source wave');
+const waitForLateUpgradeManifestRequest=()=>waitForSignal(lateUpgradeManifestRequested,'automatic upgrade never preflighted the late candidate');
 const waitForMetadataProbeRequests=async()=>{
  let timeout;
  try{
@@ -97,6 +117,11 @@ try {
    markUnmeasuredDashManifestRequested();
    await unmeasuredDashManifestGate;
    return route.fulfill({status:200,contentType:'application/dash+xml',body:multiMasterMpd});
+  }
+  if(file==='late-upgrade.m3u8'){
+   markLateUpgradeManifestRequested();
+   await lateUpgradeManifestGate;
+   return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:multiMasterManifest});
   }
   if(file==='multi.m3u8')return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:multiMasterManifest});
   if(file==='priority-hindi-multi-audio.m3u8')return route.fulfill({status:200,contentType:'application/vnd.apple.mpegurl',body:priorityHindiMultiAudioManifest});
@@ -412,6 +437,104 @@ try {
  const multiQualityStartupRequests=requests.slice(requestStart);
  assert(multiQualityStartupRequests.includes('priority-hindi-multi-quality.m3u8')&&multiQualityStartupRequests.includes('priority-ladder-audio-hi.m3u8')&&multiQualityStartupRequests.includes('audio-hi.ts'),
   'startup fetched the Hindi ABR source and its actual Hindi audio media');
- console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker,hindiMultiAudioStartup,hindiMultiQualityStartup,multiAudioStartupRequests,multiQualityStartupRequests}));
+
+ // Reproduce the reported active-playback failure: start on a playable,
+ // single-quality lane, discover a better multilingual/ABR row in a late wave,
+ // then verify it off-stream before actually promoting and exposing the new
+ // engine's audio tracks and quality menu.
+ step='late automatic multi-audio/ABR promotion';
+ await page.evaluate(()=>localStorage.clear());
+ await page.unroute('**/api/v1/playback**');
+ const lateUpgradeInitialPayload={json:{ok:true,primary:fixedQualitySource,sources:[fixedQualitySource],sourceGroups:[],pendingSources:['source-3'],media:{type:'tv',tmdbId:'46260',season:1,episode:7}}};
+ const lateUpgradeWavePayload={json:{ok:true,sources:[lateUpgradeCandidate],sourceGroups:[],pendingSources:[]}};
+ await page.route('**/api/v1/playback**',async route=>{
+  const url=new URL(route.request().url());
+  if(url.searchParams.get('late')==='1'){
+   markLateUpgradeSourceWaveRequested();
+   await lateUpgradeSourceWaveGate;
+   return route.fulfill(lateUpgradeWavePayload);
+  }
+  return route.fulfill(lateUpgradeInitialPayload);
+ });
+ await page.goto(`${base}/embed/tv/46260/1/7?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>{
+  const p=window.__elfura?.player;
+  return p?.currentSource?.id==='fixture-quality:1'&&p.video?.readyState>=2&&p.video.currentTime>0.5&&!p.video.paused;
+ },null,{timeout:20000,polling:100});
+ await waitForLateUpgradeSourceWave();
+ const beforeLateSource=await page.evaluate(()=>{
+  const p=window.__elfura.player;
+  return {activeSource:p.currentSource?.id,candidateListed:p.getSources().some(source=>source.id==='fixture-late-upgrade:1'),time:p.video.currentTime,playing:!p.video.paused};
+ });
+ assert.equal(beforeLateSource.activeSource,'fixture-quality:1','the initial single-quality fallback remains active until the late wave arrives');
+ assert.equal(beforeLateSource.candidateListed,false,'the better source is not present in the initial playback response');
+ assert.equal(beforeLateSource.playing,true,'the fallback is healthy before late source discovery');
+ releaseLateUpgradeSourceWave();
+ await waitForLateUpgradeManifestRequest();
+ const duringLateUpgradeProbe=await page.evaluate(()=>{
+  const p=window.__elfura.player;
+  const candidate=p.getSources().find(source=>source.id==='fixture-late-upgrade:1');
+  return {activeSource:p.currentSource?.id,candidateUnverified:candidate?.livenessUnverified===true,time:p.video.currentTime,playing:!p.video.paused};
+ });
+ assert.equal(duringLateUpgradeProbe.activeSource,'fixture-quality:1','the safe single-quality stream stays active while the late candidate is verified');
+ assert.equal(duringLateUpgradeProbe.candidateUnverified,true,'the late candidate is genuinely liveness-unverified before preflight');
+ assert.equal(duringLateUpgradeProbe.playing,true,'off-stream preflight does not pause healthy playback');
+ releaseLateUpgradeManifest();
+ await page.waitForFunction(({expectedId,beforeTime})=>{
+  const p=window.__elfura?.player;
+  const levels=p?.getQualityLevels?.().map(level=>level.height).filter(height=>height>0)??[];
+  const tracks=p?.hls?.audioTracks??[];
+  const video=p?.video;
+  return p?.currentSource?.id===expectedId&&
+   p.currentSource?.livenessUnverified!==true&&
+   new Set(levels).size===3&&
+   tracks.some(track=>track.lang==='en')&&tracks.some(track=>track.lang==='ja')&&
+   video?.readyState>=2&&video.videoWidth>0&&video.currentTime>beforeTime+0.2&&
+   video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
+ },{expectedId:lateUpgradeCandidate.id,beforeTime:duringLateUpgradeProbe.time},{timeout:30000,polling:100});
+ const lateUpgradeActive=await page.evaluate(()=>{
+  const p=window.__elfura.player;
+  return {
+   sourceId:p.currentSource?.id,
+   multiAudio:p.currentSource?.multiAudio===true,
+   livenessUnverified:p.currentSource?.livenessUnverified===true,
+   audioTracks:(p.hls?.audioTracks??[]).map(track=>track.lang).sort(),
+   qualityHeights:[...new Set(p.getQualityLevels().map(level=>level.height).filter(height=>height>0))].sort((a,b)=>a-b),
+   currentTime:p.video.currentTime,
+   decodedFrames:p.video.getVideoPlaybackQuality().totalVideoFrames,
+   playing:!p.video.paused,
+  };
+ });
+ assert.equal(lateUpgradeActive.sourceId,lateUpgradeCandidate.id,'the player must actually activate the higher-priority candidate');
+ assert.equal(lateUpgradeActive.multiAudio,true,'active playback must come from the measured multi-language source');
+ assert.equal(lateUpgradeActive.livenessUnverified,false,'a successful preflight clears the stale liveness warning');
+ assert.deepEqual(lateUpgradeActive.audioTracks,['en','ja'],'the active HLS engine—not only the Sources row—exposes both tracks');
+ assert.deepEqual(lateUpgradeActive.qualityHeights,[90,180,270],'the active HLS engine exposes all measured quality levels');
+ assert(lateUpgradeActive.playing&&lateUpgradeActive.currentTime>duringLateUpgradeProbe.time&&lateUpgradeActive.decodedFrames>0,
+  'the promoted source decodes and advances playback from the saved position');
+ await page.locator('.elf-quality-trigger').evaluate(button=>button.click());
+ await page.waitForSelector('.elf-panel[data-mode="quality"][data-open="true"]');
+ const lateQualityOptions=await page.locator('.elf-quality-settings .elf-menu-item').allTextContents();
+ for(const height of ['90p','180p','270p']) assert(lateQualityOptions.some(text=>text.includes(height)),`active source quality menu must include ${height}`);
+ const selectedLateSource=page.locator('.elf-source-settings .elf-source-option[aria-pressed="true"]');
+ assert.equal(await selectedLateSource.getAttribute('data-source-option-id'),lateUpgradeCandidate.id,
+  'the Sources picker marks the actually playing multilingual/ABR source as selected');
+ await page.locator('.elf-quality-settings .elf-menu-item').filter({hasText:'180p'}).click();
+ await page.waitForFunction(expectedId=>{
+  const p=window.__elfura?.player;
+  const selected=p?.getQualityLevels?.().find(level=>level.id===p.hls?.currentLevel);
+  return p?.currentSource?.id===expectedId&&p.getState().qualityMode==='180'&&selected?.height===180;
+ },lateUpgradeCandidate.id,{timeout:15000,polling:100});
+ const lateQualitySelection=await page.evaluate(()=>{
+  const p=window.__elfura.player;
+  return {sourceId:p.currentSource?.id,mode:p.getState().qualityMode,selectedHeight:p.getQualityLevels().find(level=>level.id===p.hls?.currentLevel)?.height??null};
+ });
+ assert.deepEqual(lateQualitySelection,{sourceId:lateUpgradeCandidate.id,mode:'180',selectedHeight:180},
+  'a menu choice controls the active promoted HLS source, not the old single-quality lane');
+ const lateUpgradeRequests=requests.slice(-20);
+ assert(lateUpgradeRequests.includes('late-upgrade.m3u8')&&lateUpgradeRequests.includes('video-90.m3u8')&&lateUpgradeRequests.includes('audio-en.m3u8'),
+  'preflight and playback actually fetch the promoted source manifest and its rendition playlists');
+ const lateUpgrade={duringLateUpgradeProbe,lateUpgradeActive,lateQualityOptions,lateQualitySelection,lateUpgradeRequests};
+ console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker,hindiMultiAudioStartup,hindiMultiQualityStartup,multiAudioStartupRequests,multiQualityStartupRequests,lateUpgrade}));
 }catch(e){const state=await page?.evaluate(()=>{const p=window.__elfura?.player;return {source:p?.currentSource?.id,tracks:p?.getAudioTracks(),audio:p?.getState().audioLang,ready:p?.video?.readyState,qualityMode:p?.getState().qualityMode,effectiveHeight:p?.getState().effectiveHeight,qualityLevels:p?.getQualityLevels().map(level=>({id:level.id,height:level.height})),qualityMenu:[...document.querySelectorAll('.elf-quality-settings .elf-menu-item')].map(item=>item.textContent?.trim())}}).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
-finally{releaseUnmeasuredManifest();releaseUnmeasuredDashManifest();await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}
+finally{releaseUnmeasuredManifest();releaseUnmeasuredDashManifest();releaseLateUpgradeSourceWave();releaseLateUpgradeManifest();await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

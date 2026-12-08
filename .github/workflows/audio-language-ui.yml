@@ -13,6 +13,7 @@ on:
       - 'backend/test/audio-language*'
       - 'backend/test/player-audio-retry.mjs'
       - 'backend/test/player-audio-autoswitch.mjs'
+      - 'backend/test/player-late-source-upgrade.mjs'
       - 'backend/test/source-priority.mjs'
       - 'backend/test/nxsha-elfura-browser.mjs'
       - 'src/core/audio.ts'
@@ -39,6 +40,7 @@ jobs:
       - run: node backend/test/audio-evidence-provenance.mjs
       - run: node backend/test/player-audio-retry.mjs
       - run: node backend/test/player-audio-autoswitch.mjs
+      - run: node backend/test/player-late-source-upgrade.mjs
       - run: node backend/test/source-priority.mjs
       - run: node --experimental-strip-types backend/test/audio-language-ui.mjs
       - run: node backend/test/fixture-anime-priority.mjs
