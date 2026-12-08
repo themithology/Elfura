@@ -470,8 +470,9 @@ export class ElfuraPlayer {
   private sourceGroups: string[] = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
   private pendingSourceGroups: string[] = [];
   private lateHydrationToken = 0;
-  /** At most one automatic quality/source upgrade per title episode. */
-  private lateSourceUpgradeUsed = false;
+  /** Do not start another promotion until the current automatic source is playing. */
+  private lateSourceUpgradeInFlight = false;
+  private lateSourceUpgradeLoadSeq = 0;
   private lateSourceUpgradePending = false;
   private lateSourceUpgradeDeferredAt = 0;
   private lateSourceUpgradeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -662,6 +663,7 @@ export class ElfuraPlayer {
     if (this.destroyed) return;
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
+    this.clearLateSourceUpgradeInFlight();
     this.resolveGeneration++;
     this.resolveAbort?.abort();
     this.resolveAbort = null;
@@ -761,6 +763,9 @@ export class ElfuraPlayer {
     if (!opt) return false;
     this.audioSearchSeq++;
     this.activeProbe = null;
+    this.lateSourceUpgradePending = false;
+    this.clearLateSourceUpgradeWait();
+    this.clearLateSourceUpgradeInFlight();
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
     this.manualSourceGroup = opt.sourceId;
@@ -1007,16 +1012,23 @@ export class ElfuraPlayer {
     this.lateSourceUpgradeDeferredAt = 0;
   }
 
+  private clearLateSourceUpgradeInFlight(): void {
+    this.lateSourceUpgradeInFlight = false;
+    this.lateSourceUpgradeLoadSeq = 0;
+  }
+
   /**
-   * In Auto mode, replace the active source at most once per episode when a
-   * better verified candidate is available. Keep the selected language and any
-   * explicit provider preference. If other groups are still resolving, briefly
-   * wait so the one switch can target the best candidate already in flight.
+   * In Auto mode, promote playback whenever a better verified source becomes
+   * available. Keep the selected language and any explicit provider preference;
+   * promotions are monotonic by source priority and can repeat when stronger
+   * evidence arrives after an earlier switch. Wait for each promoted source to
+   * play before starting another switch, and briefly wait on known pending
+   * groups so one promotion targets the best candidate already in flight.
    * This ranks sources only; HLS/DASH still choose a sustainable rendition and
    * retain their normal player-size/bitrate limits.
    */
   private maybeUpgradeToBetterLateSource(): void {
-    if (this.lateSourceUpgradeUsed || this.destroyed) {
+    if (this.destroyed) {
       this.lateSourceUpgradePending = false;
       this.clearLateSourceUpgradeWait();
       return;
@@ -1026,6 +1038,10 @@ export class ElfuraPlayer {
       // behind the viewer's back.
       this.lateSourceUpgradePending = false;
       this.clearLateSourceUpgradeWait();
+      return;
+    }
+    if (this.lateSourceUpgradeInFlight) {
+      this.lateSourceUpgradePending = true;
       return;
     }
     if ((this.audioSelectionInFlight ?? 0) > 0 || this.activeProbe || this.exhaustedRecoveryInFlight) {
@@ -1108,9 +1124,13 @@ export class ElfuraPlayer {
 
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
-    this.lateSourceUpgradeUsed = true;
+    this.lateSourceUpgradeInFlight = true;
+    this.lateSourceUpgradeLoadSeq = 0;
     this.attemptPulseAt = Date.now();
-    void this.activateSourceOption(best, true);
+    void this.activateSourceOption(best, true).catch(() => {
+      this.clearLateSourceUpgradeInFlight();
+      if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+    });
   }
 
   /** Poll bounded wave snapshots without interrupting the current stream. Modern
@@ -1907,6 +1927,7 @@ export class ElfuraPlayer {
             }
             if (this.recordSourceManifestMetadata(option, result.metadata)) {
               this.emit('sourcesUpdated', this.sources);
+              this.maybeUpgradeToBetterLateSource();
             }
           } catch {
             // Optional metadata enrichment must never disrupt playback.
@@ -2457,6 +2478,7 @@ export class ElfuraPlayer {
     // between an abrupt reload and a seamless resume.
     await this.load(opt.url, engineHint, prevTime > 0.5 ? prevTime : undefined);
     if (this.destroyed || episodeGeneration !== this.episodeGeneration || loadSeq !== this.engineLoadSeq) return;
+    if (this.lateSourceUpgradeInFlight) this.lateSourceUpgradeLoadSeq = loadSeq;
 
     if (prevTime > 0.5) {
       const restore = () => {
@@ -3745,9 +3767,9 @@ export class ElfuraPlayer {
     const nextAniListEpisode = this.anilistEpisodeForTarget(season, episode);
     const pre = this.prewarmedNext;
     const generation = ++this.episodeGeneration;
-    this.lateSourceUpgradeUsed = false;
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
+    this.clearLateSourceUpgradeInFlight();
 
     // An episode is a new timeline. Stop the old source and invalidate every
     // outstanding resolver, audio race, queued seek restore and prewarm before
@@ -3928,6 +3950,7 @@ export class ElfuraPlayer {
     this.destroyed = true;
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
+    this.clearLateSourceUpgradeInFlight();
     this.resolveGeneration++;
     this.resolveAbort?.abort();
     this.resolveAbort = null;
@@ -4761,6 +4784,7 @@ export class ElfuraPlayer {
    * showing the unavailable-language notice and falling back.
    */
   private failover(): void {
+    this.clearLateSourceUpgradeInFlight();
     if (this.sources.length > 1) {
       if (this.currentSource) this.markCandidateFailed(this.currentSource);
 
@@ -5063,6 +5087,12 @@ export class ElfuraPlayer {
     v.addEventListener('playing', () => {
       this.clearStartupWatchdog();
       this.emit('buffered', {});
+      // A better source must prove it can play before we consider another
+      // promotion. The engine sequence prevents a stale event from the previous
+      // source from releasing that guard.
+      if (this.lateSourceUpgradeInFlight && this.lateSourceUpgradeLoadSeq === this.engineLoadSeq) {
+        this.clearLateSourceUpgradeInFlight();
+      }
       // Sources may already be present in the initial response (and no later
       // hydration event is guaranteed), so evaluate the available choices once
       // playback is healthy as well as when a late wave arrives.

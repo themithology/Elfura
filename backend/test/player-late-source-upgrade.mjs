@@ -24,7 +24,7 @@ globalThis.window = {
   location: { href: 'https://player.example/embed.html' },
 };
 
-const lane = (id, sourceId, quality, qualityLadder) => ({
+const lane = (id, sourceId, quality, qualityLadder, extra = {}) => ({
   id,
   sourceId,
   label: `${sourceId} · ${quality}`,
@@ -35,6 +35,7 @@ const lane = (id, sourceId, quality, qualityLadder) => ({
   fingerprint: `fp-${id}`,
   audioTracks: [],
   subtitles: [],
+  ...extra,
 });
 
 const active720 = lane('active-720', 'source-1', '720p');
@@ -43,6 +44,7 @@ const later2160 = lane('later-2160', 'source-3', '2160p', [2160, 1080]);
 
 const emitted = [];
 const loadCalls = [];
+const mediaListeners = new Map();
 const video = {
   currentTime: 418,
   duration: 7_200,
@@ -52,8 +54,8 @@ const video = {
   muted: false,
   volume: 1,
   playbackRate: 1,
-  addEventListener() {},
-  removeEventListener() {},
+  addEventListener(type, listener) { mediaListeners.set(type, listener); },
+  removeEventListener(type) { mediaListeners.delete(type); },
   removeAttribute() {},
   load() {},
   async play() { this.paused = false; },
@@ -92,7 +94,8 @@ Object.assign(player, {
   sourceGroups: ['source-1', 'source-2', 'source-3'],
   pendingSourceGroups: ['source-2'],
   lateHydrationToken: 0,
-  lateSourceUpgradeUsed: false,
+  lateSourceUpgradeInFlight: false,
+  lateSourceUpgradeLoadSeq: 0,
   lateSourceUpgradePending: false,
   lateSourceUpgradeDeferredAt: 0,
   lateSourceUpgradeTimer: null,
@@ -125,6 +128,14 @@ Object.assign(player, {
   async load(url, typeHint, startHint) {
     loadCalls.push({ url, typeHint, startHint });
     this.engineLoadSeq += 1;
+    const loadSeq = this.engineLoadSeq;
+    if (this.lateSourceUpgradeInFlight) {
+      setImmediate(() => {
+        if (this.engineLoadSeq !== loadSeq) return;
+        this.video.readyState = 4;
+        mediaListeners.get('playing')?.();
+      });
+    }
   },
 });
 
@@ -152,8 +163,12 @@ globalThis.fetch = async (rawUrl) => {
   }
   throw new Error(`unexpected late wave ${wave}`);
 };
+const hadDocument = Object.hasOwn(globalThis, 'document');
+const originalDocument = globalThis.document;
+globalThis.document = { addEventListener() {} };
 
 try {
+  player.bindMediaEvents();
   player.scheduleLateSourceHydration((option) => option);
   // The first wave arrives after 800 ms; its pending group causes the second
   // wave 1.6 s later. Give both bounded requests time to settle.
@@ -164,25 +179,35 @@ try {
   assert.ok(player.sources.some((source) => source.id === later2160.id), 'the later, better lane must be merged');
   assert.equal(player.currentSource?.id, later2160.id,
     'the best verified lane from the pending source wave should become active');
-  assert.equal(player.lateSourceUpgradeUsed, true, 'the episode upgrade guard must be consumed');
-  assert.equal(loadCalls.length, 1, 'only one automatic source re-attach may occur in an episode');
+  assert.equal(loadCalls.length, 1, 'the best candidate from pending source waves is attached once');
   assert.equal(loadCalls[0].url, later2160.url);
-  assert.equal(loadCalls[0].startHint, 418, 'the one automatic switch must resume at the saved playhead');
+  assert.equal(loadCalls[0].startHint, 418, 'the automatic switch must resume at the saved playhead');
   assert.equal(video.currentTime, 418, 'the viewer position must remain unchanged');
   assert.equal(emitted.filter((entry) => entry.event === 'sourceChange').length, 1);
   assert.equal(emitted.find((entry) => entry.event === 'sourceChange')?.payload?.manual, false);
 
+  // A still-better combined source arriving after the first successful switch
+  // must be allowed to promote again, above a quality-only source.
+  const lateCombined = lane('late-combined', 'source-4', 'auto', [2160, 1080], {
+    multiAudio: true,
+    availableAudioLangs: ['en', 'ja'],
+  });
+  player.sources.push(lateCombined);
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.video.readyState = 4;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, lateCombined.id,
+    'a combined multilingual/adaptive source arriving later outranks the already playing quality-only source');
+  assert.equal(loadCalls.length, 2, 'a later higher-priority source may trigger another safe promotion');
+  assert.equal(loadCalls[1].startHint, 418, 'a second promotion still preserves the original playhead');
+
   // A source already present in the initial list is considered when playback
   // becomes healthy, even if no source-hydration update happens afterwards.
-  const hadDocument = Object.hasOwn(globalThis, 'document');
-  const originalDocument = globalThis.document;
-  const mediaListeners = new Map();
-  video.addEventListener = (type, listener) => mediaListeners.set(type, listener);
-  globalThis.document = { addEventListener() {} };
   player.sources = [active720, later2160];
   player.currentSource = active720;
   player.pendingSourceGroups = [];
-  player.lateSourceUpgradeUsed = false;
   player.lateSourceUpgradePending = false;
   player.qualityMode = 'auto';
   player.shell.dataset.buffering = 'false';
@@ -190,7 +215,6 @@ try {
   video.ended = false;
   video.currentTime = 418;
   loadCalls.length = 0;
-  player.bindMediaEvents();
   mediaListeners.get('playing')();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(player.currentSource?.id, later2160.id,
@@ -199,7 +223,6 @@ try {
 
   // An explicit rendition choice must not be overridden by source ranking.
   player.currentSource = active720;
-  player.lateSourceUpgradeUsed = false;
   player.qualityMode = '720';
   loadCalls.length = 0;
   mediaListeners.get('playing')();
@@ -210,7 +233,6 @@ try {
   // A raw high-quality claim is not enough: a candidate still needs verified
   // liveness and reliable quality evidence before it can replace playback.
   player.qualityMode = 'auto';
-  player.lateSourceUpgradeUsed = false;
   player.sources = [active720, {
     ...later2160,
     id: 'unverified-2160',
@@ -239,11 +261,59 @@ try {
   assert.equal(player.currentSource?.id, active720.id);
   assert.equal(loadCalls.length, 0, 'unreliable quality labels do not trigger an automatic upgrade');
 
+  // A measured multi-language-only option also outranks a fixed single-quality
+  // stream, even after an earlier source upgrade in this episode.
+  const multilingualOnly = lane('late-multilingual-only', 'source-5', 'auto', undefined, {
+    type: 'hls',
+    multiAudio: true,
+    availableAudioLangs: ['en', 'ja'],
+  });
+  player.sources = [active720, multilingualOnly];
+  player.currentSource = active720;
+  player.currentAudio = null;
+  player.desiredAudioLang = null;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.qualityMode = 'auto';
+  player.video.readyState = 4;
+  loadCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, multilingualOnly.id,
+    'a multi-language-only source outranks a fixed-quality source without a requested language');
+  assert.equal(loadCalls.length, 1, 'promotion is not capped after the first source switch');
+
+  // Manifest metadata discovered after startup must re-rank and promote a
+  // source that was initially indistinguishable from another single-quality lane.
+  const measuredLater = lane('metadata-later', 'source-6', '720p', undefined, { type: 'hls' });
+  player.sources = [active720, measuredLater];
+  player.currentSource = active720;
+  player.currentAudio = null;
+  player.desiredAudioLang = null;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.qualityMode = 'auto';
+  player.video.readyState = 4;
+  player.sourceMetadataProbeKeys = new Set();
+  player.canPreProbeViaFetch = () => true;
+  player.probeCandidateViaFetch = async () => ({
+    metadata: { audioLangs: ['en', 'ja'], qualityLadder: [1080, 720], qualityOptions: 2 },
+  });
+  loadCalls.length = 0;
+  player.scheduleSourceMetadataHydration(0);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(measuredLater.multiAudio, true, 'background manifest inspection measures the extra audio languages');
+  assert.deepEqual(measuredLater.qualityLadder, [1080, 720]);
+  assert.equal(player.currentSource?.id, measuredLater.id,
+    'new multi-language/multi-quality evidence can promote a source after startup');
+  assert.equal(loadCalls.length, 1);
+
   if (hadDocument) globalThis.document = originalDocument;
   else delete globalThis.document;
 
-  // A genuinely new TV episode resets the one-shot guard, but selecting the
-  // current episode again does not constitute a new playback episode.
+  // A genuinely new TV episode clears a stale in-flight promotion, but
+  // selecting the current episode again does not reset playback state.
   Object.assign(player, {
     resolveAbort: null,
     prewarmedNext: null,
@@ -260,13 +330,24 @@ try {
   player.input.config.mediaType = 'tv';
   player.input.config.season = 1;
   player.input.config.episode = 1;
+  player.lateSourceUpgradeInFlight = true;
+  player.lateSourceUpgradeLoadSeq = 10;
+  player.lateSourceUpgradePending = true;
   await player.loadEpisode(1, 2);
-  assert.equal(player.lateSourceUpgradeUsed, false, 'a new episode gets its own one-shot upgrade');
-  player.lateSourceUpgradeUsed = true;
+  assert.equal(player.lateSourceUpgradeInFlight, false, 'a new episode clears any old source switch lock');
+  assert.equal(player.lateSourceUpgradeLoadSeq, 0);
+  assert.equal(player.lateSourceUpgradePending, false);
+  player.lateSourceUpgradeInFlight = true;
+  player.lateSourceUpgradeLoadSeq = 11;
+  player.lateSourceUpgradePending = true;
   await player.loadEpisode(1, 2);
-  assert.equal(player.lateSourceUpgradeUsed, true, 'same-episode selection must not reset the guard');
+  assert.equal(player.lateSourceUpgradeInFlight, true, 'reselecting the same episode must not clear its active source switch');
+  assert.equal(player.lateSourceUpgradeLoadSeq, 11);
+  assert.equal(player.lateSourceUpgradePending, true);
 
-  console.log('✓ Auto source upgrade waits for the best pending candidate, preserves position, and respects manual quality');
+  console.log('✓ Source auto-upgrade follows capability priority through late waves and metadata, preserves position, and respects manual quality');
 } finally {
   globalThis.fetch = originalFetch;
+  if (hadDocument) globalThis.document = originalDocument;
+  else delete globalThis.document;
 }
