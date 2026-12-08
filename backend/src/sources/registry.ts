@@ -35,10 +35,10 @@ const MAX_ADAPTER_CACHE_ENTRIES = 1024;
 const ADAPTER_CACHE_TTL_MS = 4 * 60_000;
 /** Small collection grace; slow sources are returned by the existing late-wave path. */
 const EARLY_GRACE_MS = 150;
-/** Give concurrent adapters 1.5 s to join the first playable wave before returning it.
- * Pinned by committed acceptance tests: a source answering at ~1.2 s must be in
- * the first response, not relegated to the late wave. */
-const MIN_JOIN_MS = 1_500;
+/** Give concurrent adapters 1.0 s to join the first playable wave before returning it.
+ * Slower providers remain discoverable through the early late-wave poll, so the
+ * first playable response no longer waits for the full source board to settle. */
+const MIN_JOIN_MS = 1_000;
 /** Total trait-gated first-wave window for a quick AnimeSalt result to join a fallback. */
 const ANIME_FIRST_WAVE_JOIN_MS = 1_800;
 /** Floor for one probe window; an inconclusive lane stays available as fallback. */

@@ -1252,11 +1252,11 @@ export class ElfuraPlayer {
   private scheduleLateSourceHydration(resolveOption: (opt: SourceOption) => SourceOption, partialUpdates = false, allowFallback = true): void {
     const token = ++this.lateHydrationToken;
     const cfg = this.input.config;
-    // Poll soon and often: providers are fast, so a source that finished discovery
-    // a moment after the first response must reach the picker within a second —
-    // not at +1.2 s and then not again until +2.6 s. The server memoizes unchanged
-    // waves (10 s TTL, revision-tagged), so denser polls are mostly cache hits.
-    const delays = partialUpdates ? [700, 1_200, 1_600, 2_200, 3_200, 5_000, 7_000, 9_000] : [800, 1_600, 3_000];
+    // Poll early so sources that miss the shortened first-wave join still reach
+    // the picker promptly. The server memoizes unchanged waves (10 s TTL,
+    // revision-tagged) and coalesces concurrent requests, so this earlier first
+    // check does not rebuild the same wave for every viewer.
+    const delays = partialUpdates ? [350, 700, 1_100, 1_600, 2_400, 3_600, 5_500, 7_500] : [400, 1_000, 2_000];
     let lastFailed = false;
     const run = async (attempt: number): Promise<void> => {
       if (token !== this.lateHydrationToken || this.destroyed) return;
