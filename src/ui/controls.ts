@@ -66,7 +66,9 @@ const I = {
   volHigh: solarIcon('volume-loud-bold'),
   volMute: solarIcon('volume-cross-bold'),
   qualityTv: solarIcon('high-definition-bold-duotone'),
-  audioSubsBox: solarIcon('subtitles-bold-duotone'),
+  qualityDisplay: '<svg viewBox="0 0 24 24" fill="none"><rect x="2.2" y="4.2" width="19.6" height="14.8" rx="3.2" stroke="currentColor" stroke-width="2"/><path d="M10 8.2 16.2 11.5 10 14.8V8.2Z" fill="currentColor"/><path d="M9 21h6m-3-2v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  audioHeadphones: '<svg viewBox="0 0 24 24" fill="none"><path d="M3.5 13v-1a8.5 8.5 0 0 1 17 0v1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M4 12.2h2.3c.9 0 1.7.8 1.7 1.7v5c0 .9-.8 1.7-1.7 1.7H5.8c-1 0-1.8-.8-1.8-1.8v-6.6Zm16 0h-2.3c-.9 0-1.7.8-1.7 1.7v5c0 .9.8 1.7 1.7 1.7h.5c1 0 1.8-.8 1.8-1.8v-6.6Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+  closedCaptions: '<svg viewBox="0 0 24 24" fill="none"><rect x="2.4" y="4.4" width="19.2" height="15.2" rx="3.1" stroke="currentColor" stroke-width="1.9"/><text x="12" y="14.8" fill="currentColor" font-family="Arial, sans-serif" font-size="8.2" font-weight="800" letter-spacing="-.5" text-anchor="middle">CC</text></svg>',
   settings: solarIcon('settings-bold'),
   picture: solarIcon('maximize-square-minimalistic-bold-duotone'),
   pip: solarIcon('pip-bold'),
@@ -99,6 +101,19 @@ const I = {
   textFieldDuotone: solarIcon('text-field-bold-duotone'),
   positionDuotone: solarIcon('maximize-square-minimalistic-bold-duotone'),
 };
+
+const SUBTITLE_COLOR_SWATCHES = [
+  { label: 'White', value: '#ffffff' },
+  { label: 'Silver', value: '#d8d8de' },
+  { label: 'Yellow', value: '#ffe147' },
+  { label: 'Cyan', value: '#5bddea' },
+  { label: 'Mint', value: '#7ce6a6' },
+  { label: 'Pink', value: '#f39aa9' },
+] as const;
+const SUBTITLE_DARK_SWATCHES = [
+  { label: 'Black', value: '#000000' },
+  ...SUBTITLE_COLOR_SWATCHES,
+] as const;
 
 const rewindIcon = (direction: 'back' | 'forward', step: number): string => {
   const rewind = {
@@ -445,7 +460,7 @@ export class PlayerUI {
     this.qualityTopBtn.setAttribute('aria-haspopup', 'dialog');
     this.qualityTopBtn.setAttribute('aria-expanded', 'false');
     this.qualityTopBtn.title = 'Quality & Server settings';
-    const qIcon = el('span', 'elf-top-icon', I.qualityTv);
+    const qIcon = el('span', 'elf-top-icon', I.qualityDisplay);
     const qLabel = el('span', 'elf-top-label', 'Quality & Server');
     this.qualitySubText = el('span', 'elf-top-meta', 'Auto');
     this.qualityTopBtn.append(qIcon, qLabel, this.qualitySubText);
@@ -463,7 +478,7 @@ export class PlayerUI {
     this.audioQuickBtn.setAttribute('aria-label', 'Audio: Unknown. Open audio selector');
     this.audioQuickBtn.setAttribute('aria-haspopup', 'dialog');
     this.audioQuickBtn.setAttribute('aria-expanded', 'false');
-    this.audioQuickBtn.innerHTML = `<span class="elf-audio-icon" aria-hidden="true">${I.headphonesDuotone}</span><span class="elf-audio-label">Audio</span><span class="elf-audio-current">Unknown</span>`;
+    this.audioQuickBtn.innerHTML = `<span class="elf-audio-icon" aria-hidden="true">${I.audioHeadphones}</span><span class="elf-audio-label">Audio</span><span class="elf-audio-current">Unknown</span>`;
     this.audioCurrentLabel = this.audioQuickBtn.querySelector('.elf-audio-current') as HTMLElement;
     this.audioQuickBtn.onclick = () => this.togglePanel('tracks', 'audio');
 
@@ -473,7 +488,7 @@ export class PlayerUI {
     this.subtitleQuickBtn.setAttribute('aria-label', 'Subtitles: Off. Open subtitle selector');
     this.subtitleQuickBtn.setAttribute('aria-haspopup', 'dialog');
     this.subtitleQuickBtn.setAttribute('aria-expanded', 'false');
-    this.subtitleQuickBtn.innerHTML = `<span class="elf-audio-icon" aria-hidden="true">${I.subtitlesDuotone}</span><span class="elf-audio-label">Subtitles</span><span class="elf-audio-current">Off</span>`;
+    this.subtitleQuickBtn.innerHTML = `<span class="elf-audio-icon elf-caption-icon" aria-hidden="true">${I.closedCaptions}</span><span class="elf-audio-label">Subtitles</span><span class="elf-audio-current">Off</span>`;
     this.subtitleCurrentLabel = this.subtitleQuickBtn.querySelector('.elf-audio-current') as HTMLElement;
     this.subtitleQuickBtn.onclick = () => this.togglePanel('tracks', 'subtitle-tracks');
 
@@ -2820,16 +2835,64 @@ export class PlayerUI {
     this.panelBody.appendChild(grid);
   }
 
+  private subtitlePreview(style: SubtitleStyle): HTMLElement {
+    const preview = el('div', 'elf-sub-preview');
+    preview.setAttribute('role', 'img');
+    preview.setAttribute('aria-label', 'Subtitle preview: This is how subtitles look');
+    this.previewRenderer = new SubtitleRenderer({ host: preview, baselineHeight: 200 }, style);
+    this.previewRenderer.bindClock(() => 1.5);
+    this.previewRenderer.setCues([
+      {
+        id: 'subtitle-preview',
+        start: 0,
+        end: 9999,
+        spans: [{ text: 'This is how subtitles look' }],
+        text: 'This is how subtitles look',
+      },
+    ]);
+    return preview;
+  }
+
   private renderSubtitles(): void {
     const subtitleStyle = this.player.getSubtitleStyle();
     const appearance = el('section', 'elf-settings-section elf-as-col elf-subtitle-settings');
     appearance.dataset.settingsSection = 'subtitle-style';
-    appearance.appendChild(this.drawerHeading('Appearance', I.subtitlesDuotone));
+    appearance.appendChild(this.subtitlePreview(subtitleStyle));
+
+    const live = (patch: Partial<SubtitleStyle>) => {
+      this.previewRenderer?.setStyle(patch, { silent: true });
+      this.player.setSubtitleStyle(patch);
+    };
     appearance.appendChild(this.slider('Text size', subtitleStyle.fontSizePct, 40, 220, 1, '%', (value) => {
-      this.player.setSubtitleStyle({ fontSizePct: value });
+      live({ fontSizePct: value });
     }));
+    appearance.appendChild(this.color('Colour', subtitleStyle.color, (value) => live({ color: value })));
+    const textEdge = subtitleStyle.outline ? 'outline' : subtitleStyle.shadow ? 'shadow' : 'none';
+    appearance.appendChild(this.segmented(
+      'Text edge',
+      [
+        { value: 'none', label: 'None' },
+        { value: 'shadow', label: 'Shadow' },
+        { value: 'outline', label: 'Outline' },
+      ],
+      textEdge,
+      (value) => live({ outline: value === 'outline', shadow: value === 'shadow' }),
+    ));
+    appearance.appendChild(this.toggle('Bold text', subtitleStyle.fontWeight >= 700, (enabled) => {
+      live({ fontWeight: enabled ? 700 : 500 });
+    }));
+    appearance.appendChild(this.color('Background', subtitleStyle.backgroundColor, (value) => live({ backgroundColor: value }), SUBTITLE_DARK_SWATCHES));
+    appearance.appendChild(this.slider(
+      'Background transparency',
+      opacityToTransparency(subtitleStyle.backgroundOpacity),
+      0,
+      100,
+      1,
+      '%',
+      (value) => live({ backgroundOpacity: transparencyToOpacity(value) }),
+    ));
     appearance.appendChild(this.slider('Vertical position', subtitleStyle.verticalPct, 0, 45, 1, '%', (value) => {
-      this.player.setSubtitleStyle({ verticalPct: value });
+      live({ verticalPct: value });
     }));
 
     const styleBtn = el('button', 'elf-sub-style-link', 'Customize subtitle style') as HTMLButtonElement;
@@ -3005,19 +3068,7 @@ export class PlayerUI {
     };
     this.panelBody.appendChild(back);
 
-    const preview = el('div', 'elf-sub-preview');
-    this.panelBody.appendChild(preview);
-    this.previewRenderer = new SubtitleRenderer({ host: preview, baselineHeight: 200 }, style);
-    this.previewRenderer.bindClock(() => 1.5);
-    this.previewRenderer.setCues([
-      {
-        id: 'p',
-        start: 0,
-        end: 9999,
-        spans: [{ text: 'The quick brown fox' }, { text: '\njumps over the lazy dog', italic: true }],
-        text: 'preview',
-      },
-    ]);
+    this.panelBody.appendChild(this.subtitlePreview(style));
 
     const live = (patch: Partial<SubtitleStyle>) => {
       this.previewRenderer?.setStyle(patch, { silent: true });
@@ -3163,6 +3214,7 @@ export class PlayerUI {
     const input = el('input') as HTMLInputElement;
     input.type = 'checkbox';
     input.checked = value;
+    input.setAttribute('aria-label', label);
     input.onchange = () => onChange(input.checked);
     sw.append(input, el('i'));
     row.appendChild(sw);
@@ -3223,14 +3275,80 @@ export class PlayerUI {
     return wrap;
   }
 
-  private color(label: string, value: string, onChange: (hex: string) => void) {
+  private color(
+    label: string,
+    value: string,
+    onChange: (hex: string) => void,
+    swatches: readonly { label: string; value: string }[] = SUBTITLE_COLOR_SWATCHES,
+  ) {
     const row = el('div', 'elf-color-row');
-    row.appendChild(el('label', '', esc(label)));
-    const input = el('input') as HTMLInputElement;
+    row.appendChild(el('span', 'elf-color-label', esc(label)));
+    const palette = el('div', 'elf-color-swatches');
+    palette.setAttribute('role', 'group');
+    palette.setAttribute('aria-label', `${label} color choices`);
+
+    const normalize = (hex: string) => /^#[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : '#ffffff';
+    const selectedColor = normalize(value);
+    const presetButtons: { button: HTMLButtonElement; color: string }[] = [];
+    for (const swatch of swatches) {
+      const color = normalize(swatch.value);
+      const button = el('button', 'elf-color-swatch') as HTMLButtonElement;
+      button.type = 'button';
+      button.style.setProperty('--elf-swatch-color', color);
+      button.title = `${label}: ${swatch.label}`;
+      button.setAttribute('aria-label', `${label}: ${swatch.label}`);
+      button.setAttribute('aria-pressed', String(color === selectedColor));
+      button.dataset.selected = String(color === selectedColor);
+      button.onclick = () => {
+        setSelected(color);
+        onChange(color);
+      };
+      presetButtons.push({ button, color });
+      palette.appendChild(button);
+    }
+
+    const customWrap = el('span', 'elf-color-custom-wrap');
+    const customButton = el('button', 'elf-color-custom') as HTMLButtonElement;
+    customButton.type = 'button';
+    customButton.innerHTML = '<span aria-hidden="true">+</span>';
+    customButton.title = `${label}: Choose a custom color`;
+    customWrap.appendChild(customButton);
+    const input = el('input', 'elf-color-custom-input') as HTMLInputElement;
     input.type = 'color';
-    input.value = value;
-    input.oninput = () => onChange(input.value);
-    row.appendChild(input);
+    input.value = selectedColor;
+    input.tabIndex = -1;
+    input.setAttribute('aria-hidden', 'true');
+    customWrap.appendChild(input);
+    palette.appendChild(customWrap);
+
+    const setSelected = (rawColor: string) => {
+      const color = normalize(rawColor);
+      const isPreset = presetButtons.some((item) => item.color === color);
+      for (const item of presetButtons) {
+        const selected = item.color === color;
+        item.button.dataset.selected = String(selected);
+        item.button.setAttribute('aria-pressed', String(selected));
+      }
+      customButton.dataset.selected = String(!isPreset);
+      customButton.setAttribute('aria-pressed', String(!isPreset));
+      customButton.setAttribute('aria-label', `${label}: Custom color ${color.toUpperCase()}`);
+      input.value = color;
+    };
+    customButton.onclick = () => {
+      try {
+        const pickerInput = input as HTMLInputElement & { showPicker?: () => void };
+        if (typeof pickerInput.showPicker === 'function') pickerInput.showPicker();
+        else input.click();
+      } catch {
+        input.click();
+      }
+    };
+    input.oninput = () => {
+      setSelected(input.value);
+      onChange(input.value);
+    };
+    setSelected(selectedColor);
+    row.appendChild(palette);
     return row;
   }
 

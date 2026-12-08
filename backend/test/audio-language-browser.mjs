@@ -112,6 +112,10 @@ try {
  assert.match(chromeStatus.quality,/Quality & Server: Auto/,'quality should be visible without opening its menu');
  assert.match(chromeStatus.audio,/Audio: Japanese/,'current audio language should be visible in the player chrome');
  assert.match(chromeStatus.subtitles,/Subtitles: Off/,'current subtitle state should be visible in the player chrome');
+ const chromeIcons=await page.evaluate(()=>({quality:document.querySelector('.elf-quality-trigger .elf-top-icon svg')?.outerHTML??'',audio:document.querySelector('.elf-top .elf-audio-quick:not(.elf-subtitle-quick) .elf-audio-icon svg')?.outerHTML??'',captions:document.querySelector('.elf-subtitle-quick .elf-audio-icon svg')?.outerHTML??''}));
+ assert.match(chromeIcons.quality,/<rect/,'quality uses the TV/play icon from the reference controls');
+ assert.match(chromeIcons.audio,/<path/,'audio uses a dedicated headphone icon');
+ assert(chromeIcons.captions.includes('>CC</text>'),'subtitles use the compact closed-caption badge');
  step='menu';await page.locator('.elf-top .elf-audio-quick:not(.elf-subtitle-quick)').evaluate(button=>button.click());
  const splitColumns=await page.locator('.elf-track-grid').evaluate(grid=>({count:grid.querySelectorAll('.elf-track-column').length,columns:getComputedStyle(grid).gridTemplateColumns,headings:[...grid.querySelectorAll('.elf-col-heading')].map(el=>el.textContent)}));
  assert.equal(await page.locator('.elf-panel-sidebar').evaluate(sidebar=>getComputedStyle(sidebar).display),'none',
@@ -179,6 +183,25 @@ try {
   'the settings sidebar opens a dedicated subtitle appearance and sync page');
  assert.equal(await page.locator('.elf-panel-body [data-settings-section="subtitle-tracks"]').count(),0,
   'subtitle track selection belongs only in the separate quick picker');
+ assert.equal(await page.locator('.elf-sub-preview').count(),1,'subtitle settings show a live preview before the controls');
+ const textColorRow=page.locator('.elf-subtitle-settings .elf-color-row').first();
+ assert.equal(await textColorRow.locator('.elf-color-swatch').count(),6,'text color is a row of designed preset swatches');
+ assert.equal(await textColorRow.locator('.elf-color-custom').count(),1,'custom color is represented by a plus swatch');
+ const hiddenPicker=await textColorRow.locator('.elf-color-custom-input').evaluate(input=>({opacity:getComputedStyle(input).opacity,clipPath:getComputedStyle(input).clipPath,ariaHidden:input.getAttribute('aria-hidden')}));
+ assert.deepEqual(hiddenPicker,{opacity:'0',clipPath:'inset(50%)',ariaHidden:'true'},'the browser color input stays visually hidden behind the custom swatch');
+ await textColorRow.getByRole('button',{name:'Colour: Yellow'}).click();
+ assert.equal(await page.evaluate(()=>window.__elfura.player.getSubtitleStyle().color),'#ffe147','choosing a color swatch updates subtitles immediately');
+ await textColorRow.locator('.elf-color-custom-input').evaluate(input=>{input.value='#5a78e6';input.dispatchEvent(new Event('input',{bubbles:true}));});
+ assert.equal(await page.evaluate(()=>window.__elfura.player.getSubtitleStyle().color),'#5a78e6','custom colors accept arbitrary values outside the preset palette');
+ assert.equal(await textColorRow.locator('.elf-color-custom').getAttribute('aria-pressed'),'true','the plus swatch indicates when a custom color is active');
+ await page.getByRole('button',{name:'None',exact:true}).click();
+ assert.deepEqual(await page.evaluate(()=>{const s=window.__elfura.player.getSubtitleStyle();return {outline:s.outline,shadow:s.shadow}}),{outline:false,shadow:false});
+ await page.getByRole('button',{name:'Outline',exact:true}).click();
+ assert.deepEqual(await page.evaluate(()=>{const s=window.__elfura.player.getSubtitleStyle();return {outline:s.outline,shadow:s.shadow}}),{outline:true,shadow:false});
+ assert.equal(await page.getByRole('checkbox',{name:'Bold text'}).isChecked(),true,'bold state is visible and accessible');
+ await page.locator('.elf-subtitle-settings .elf-switch').click();
+ assert.equal(await page.evaluate(()=>window.__elfura.player.getSubtitleStyle().fontWeight),500,'bold toggle updates live preview styling');
+ await page.evaluate(()=>window.__elfura.player.resetSubtitleStyle());
  for(const setting of ['Text size','Vertical position','Subtitle sync offset'])
   assert.equal(await page.getByRole('slider',{name:setting}).count(),1,`${setting} remains an advanced subtitle setting`);
  await page.locator('.elf-panel-nav-item[aria-label="Playback"]').click();
