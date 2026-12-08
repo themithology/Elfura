@@ -105,12 +105,45 @@ try {
     timeout: 30_000,
   });
 
-  step = 'combined-resolution';
+  step = 'first-source-options';
   await page.waitForFunction(() => window.__elfura?.player?.getSources?.().length > 0, null, {
     timeout: 45_000,
     polling: 100,
   });
-  const resolutionElapsedMs = Date.now() - startedAt;
+  const firstOptionsElapsedMs = Date.now() - startedAt;
+  const firstResponse = await snapshot();
+  assert.ok(firstResponse.options.length > 0, 'the first playback response must contain source options');
+  assert.ok(firstResponse.source, 'the player must activate a source from the first response');
+  assert.equal(firstResponse.source.livenessUnverified, false,
+    'the first response must provide a live-verified playback fallback');
+
+  step = 'first-useful-playback';
+  await page.waitForFunction(() => {
+    const player = window.__elfura?.player;
+    const video = player?.video;
+    return !!player?.currentSource?.id &&
+      video?.videoWidth > 0 && video?.videoHeight > 0 && video.currentTime > 1 &&
+      video.getVideoPlaybackQuality().totalVideoFrames > 0 && !video.paused;
+  }, null, { timeout: 45_000, polling: 100 });
+  const firstPlayback = await snapshot();
+  const firstFrameElapsedMs = Date.now() - startedAt;
+  assert.ok(firstFrameElapsedMs < 25_000,
+    `first verified playback took ${firstFrameElapsedMs}ms (25s limit)`);
+
+  // Partial first waves may contain a verified fallback before a slower
+  // multilingual/quality-rich provider joins. Keep first playback fast, then
+  // require the late-wave path to surface and rank the requested Hindi option.
+  step = 'preferred-hindi-quality-resolution';
+  await page.waitForFunction(() => {
+    const top = window.__elfura?.player?.getSources?.()?.[0];
+    if (!top || top.livenessUnverified === true || top.multiAudio !== true) return false;
+    const languages = Array.isArray(top.availableAudioLangs) ? top.availableAudioLangs : [];
+    const hasHindi = languages.some(language => /^(hi|hin)(-|$)/i.test(String(language)));
+    const ladder = [...new Set((Array.isArray(top.qualityLadder) ? top.qualityLadder : [])
+      .filter(height => Number.isFinite(height) && height > 0))];
+    return hasHindi && ladder.length > 1;
+  }, null, { timeout: 45_000, polling: 100 });
+  const priorityResolutionElapsedMs = Date.now() - startedAt;
   const discovery = await page.evaluate(() => {
     const player = window.__elfura?.player;
     const options = player?.getSources?.() ?? [];
@@ -135,7 +168,8 @@ try {
   assert.equal(discovery.top.multiAudio, true, 'the top source must be measured multi-audio');
   assert.equal(hasHindi, true, 'the top multi-audio source must contain the requested Hindi language');
   assert.ok(measuredLadder.length > 1, `the top Hindi source must have a real quality ladder, got ${measuredLadder}`);
-  assert.ok(resolutionElapsedMs < 25_000, `source resolution took ${resolutionElapsedMs}ms (25s limit)`);
+  assert.ok(priorityResolutionElapsedMs < 25_000,
+    `preferred Hindi source resolution took ${priorityResolutionElapsedMs}ms (25s limit)`);
 
   step = 'real-startup-source-audio-and-quality';
   await page.waitForFunction(expectedId => {
@@ -157,14 +191,15 @@ try {
       video.getVideoPlaybackQuality().totalVideoFrames > 0 && !video.paused;
   }, discovery.top.id, { timeout: 45_000, polling: 100 });
   const automatic = await snapshot();
-  const firstFrameElapsedMs = Date.now() - startedAt;
+  const priorityPlaybackElapsedMs = Date.now() - startedAt;
   assert.equal(automatic.source?.id, discovery.top.id, 'the player must actually activate the top-ranked source');
   assert.ok(automatic.audio.trackCount > 1, 'the real HLS engine must expose multiple audio tracks');
   assert.match(automatic.audio.selectedLanguage ?? '', /^(hi|hin)(-|$)/i,
     'the HLS engine must have Hindi selected, not just list it');
   assert.ok(automatic.quality.levels.length > 1, 'the real HLS engine must expose multiple quality levels');
   assert.ok(automatic.quality.effectiveHeight > 0, 'the browser must report a rendered HLS quality level');
-  assert.ok(firstFrameElapsedMs < 25_000, `selected-language playback took ${firstFrameElapsedMs}ms (25s limit)`);
+  assert.ok(priorityPlaybackElapsedMs < 25_000,
+    `selected-language playback took ${priorityPlaybackElapsedMs}ms (25s limit)`);
 
   step = 'manual-quality-change-playback';
   const activeHeight = automatic.quality.videoHeight || automatic.quality.effectiveHeight ||
@@ -211,10 +246,14 @@ try {
     title: 'Inception',
     tmdbId: '27205',
     requestedLanguage: 'hi',
-    resolutionElapsedMs,
+    firstOptionsElapsedMs,
     firstFrameElapsedMs,
+    priorityResolutionElapsedMs,
+    priorityPlaybackElapsedMs,
     optionCount: discovery.count,
     priorityTop: discovery.top,
+    firstResponse,
+    firstPlayback,
     automatic,
     manualQualityHeight: manualHeight,
     manualQualityChange: manualQuality,
@@ -226,7 +265,8 @@ try {
     success: false,
     step,
     error: error instanceof Error ? error.name : 'Error',
-    ...(step === 'combined-resolution' ? { elapsedMs: Date.now() - startedAt } : {}),
+    errorMessage: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+    elapsedMs: Date.now() - startedAt,
     ...(state ? { state } : {}),
   };
   console.log(`::error title=AudioLanguagePriorityBrowser::${JSON.stringify(report)}`);
