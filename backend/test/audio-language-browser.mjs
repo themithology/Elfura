@@ -374,11 +374,7 @@ try {
  // decoded and advanced; labels and source ordering alone are not evidence.
  step='Hindi URL startup priority';
  const hindiStartupPayload=(sources,episode)=>({json:{ok:true,primary:priorityHindiFixed,sources,sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode}}});
- const hindiPlaybackRequestLangs=[];
- const hindiStartupRoute=(sources,episode)=>route=>{
-  hindiPlaybackRequestLangs.push(new URL(route.request().url()).searchParams.get('lang'));
-  return route.fulfill(hindiStartupPayload(sources,episode));
- };
+ const hindiStartupRoute=(sources,episode)=>route=>route.fulfill(hindiStartupPayload(sources,episode));
  const waitForHindiPlaybackRequest=()=>page.waitForRequest(request=>{
   const url=new URL(request.url());
   return url.pathname.includes('/api/v1/playback')&&url.searchParams.get('lang')==='hi';
@@ -406,8 +402,8 @@ try {
  let requestStart=requests.length;
  const firstHindiPlaybackRequest=waitForHindiPlaybackRequest();
  await page.goto(`${base}/embed/tv/46260/1/5?lang=hi&autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
- await firstHindiPlaybackRequest;
- assert(hindiPlaybackRequestLangs.includes('hi'),'the URL-selected Hindi preference is forwarded into the backend request');
+ const firstHindiRequest=await firstHindiPlaybackRequest;
+ assert.equal(new URL(firstHindiRequest.url()).searchParams.get('lang'),'hi','the URL-selected Hindi preference is forwarded into the backend request');
  const hindiMultiAudioStartup=await waitForHindiStartup(priorityHindiMultiAudio.id);
  assert.equal(hindiMultiAudioStartup.audioLang,'hi','the URL-selected Hindi preference is active on the chosen source');
  assert(/^(hi|hin)(-|$)/i.test(hindiMultiAudioStartup.selectedTrack),'the actual HLS engine selected its Hindi rendition at startup');
@@ -426,8 +422,8 @@ try {
  requestStart=requests.length;
  const secondHindiPlaybackRequest=waitForHindiPlaybackRequest();
  await page.goto(`${base}/embed/tv/46260/1/6?lang=hi&autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
- await secondHindiPlaybackRequest;
- assert(hindiPlaybackRequestLangs.filter(lang=>lang==='hi').length>=2,'Hindi is forwarded in both startup playback requests');
+ const secondHindiRequest=await secondHindiPlaybackRequest;
+ assert.equal(new URL(secondHindiRequest.url()).searchParams.get('lang'),'hi','Hindi is forwarded in both startup playback requests');
  const hindiMultiQualityStartup=await waitForHindiStartup(priorityHindiMultiQuality.id);
  assert.equal(hindiMultiQualityStartup.audioLang,'hi','Hindi remains selected on the adaptive source');
  assert(/^(hi|hin)(-|$)/i.test(hindiMultiQualityStartup.selectedTrack),'the actual HLS engine selected its Hindi track');
