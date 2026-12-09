@@ -743,9 +743,10 @@ export class ElfuraPlayer {
       });
       if (!res.ok) return false;
       const body = (await res.json()) as { pltoken?: string; nonce?: string };
-      if (!body?.pltoken) return false;
+      // The token is bound to its nonce. Do not retry with a half-issued pair.
+      if (!body?.pltoken || !body?.nonce) return false;
       cfg.pltoken = body.pltoken;
-      if (body.nonce) cfg.nonce = body.nonce;
+      cfg.nonce = body.nonce;
       return true;
     } catch {
       return false;
@@ -2498,35 +2499,43 @@ export class ElfuraPlayer {
 
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (cfg.pltoken) headers['X-Playback-Token'] = String(cfg.pltoken);
-      const canOpenEnvelope =
+      const canOpenEnvelope = () =>
         Boolean(cfg.pltoken && cfg.nonce) &&
         typeof globalThis.crypto?.subtle?.decrypt === 'function';
-      if (canOpenEnvelope) {
+      if (canOpenEnvelope()) {
         headers['X-Elfura-Envelope'] = '1';
       }
 
       let res = await fetch(apiUrl.toString(), { headers, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]) });
       if (!isCurrent()) return;
 
-      // An embedded player carries a token minted when the DOCUMENT was served.
-      // If that document came from a cache, the token aged out, or the browser
-      // rewrote the user agent, the first resolution answers 401 and this shows
-      // "couldn't reach sources" - while the main site works, because it mints
-      // its token at request time. Mint a fresh one and retry once rather than
-      // making the viewer reload until it happens to match.
+      // A cached embed can outlive its signed playback token. Only that expiry
+      // (or a browser rewriting its user agent) is recoverable; bad signatures,
+      // scopes, nonces and IP bindings must remain hard failures.
       if (res.status === 401) {
-        const fresh = await this.refreshPlaybackToken(apiUrl, controller.signal);
-        if (!isCurrent()) return;
-        if (fresh) {
-          const retryHeaders: Record<string, string> = { Accept: 'application/json' };
-          retryHeaders['X-Playback-Token'] = String(cfg.pltoken);
-          headers['X-Playback-Token'] = String(cfg.pltoken);
-          if (canOpenEnvelope) retryHeaders['X-Elfura-Envelope'] = '1';
-          res = await fetch(apiUrl.toString(), {
-            headers: retryHeaders,
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
-          });
+        const rejection = await res.clone().json().catch(() => null) as { error?: string } | null;
+        const refreshable = ['playback token expired', 'client fingerprint mismatch']
+          .includes(String(rejection?.error ?? ''));
+        if (refreshable) {
+          const fresh = await this.refreshPlaybackToken(apiUrl, controller.signal);
           if (!isCurrent()) return;
+          if (fresh) {
+            // A refreshed token is paired with a new nonce; retrying the old
+            // query value would immediately fail the same validation again.
+            apiUrl.searchParams.set('nonce', String(cfg.nonce));
+            const retryHeaders: Record<string, string> = { Accept: 'application/json' };
+            retryHeaders['X-Playback-Token'] = String(cfg.pltoken);
+            headers['X-Playback-Token'] = String(cfg.pltoken);
+            if (canOpenEnvelope()) {
+              retryHeaders['X-Elfura-Envelope'] = '1';
+              headers['X-Elfura-Envelope'] = '1';
+            }
+            res = await fetch(apiUrl.toString(), {
+              headers: retryHeaders,
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
+            });
+            if (!isCurrent()) return;
+          }
         }
       }
 

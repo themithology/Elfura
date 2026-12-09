@@ -83,9 +83,9 @@ const MIME_BY_EXT: Record<string, string> = {
   '.woff2': 'font/woff2',
 };
 
-/** Present but no longer valid, as opposed to absent. See the playback route. */
+/** Fail closed on invalid credentials, but let non-critical stale embeds recover. */
 function isStaleTokenReason(reason: string): boolean {
-  return reason !== 'missing playback token';
+  return reason === 'playback token expired' || reason === 'client fingerprint mismatch';
 }
 
 function sendJson(
@@ -879,34 +879,11 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
           bindIp: cfg.bindTokenIp,
         });
         if (!verified.ok) {
-          // A stale or mismatched SSR token must not be terminal.
-          //
-          // The embed ships a token minted when the DOCUMENT was served. If that
-          // document was cached by an edge, a proxy or the browser, if the user
-          // agent changed (in-app browsers and privacy modes rewrite it), if the
-          // token aged out, or if BIND_TOKEN_IP is on and the client address
-          // differs, the very first resolution answers 401 and the player shows
-          // "couldn't reach sources" - while the main site works, because it
-          // mints its token on demand instead of carrying one from page load.
-          //
-          // Rather than make the viewer reload until a token happens to match,
-          // mint one for THIS request and carry on. Everything the token proves
-          // (media scope, nonce, fingerprint, configured flags) still applies to
-          // the request being served; only the stale provenance is discarded.
-          // IP binding is exempt on purpose: that mismatch is typically
-          // cross-site leakage, not our own embed.
-          // Only a token that is PRESENT but no longer valid is recoverable.
-          // An absent token is an anonymous caller, and REQUIRE_PLAYBACK_TOKEN
-          // exists to refuse exactly that.
-          const present = typeof pltoken === 'string' && pltoken.length > 0;
-          const recoverable =
-            present &&
-            !(cfg.bindTokenIp && /ip mismatch/i.test(verified.reason));
-          if (!recoverable) {
-            sendJson(res, 401, { ok: false, error: verified.reason }, allowOrigin);
-            return;
-          }
-          console.warn(`[elfura-playback] re-minting token: ${verified.reason}`);
+          // Never discard failed signature, scope, nonce, or IP checks. A stale
+          // embed may renew an expired token (or recover from a rewritten UA)
+          // through /api/v1/session, then retry this request with the new pair.
+          sendJson(res, 401, { ok: false, error: verified.reason }, allowOrigin);
+          return;
         }
       }
 
@@ -1022,13 +999,12 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
           tmdbId,
           bindIp: cfg.bindTokenIp,
         });
-        // Same staleness tolerance as /api/v1/playback: the episode wheel is an
-        // enrichment, and refusing it over a token minted at page load removes a
-        // feature without protecting anything. Only IP binding stays strict.
+        // The episode wheel is non-critical enrichment, so a genuinely expired
+        // document token or a rewritten UA may be tolerated here. Invalid
+        // signatures, scopes and nonces still fail closed; configured IP binding
+        // also disables this convenience recovery.
         if (!verified.ok) {
-          const recoverable =
-            isStaleTokenReason(verified.reason) &&
-            !(cfg.bindTokenIp && /ip mismatch/i.test(verified.reason));
+          const recoverable = !cfg.bindTokenIp && isStaleTokenReason(verified.reason);
           if (!recoverable) {
             sendJson(res, 401, { ok: false, error: verified.reason }, allowOrigin);
             return;
@@ -1059,14 +1035,12 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       }
       const pltoken = typeof req.headers['x-playback-token'] === 'string' ? req.headers['x-playback-token'] : '';
       const nonce = (url.searchParams.get('nonce') || '').trim() || undefined;
-      // Skip markers are best-effort decoration with no secrets in them. A stale
-      // document token must not turn them into a 401 the player has to handle.
+      // Skip markers are optional decoration: tolerate only an expired document
+      // token or rewritten UA, and only when IP binding is not enabled.
       if (cfg.requireToken) {
         const verified = verifyPlaybackToken(cfg.secret, req, pltoken, nonce, { mediaType: 'tv', tmdbId, bindIp: cfg.bindTokenIp });
         if (!verified.ok) {
-          const recoverable =
-            isStaleTokenReason(verified.reason) &&
-            !(cfg.bindTokenIp && /ip mismatch/i.test(verified.reason));
+          const recoverable = !cfg.bindTokenIp && isStaleTokenReason(verified.reason);
           if (!recoverable) {
             sendJson(res, 401, { ok: false, error: verified.reason }, allowOrigin);
             return;

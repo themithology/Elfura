@@ -173,8 +173,8 @@ export function verifyPlaybackToken(
     return { ok: false, reason: 'corrupt token claims' };
   }
 
-  const now = Math.floor(Date.now() / 1000);
-  if (!claims.exp || now > claims.exp) return { ok: false, reason: 'playback token expired' };
+  // Check nonce, scope and client bindings before expiry. A token that is both
+  // expired and mismatched must not be mistaken for a refreshable stale token.
   if (nonce && claims.n && nonce !== claims.n) return { ok: false, reason: 'nonce mismatch' };
   if (claims.m !== '*' && claims.m !== expected.mediaType) return { ok: false, reason: 'media type scope mismatch' };
   if (claims.id !== '*' && claims.id !== expected.tmdbId) return { ok: false, reason: 'media id scope mismatch' };
@@ -184,6 +184,8 @@ export function verifyPlaybackToken(
     if (claims.ip !== ipHash) return { ok: false, reason: 'client ip mismatch' };
   }
 
+  const now = Math.floor(Date.now() / 1000);
+  if (!claims.exp || now > claims.exp) return { ok: false, reason: 'playback token expired' };
   return { ok: true };
 }
 
