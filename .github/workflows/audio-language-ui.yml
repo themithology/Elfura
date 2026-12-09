@@ -14,6 +14,9 @@ on:
       - 'backend/test/player-audio-retry.mjs'
       - 'backend/test/player-audio-autoswitch.mjs'
       - 'backend/test/player-late-source-upgrade.mjs'
+      - 'backend/test/player-smooth-switch.mjs'
+      - 'backend/test/player-source-transition.mjs'
+      - 'backend/test/player-transition-cache-browser.mjs'
       - 'backend/test/source-priority.mjs'
       - 'backend/test/nxsha-elfura-browser.mjs'
       - 'src/core/audio.ts'
@@ -41,11 +44,15 @@ jobs:
       - run: node backend/test/player-audio-retry.mjs
       - run: node backend/test/player-audio-autoswitch.mjs
       - run: node backend/test/player-late-source-upgrade.mjs
+      - name: Verify smooth source re-attach and warmed playhead resources
+        run: node backend/test/player-smooth-switch.mjs && node backend/test/player-source-transition.mjs
       - run: node backend/test/source-priority.mjs
       - run: node --experimental-strip-types backend/test/audio-language-ui.mjs
       - run: node backend/test/fixture-anime-priority.mjs
       - name: Install synthetic media tools
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium @ffmpeg-installer/ffmpeg
+      - name: Verify hls.js reuses prewarmed HTTP-cache resources
+        run: node backend/test/player-transition-cache-browser.mjs
       - name: Verify browser controls, source metadata discovery, and audio switching against local fixtures
         run: node backend/test/audio-language-browser.mjs
   live-nxsha:

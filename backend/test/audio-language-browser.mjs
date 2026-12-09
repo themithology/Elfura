@@ -475,6 +475,32 @@ try {
  assert.equal(duringLateUpgradeProbe.activeSource,'fixture-quality:1','the safe single-quality stream stays active while the late candidate is verified');
  assert.equal(duringLateUpgradeProbe.candidateUnverified,true,'the late candidate is genuinely liveness-unverified before preflight');
  assert.equal(duringLateUpgradeProbe.playing,true,'off-stream preflight does not pause healthy playback');
+ await page.evaluate((expectedId)=>{
+  const player=window.__elfura.player;
+  const video=player.video;
+  const oldHls=player.hls;
+  const telemetry={loadStartedAt:null,loadStartTime:null,startHint:null,oldMediaSrc:null,firstPlayingAt:null,firstPlayingTime:null,waitingCount:0};
+  const load=player.load.bind(player);
+  player.load=async function(url,typeHint,startHintSec){
+   if(this.currentSource?.id===expectedId){
+    telemetry.loadStartedAt=performance.now();
+    telemetry.loadStartTime=video.currentTime;
+    telemetry.startHint=Number.isFinite(startHintSec)?startHintSec:null;
+    telemetry.oldMediaSrc=video.currentSrc;
+   }
+   return load(url,typeHint,startHintSec);
+  };
+  video.addEventListener('waiting',()=>{
+   if(telemetry.loadStartedAt!==null&&telemetry.firstPlayingAt===null&&player.currentSource?.id===expectedId)telemetry.waitingCount++;
+  });
+  video.addEventListener('playing',()=>{
+   if(telemetry.loadStartedAt===null||telemetry.firstPlayingAt!==null||player.currentSource?.id!==expectedId)return;
+   if(player.hls===oldHls||video.currentSrc===telemetry.oldMediaSrc)return;
+   telemetry.firstPlayingAt=performance.now();
+   telemetry.firstPlayingTime=video.currentTime;
+  });
+  window.__latePromotionTelemetry=telemetry;
+ },lateUpgradeCandidate.id);
  releaseLateUpgradeManifest();
  await page.waitForFunction(({expectedId,beforeTime})=>{
   const p=window.__elfura?.player;
@@ -488,6 +514,14 @@ try {
    video?.readyState>=2&&video.videoWidth>0&&video.currentTime>beforeTime+0.2&&
    video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
  },{expectedId:lateUpgradeCandidate.id,beforeTime:duringLateUpgradeProbe.time},{timeout:30000,polling:100});
+ await page.waitForFunction(()=>window.__latePromotionTelemetry?.firstPlayingAt!==null,null,{timeout:5000,polling:50});
+ const promotionGap=await page.evaluate(()=>window.__latePromotionTelemetry);
+ assert(promotionGap.startHint!==null&&Math.abs(promotionGap.startHint-promotionGap.loadStartTime)<0.5,
+  'automatic promotion passes the latest active playhead directly to the replacement engine');
+ assert(Math.abs(promotionGap.firstPlayingTime-promotionGap.startHint)<2.5,
+  'replacement playback resumes at the playhead instead of restarting and seeking through the movie');
+ assert(promotionGap.firstPlayingAt-promotionGap.loadStartedAt<5000,
+  'the replacement source reaches playback within five seconds rather than creating a long transition gap');
  const lateUpgradeActive=await page.evaluate(()=>{
   const p=window.__elfura.player;
   return {
@@ -530,7 +564,7 @@ try {
  const lateUpgradeRequests=requests.slice(-20);
  assert(lateUpgradeRequests.includes('late-upgrade.m3u8')&&lateUpgradeRequests.includes('video-90.m3u8')&&lateUpgradeRequests.includes('audio-en.m3u8'),
   'preflight and playback actually fetch the promoted source manifest and its rendition playlists');
- const lateUpgrade={duringLateUpgradeProbe,lateUpgradeActive,lateQualityOptions,lateQualitySelection,lateUpgradeRequests};
+ const lateUpgrade={duringLateUpgradeProbe,promotionGap,lateUpgradeActive,lateQualityOptions,lateQualitySelection,lateUpgradeRequests};
  console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker,hindiMultiAudioStartup,hindiMultiQualityStartup,multiAudioStartupRequests,multiQualityStartupRequests,lateUpgrade}));
-}catch(e){const state=await page?.evaluate(()=>{const p=window.__elfura?.player;return {source:p?.currentSource?.id,tracks:p?.getAudioTracks(),audio:p?.getState().audioLang,ready:p?.video?.readyState,qualityMode:p?.getState().qualityMode,effectiveHeight:p?.getState().effectiveHeight,qualityLevels:p?.getQualityLevels().map(level=>({id:level.id,height:level.height})),qualityMenu:[...document.querySelectorAll('.elf-quality-settings .elf-menu-item')].map(item=>item.textContent?.trim())}}).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
+}catch(e){const state=await page?.evaluate(()=>{const p=window.__elfura?.player;return {source:p?.currentSource?.id,tracks:p?.getAudioTracks(),audio:p?.getState().audioLang,ready:p?.video?.readyState,qualityMode:p?.getState().qualityMode,effectiveHeight:p?.getState().effectiveHeight,qualityLevels:p?.getQualityLevels().map(level=>({id:level.id,height:level.height})),qualityMenu:[...document.querySelectorAll('.elf-quality-settings .elf-menu-item')].map(item=>item.textContent?.trim()),sources:p?.getSources?.().map(source=>({id:source.id,type:source.type,path:new URL(source.url,location.href).pathname,multiAudio:source.multiAudio===true,qualityLadder:source.qualityLadder??[],availableAudioLangs:source.availableAudioLangs??[]})),metadataProbeIds:[...(p?.sourceMetadataProbeKeys??[])].map(key=>key.slice(0,key.indexOf(String.fromCharCode(92)+'n')))}}).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests}));process.exitCode=1;}
 finally{releaseUnmeasuredManifest();releaseUnmeasuredDashManifest();releaseLateUpgradeSourceWave();releaseLateUpgradeManifest();await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

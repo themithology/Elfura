@@ -39,6 +39,7 @@ function makeVideo() {
     playCount: 0,
     addEventListener(evt, fn) { const s = listeners.get(evt) ?? new Set(); s.add(fn); listeners.set(evt, s); },
     removeEventListener(evt, fn) { listeners.get(evt)?.delete(fn); },
+    dispatchEvent(event) { for (const fn of listeners.get(event.type) ?? []) fn(event); },
     canPlayType: () => 'maybe',
     async play() { this.playCount += 1; this.paused = false; },
     pause() { this.paused = true; },
@@ -134,13 +135,41 @@ function makePlayer(video = makeVideo()) {
     type: 'mp4', label: 'next', quality: '720p', audioTracks: [], subtitles: [],
   };
   const captured = [];
-  player.load = async (url, typeHint, hint) => { captured.push({ url, typeHint, hint }); player.engineLoadSeq += 1; };
+  let seeks = 0;
+  player.seek = time => { seeks += 1; video.currentTime = time; };
+  player.load = async (url, typeHint, hint) => {
+    captured.push({ url, typeHint, hint });
+    player.engineLoadSeq += 1;
+    video.currentTime = hint;
+    video.paused = true;
+    video.dispatchEvent({ type: 'canplay' });
+  };
   await player.activateSourceOption(opt, true, false);
   assert.equal(captured.length, 1);
   assert.equal(captured[0].hint, 312, 're-attach must resume at the playhead');
   assert.equal(captured[0].typeHint, 'native', 'mp4 lanes re-attach on the native engine');
   assert.equal(video.currentTime, 312);
-  assert.ok(video.playCount >= 1, 'playback resumes after re-attach');
+  assert.equal(seeks, 0, 'do not seek again when the engine honored its start hint');
+  assert.equal(video.playCount, 1, 'resume only after the new resource is playable');
+}
+{
+  const { player, video } = makePlayer();
+  const opt = {
+    id: 'opt-2', sourceId: 'source-2', url: 'https://cdn.example/two.mp4',
+    type: 'mp4', label: 'next', quality: '720p', audioTracks: [], subtitles: [],
+  };
+  let seeks = 0;
+  player.seek = time => { seeks += 1; video.currentTime = time; };
+  player.load = async (_url, _typeHint, _hint) => {
+    player.engineLoadSeq += 1;
+    video.currentTime = 0;
+    video.paused = true;
+    video.dispatchEvent({ type: 'canplay' });
+  };
+  await player.activateSourceOption(opt, true, false);
+  assert.equal(seeks, 1, 'apply one fallback seek only if the new engine missed its start hint');
+  assert.equal(video.currentTime, 312);
+  assert.equal(video.playCount, 1);
 }
 
 /* 4. Quality changes switch at segment boundaries while playing (no buffer

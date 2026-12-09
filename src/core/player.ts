@@ -407,9 +407,8 @@ interface NativeAudioTrackListLike {
 
 /**
  * Static HLS engine config. `startHintSec` resumes at the saved position so a
- * source/language re-attach buffers around the resume point instead of second 0
- * (which the UI then discards on the restore seek — double buffering). -1 keeps
- * hls.js's default (live edge / playlist start for VOD).
+ * source/language re-attach buffers around the playhead instead of second 0;
+ * -1 keeps hls.js's default (live edge / playlist start for VOD).
  */
 export function hlsEngineConfig(
   timeouts: { manifest: number; level: number; fragment: number },
@@ -491,6 +490,7 @@ export class ElfuraPlayer {
   /** Do not start another promotion until the current automatic source is playing. */
   private lateSourceUpgradeInFlight = false;
   private lateSourceUpgradeLoadSeq = 0;
+  private lateSourceUpgradeWarmupSeq = 0;
   private lateSourceUpgradePending = false;
   private lateSourceUpgradeDeferredAt = 0;
   private lateSourceUpgradeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1041,6 +1041,7 @@ export class ElfuraPlayer {
   private clearLateSourceUpgradeInFlight(): void {
     this.lateSourceUpgradeInFlight = false;
     this.lateSourceUpgradeLoadSeq = 0;
+    this.lateSourceUpgradeWarmupSeq = (this.lateSourceUpgradeWarmupSeq ?? 0) + 1;
   }
 
   private clearLateSourceUpgradeProbe(): void {
@@ -1200,11 +1201,209 @@ export class ElfuraPlayer {
     }
     this.lateSourceUpgradeInFlight = true;
     this.lateSourceUpgradeLoadSeq = 0;
+    const warmupSeq = this.lateSourceUpgradeWarmupSeq = (this.lateSourceUpgradeWarmupSeq ?? 0) + 1;
+    const sourceId = current.id;
+    const sourceUrl = current.url;
+    const sourceLoadSeq = this.engineLoadSeq;
+    const episodeGeneration = this.episodeGeneration;
     this.attemptPulseAt = Date.now();
-    void this.activateSourceOption(best, true).catch(() => {
-      this.clearLateSourceUpgradeInFlight();
-      if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+    // Keep the current stream playing while we warm the target HLS manifest,
+    // rendition playlist, and the fragment at the current playhead. The relay
+    // gives manifests/fragments short cache lifetimes, so the actual engine
+    // attach can consume those same resources without a cold-start buffer gap.
+    void this.prewarmSourceSwitch(best, preferredLang).catch(() => false).finally(() => {
+      if (warmupSeq !== this.lateSourceUpgradeWarmupSeq) return;
+      if (this.destroyed ||
+          this.episodeGeneration !== episodeGeneration ||
+          this.engineLoadSeq !== sourceLoadSeq ||
+          this.currentSource?.id !== sourceId ||
+          this.currentSource?.url !== sourceUrl) {
+        if (this.lateSourceUpgradeInFlight && this.lateSourceUpgradeLoadSeq === 0) {
+          this.clearLateSourceUpgradeInFlight();
+        }
+        if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+        return;
+      }
+      if (this.qualityMode !== 'auto' || !this.sources.includes(best) || this.isCandidateFailed(best)) {
+        this.clearLateSourceUpgradeInFlight();
+        if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+        return;
+      }
+      void this.activateSourceOption(best, true).catch(() => {
+        this.clearLateSourceUpgradeInFlight();
+        if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+      });
     });
+  }
+
+  /**
+   * Warm the next HLS fragment in the browser cache without touching the active
+   * media element. This is deliberately best-effort and bounded: an old or
+   * cross-origin candidate simply takes the normal attach path after the short
+   * deadline, while healthy playback continues during the warm-up.
+   */
+  private async prewarmSourceSwitch(option: SourceOption, preferredLang: string | null): Promise<boolean> {
+    if (option.type !== 'hls' || !this.canPreProbeViaFetch(option)) return false;
+
+    const rootUrl = new URL(this.decorate(option.url), window.location.href).toString();
+    const rootOrigin = new URL(window.location.href).origin;
+    const headers: Record<string, string> = {};
+    if (this.input.config.pltoken && this.isBackendOwnedUrl(rootUrl)) {
+      headers['X-Playback-Token'] = String(this.input.config.pltoken);
+    }
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 2_600);
+    const cacheableUrl = (url: string): boolean => {
+      try {
+        const target = new URL(url, rootUrl);
+        return (target.protocol === 'http:' || target.protocol === 'https:') &&
+          (target.origin === rootOrigin || this.isBackendOwnedUrl(target.toString()));
+      } catch {
+        return false;
+      }
+    };
+    const fetchText = async (url: string): Promise<{ url: string; text: string } | null> => {
+      if (!cacheableUrl(url)) return null;
+      const absolute = new URL(url, rootUrl).toString();
+      const response = await fetch(absolute, {
+        headers: this.isBackendOwnedUrl(absolute) ? headers : {},
+        signal: controller.signal,
+        cache: 'default',
+      });
+      if (!response.ok) return null;
+      return { url: absolute, text: await response.text() };
+    };
+    const cacheAsset = async (url: string): Promise<boolean> => {
+      if (!cacheableUrl(url)) return false;
+      const absolute = new URL(url, rootUrl).toString();
+      const response = await fetch(absolute, {
+        headers: this.isBackendOwnedUrl(absolute) ? headers : {},
+        signal: controller.signal,
+        cache: 'default',
+      });
+      if (!response.ok) return false;
+      const maxBytes = 16 * 1024 * 1024;
+      const length = Number(response.headers.get('content-length'));
+      if (Number.isFinite(length) && length > maxBytes) {
+        await response.body?.cancel().catch(() => {});
+        return false;
+      }
+      const reader = response.body?.getReader();
+      if (!reader) return (await response.arrayBuffer()).byteLength <= maxBytes;
+      let bytes = 0;
+      try {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) return true;
+          bytes += chunk.value.byteLength;
+          if (bytes > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return false;
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    };
+    const attr = (line: string, name: string): string | undefined => {
+      const found = new RegExp(`(?:^|,)\\s*${name}=(?:"([^"]*)"|([^,]*))`, 'i').exec(line);
+      return (found?.[1] ?? found?.[2])?.trim();
+    };
+    const warmMediaPlaylist = async (playlistUrl: string, text: string, atSec: number): Promise<boolean> => {
+      if (/^#EXT-X-BYTERANGE:/im.test(text)) return false;
+      const lines = text.split(/\r?\n/).map(line => line.trim());
+      const segments: { url: string; start: number; end: number; key?: string }[] = [];
+      let elapsed = 0;
+      let duration: number | null = null;
+      let activeKey: string | undefined;
+      let initMap: string | undefined;
+      for (const line of lines) {
+        if (/^#EXT-X-MAP:/i.test(line)) {
+          const uri = attr(line.slice(line.indexOf(':') + 1), 'URI');
+          if (uri) initMap = new URL(uri, playlistUrl).toString();
+        } else if (/^#EXT-X-KEY:/i.test(line)) {
+          const method = attr(line.slice(line.indexOf(':') + 1), 'METHOD');
+          const uri = attr(line.slice(line.indexOf(':') + 1), 'URI');
+          activeKey = method && method.toUpperCase() !== 'NONE' && uri
+            ? new URL(uri, playlistUrl).toString()
+            : undefined;
+        } else if (/^#EXTINF:/i.test(line)) {
+          const seconds = Number.parseFloat(line.slice(line.indexOf(':') + 1));
+          duration = Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+        } else if (line && !line.startsWith('#') && duration !== null) {
+          segments.push({
+            url: new URL(line, playlistUrl).toString(),
+            start: elapsed,
+            end: elapsed + duration,
+            ...(activeKey ? { key: activeKey } : {}),
+          });
+          elapsed += duration;
+          duration = null;
+        }
+      }
+      const target = segments.find(segment => atSec >= segment.start && atSec < segment.end) ??
+        (atSec >= 0 && atSec < 1 ? segments[0] : undefined);
+      if (!target) return false;
+      const urls = [...new Set([target.url, target.key, initMap].filter((url): url is string => Boolean(url)))];
+      const results = await Promise.all(urls.map(cacheAsset));
+      return results.length > 0 && results[0] === true;
+    };
+
+    try {
+      const root = await fetchText(rootUrl);
+      if (!root) return false;
+      const lines = root.text.split(/\r?\n/).map(line => line.trim());
+      const variants: { url: string; height: number; bandwidth: number }[] = [];
+      const audio: { url: string; lang: string; isDefault: boolean }[] = [];
+      for (let index = 0; index < lines.length; index++) {
+        const line = lines[index];
+        if (/^#EXT-X-STREAM-INF:/i.test(line)) {
+          const ref = lines.slice(index + 1).find(candidate => candidate && !candidate.startsWith('#'));
+          if (!ref) continue;
+          const resolution = /RESOLUTION=\d+x(\d+)/i.exec(line)?.[1];
+          variants.push({
+            url: new URL(ref, root.url).toString(),
+            height: Number(resolution) || 0,
+            bandwidth: Number(attr(line.slice(line.indexOf(':') + 1), 'BANDWIDTH')) || Number.MAX_SAFE_INTEGER,
+          });
+        } else if (/^#EXT-X-MEDIA:/i.test(line) && /TYPE=AUDIO/i.test(line)) {
+          const ref = attr(line.slice(line.indexOf(':') + 1), 'URI');
+          if (ref) audio.push({
+            url: new URL(ref, root.url).toString(),
+            lang: attr(line.slice(line.indexOf(':') + 1), 'LANGUAGE') ?? attr(line.slice(line.indexOf(':') + 1), 'NAME') ?? 'und',
+            isDefault: /(?:^|,)\s*DEFAULT=YES(?:,|$)/i.test(line.slice(line.indexOf(':') + 1)),
+          });
+        }
+      }
+      let videoPlaylist = root;
+      if (variants.length) {
+        // Auto starts conservatively; warm the lowest advertised rendition so
+        // the first frame after a promotion does not wait on a cold fragment.
+        variants.sort((a, b) => a.bandwidth - b.bandwidth || a.height - b.height);
+        videoPlaylist = await fetchText(variants[0].url) ?? root;
+      }
+      const targetTime = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
+      const matchingAudio = preferredLang
+        ? audio.find(track => matchScore(preferredLang, track.lang) >= 0)
+        : undefined;
+      const defaultAudio = matchingAudio ?? audio.find(track => track.isDefault) ?? audio[0];
+      const audioTask = defaultAudio
+        ? fetchText(defaultAudio.url).then(audioPlaylist => audioPlaylist
+          ? warmMediaPlaylist(audioPlaylist.url, audioPlaylist.text, targetTime)
+          : false)
+        : Promise.resolve(true);
+      const [videoReady, audioReady] = await Promise.all([
+        warmMediaPlaylist(videoPlaylist.url, videoPlaylist.text, targetTime),
+        audioTask,
+      ]);
+      return videoReady && audioReady;
+    } catch {
+      // Network/cache warming is opportunistic; it must never block or fail the
+      // active source. The caller proceeds after the bounded timeout.
+      return false;
+    } finally {
+      clearTimeout(deadline);
+    }
   }
 
   /** Verify a promising unverified candidate off-stream before it can replace playback. */
@@ -1994,6 +2193,14 @@ export class ElfuraPlayer {
    */
   private scheduleSourceMetadataHydration(delayMs = 1_200): void {
     if (this.destroyed) return;
+    // Re-evaluate the current source list when the background delay expires.
+    // Do not mark candidate keys as in-flight until workers actually start: an
+    // immediate request from the quality/server panel must be able to expedite
+    // discovery instead of being hidden behind a delayed or stale queue.
+    if (delayMs > 0) {
+      setTimeout(() => this.scheduleSourceMetadataHydration(0), delayMs);
+      return;
+    }
     const resolveGeneration = this.resolveGeneration;
     const episodeGeneration = this.episodeGeneration;
     const needsMetadata = (source: SourceOption) => {
@@ -2029,7 +2236,6 @@ export class ElfuraPlayer {
     );
 
     void (async () => {
-      if (delayMs > 0) await new Promise(resolve => setTimeout(resolve, delayMs));
       let cursor = 0;
       const worker = async () => {
         while (stillCurrent() && cursor < candidates.length) {
@@ -2606,24 +2812,25 @@ export class ElfuraPlayer {
 
     const engineHint = opt.type === 'mp4' ? 'native' : opt.type;
     const loadSeq = this.engineLoadSeq + 1;
-    // Starting the new engine at the saved position avoids buffering from
-    // second 0 and then discarding that buffer on the seek — the difference
-    // between an abrupt reload and a seamless resume.
+    // The engines receive the resume position directly (HLS startPosition,
+    // DASH startTime, or a native pending seek). Wait for the new resource to
+    // become playable before checking the fallback seek; doing it on old
+    // readyState/loadedmetadata can seek the outgoing stream, discard its new
+    // buffer, and make an automatic upgrade feel like a second lag spike.
+    if (prevTime > 0.5 || wasPlaying) {
+      const resume = () => {
+        if (this.destroyed || episodeGeneration !== this.episodeGeneration || loadSeq !== this.engineLoadSeq) return;
+        if (prevTime > 0.5 && Math.abs(this.video.currentTime - prevTime) > 1.25) {
+          this.seek(prevTime);
+        }
+        if (wasPlaying && this.video.paused) void this.play();
+      };
+      this.video.addEventListener('canplay', resume, { once: true });
+    }
+
     await this.load(opt.url, engineHint, prevTime > 0.5 ? prevTime : undefined);
     if (this.destroyed || episodeGeneration !== this.episodeGeneration || loadSeq !== this.engineLoadSeq) return;
     if (this.lateSourceUpgradeInFlight) this.lateSourceUpgradeLoadSeq = loadSeq;
-
-    if (prevTime > 0.5) {
-      const restore = () => {
-        if (this.destroyed || episodeGeneration !== this.episodeGeneration || loadSeq !== this.engineLoadSeq) return;
-        this.seek(prevTime);
-        if (wasPlaying) void this.play();
-      };
-      if (this.video.readyState >= 1) restore();
-      else this.video.addEventListener('loadedmetadata', restore, { once: true });
-    } else if (wasPlaying) {
-      void this.play();
-    }
 
     this.emit('sourceChange', {
       id: opt.id,
