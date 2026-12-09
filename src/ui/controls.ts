@@ -571,16 +571,22 @@ export class PlayerUI {
     center.append(this.flash, this.spinner, this.bigPlay);
     shell.appendChild(center);
 
-    /* 7. Toast, Progressing Intro/Outro Skip Pill & Instant Next-Episode Binge Pill */
+    /* 7. Toast, Intro/Outro Skip Control & Instant Next-Episode Binge Pill */
     this.toastEl = el('div', 'elf-toast');
     this.toastEl.dataset.show = 'false';
     shell.appendChild(this.toastEl);
 
     this.skipBtn = el('button', 'elf-skip') as HTMLButtonElement;
+    this.skipBtn.type = 'button';
     this.skipBtn.dataset.visible = 'false';
     const skipProg = el('span', 'elf-skip-prog');
+    const skipMark = el('span', 'elf-skip-mark', I.doubleChevRight);
+    skipMark.setAttribute('aria-hidden', 'true');
     this.skipLabelEl = el('span', 'elf-skip-label', 'Skip Intro');
-    this.skipBtn.append(skipProg, this.skipLabelEl);
+    const skipArrow = el('span', 'elf-skip-arrow',
+      '<svg viewBox="0 0 20 20" fill="none"><path d="M3.5 10h12M10 4.5l5.5 5.5-5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+    skipArrow.setAttribute('aria-hidden', 'true');
+    this.skipBtn.append(skipProg, skipMark, this.skipLabelEl, skipArrow);
     shell.appendChild(this.skipBtn);
 
     this.nextEpWrap = el('div', 'elf-next-ep-wrap');
@@ -2355,11 +2361,11 @@ export class PlayerUI {
       }
 
       if (hit.kind === 'outro' && nextTarget) {
-        const nextTxt = `Next Episode · E${nextTarget.episode} »`;
+        const nextTxt = `Next Episode · E${nextTarget.episode}`;
         if (this.skipLabelEl.textContent !== nextTxt) this.skipLabelEl.textContent = nextTxt;
         this.skipBtn.onclick = () => void this.player.nextEpisode();
       } else {
-        const skipTxt = `${hit.label} »`;
+        const skipTxt = hit.label;
         if (this.skipLabelEl.textContent !== skipTxt) this.skipLabelEl.textContent = skipTxt;
         this.skipBtn.onclick = () => this.player.seek(hit.end);
       }

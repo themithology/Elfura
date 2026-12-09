@@ -23,6 +23,8 @@ try {
  await page.waitForFunction(()=>window.__elfura?.player?.config.intro&&window.__elfura.player.getNextEpisodeTarget(),null,{timeout:20000});
  await page.evaluate(()=>{const v=window.__elfura.player.video;v.currentTime=2;v.dispatchEvent(new Event('timeupdate'));});
  await page.waitForFunction(()=>document.querySelector('.elf-skip')?.dataset.visible==='true',null,{timeout:5000});
+ const skipChrome=await page.locator('.elf-skip').evaluate(button=>{const rect=button.getBoundingClientRect();const label=button.querySelector('.elf-skip-label');return {label:label?.textContent?.trim(),midY:rect.top+rect.height/2,rightGap:window.innerWidth-rect.right,radius:parseFloat(getComputedStyle(button).borderTopLeftRadius),hasLightLead:!!button.querySelector('.elf-skip-mark'),hasRightArrow:!!button.querySelector('.elf-skip-arrow'),labelColor:label?getComputedStyle(label).color:''};});
+ if(!skipChrome.label?.includes('Skip Intro')||skipChrome.label.includes('»')||!skipChrome.hasLightLead||!skipChrome.hasRightArrow||skipChrome.labelColor!=='rgb(255, 255, 255)'||skipChrome.radius>10||Math.abs(skipChrome.midY-300)>8||skipChrome.rightGap<8||skipChrome.rightGap>40)throw Error('skip button does not match the segmented mid-right reference '+JSON.stringify(skipChrome));
  await page.locator('.elf-skip').click();
  const afterIntro=await page.evaluate(()=>window.__elfura.player.video.currentTime);
  if(afterIntro<4.9)throw Error('intro did not seek');

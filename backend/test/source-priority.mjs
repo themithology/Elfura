@@ -5,6 +5,7 @@ import { loadBackendConfig } from '../../dist/backend/config.js';
 import { SourceRegistry } from '../../dist/backend/sources/registry.js';
 import {
   comparePlaybackOptionPriority,
+  move480pOnlyOptionsBelowSourceOne,
   selectPlaybackCandidates,
 } from '../../dist/backend/sources/selection.js';
 
@@ -141,17 +142,29 @@ function sourceKey(option) {
   return 'unknown';
 }
 
-const selectedLanguagePriority = [
+const selectedLanguagePriority = move480pOnlyOptionsBelowSourceOne([
   { sourceId: 'source-1', quality: '2160p', audioLang: 'hi', availableAudioLangs: ['hi'] },
   { sourceId: 'source-2', multiAudio: true, availableAudioLangs: ['en', 'hi'], qualityLadder: [1080, 720] },
   { sourceId: 'source-3', qualityLadder: [1080, 720], audioLang: 'hi', availableAudioLangs: ['hi'] },
   { sourceId: 'source-4', multiAudio: true, availableAudioLangs: ['en', 'hi'] },
   { sourceId: 'source-5', quality: '480p', reportedAudioLangs: ['hi'] },
   { sourceId: 'source-6', multiAudio: true, availableAudioLangs: ['en', 'ja'] },
-].sort((a, b) => comparePlaybackOptionPriority(a, b, 'hi')).map(option => option.sourceId);
+  { sourceId: 'source-7', quality: '480p', audioLang: 'hi', availableAudioLangs: ['hi'] },
+  { sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
+  { sourceId: 'source-9', qualityLadder: [480, 360], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
+].sort((a, b) => comparePlaybackOptionPriority(a, b, 'hi')), option => option)
+  .map(option => option.sourceId);
 assert.deepEqual(selectedLanguagePriority, [
-  'source-2', 'source-3', 'source-4', 'source-5', 'source-1', 'source-6',
-], 'combined multi-language/quality ranks first, selected-language quality second, multi-language third, and Source 1 last among matching options');
+  'source-2', 'source-9', 'source-3', 'source-4', 'source-1', 'source-8', 'source-7', 'source-5', 'source-6',
+], 'single-language and multilingual 480p-only sources rank below Source 1 while real ladders retain their quality tier');
+const neutral480Priority = move480pOnlyOptionsBelowSourceOne([
+  { sourceId: 'source-1', quality: '1080p' },
+  { sourceId: 'source-7', quality: '480p', audioLang: 'en', availableAudioLangs: ['en'] },
+  { sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'ja'] },
+].sort((a, b) => comparePlaybackOptionPriority(a, b)), option => option)
+  .map(option => option.sourceId);
+assert.equal(neutral480Priority[0], 'source-1',
+  'Source 1 also leads single-language and multilingual 480p-only options without a language preference');
 const selectedCandidates = selectPlaybackCandidates([
   ['source-1', 'slow-source-1', '2160p', ['hi'], undefined],
   ['source-2', 'hindi-multilang-ladder', 'auto', ['en', 'hi'], [1080, 720]],
@@ -159,6 +172,8 @@ const selectedCandidates = selectPlaybackCandidates([
   ['source-4', 'hindi-multi', 'auto', ['en', 'hi'], undefined],
   ['source-5', 'reported-hindi', '480p', [], undefined],
   ['source-6', 'unrelated-multi', 'auto', ['en', 'ja'], undefined],
+  ['source-7', 'single-480', '480p', ['hi'], undefined],
+  ['source-8', 'multilang-480', 'auto', ['en', 'hi'], [480]],
 ].map(([sourceId, key, quality, languages, qualityLadder]) => ({
   adapter: { id: sourceId, label: sourceId },
   candidate: {
@@ -177,8 +192,8 @@ const selectedCandidates = selectPlaybackCandidates([
   },
 })), 'hi').map(entry => entry.adapter.id);
 assert.deepEqual(selectedCandidates, [
-  'source-2', 'source-3', 'source-4', 'source-5', 'source-1', 'source-6',
-], 'the backend candidate pipeline preserves the combined/quality/multi-language hierarchy and Source 1 fallback');
+  'source-2', 'source-3', 'source-4', 'source-1', 'source-8', 'source-7', 'source-5', 'source-6',
+], 'the backend candidate pipeline keeps single-language and multilingual 480p-only sources below Source 1');
 
 async function resolve(preferredLang, tmdbId) {
   const registry = new SourceRegistry(config);
@@ -505,19 +520,37 @@ try {
     option('unrelated-multi-audio', {
       sourceId: 'source-6', multiAudio: true, availableAudioLangs: ['en', 'ja'],
     }),
+    option('single-language-480', {
+      sourceId: 'source-7', quality: '480p', audioLang: 'hi', availableAudioLangs: ['hi'],
+    }),
+    option('multilingual-480', {
+      sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'],
+    }),
+    option('multilingual-480-ladder', {
+      sourceId: 'source-9', qualityLadder: [480, 360], multiAudio: true, availableAudioLangs: ['en', 'hi'],
+    }),
   ];
   player.sources = selectedLanguagePlayerOptions;
   player.reorderSourcesHierarchy('hi');
   assert.deepEqual(player.sources.map(source => source.id), [
     'selected-language-multilang-quality',
+    'multilingual-480-ladder',
     'selected-language-multi-quality',
     'selected-language-multi-audio',
-    'reported-language-match',
     'source-1-slow',
+    'multilingual-480',
+    'single-language-480',
+    'reported-language-match',
     'unrelated-multi-audio',
-  ], 'combined multi-language/quality ranks first, selected-language quality second, multi-language-only third, and Source 1 last among matching options');
+  ], 'Source 1 follows stronger selected-language tiers but precedes every single-language or multilingual 480p-only option');
+  player.sources = [...selectedLanguagePlayerOptions];
+  player.reorderSourcesHierarchy();
+  const playerNeutral480 = player.sources.map(source => source.id);
+  assert(playerNeutral480.indexOf('source-1-slow') < playerNeutral480.indexOf('single-language-480') &&
+    playerNeutral480.indexOf('source-1-slow') < playerNeutral480.indexOf('multilingual-480'),
+  'Source 1 leads single-language and multilingual 480p-only options without a language preference');
 
-  console.log('✓ source priority: combined multi-language/quality first, selected-language quality second, multi-language third, Source 1 last among matches');
+  console.log('✓ source priority: measured capability tiers remain ordered and 480p-only sources rank below Source 1');
 } finally {
   globalThis.fetch = originalFetch;
   clearInterval(keepAlive);

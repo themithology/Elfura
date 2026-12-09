@@ -22,6 +22,7 @@ import { installNetTap, summarizeNet, tapRequests } from './net-tap.js';
 import { createResolverDiscoveryFetch } from './dumb-broker.js';
 import {
     comparePlaybackOptionPriority,
+    move480pOnlyOptionsBelowSourceOne,
     orderCandidatesForAudioDiscovery,
     sampleCandidatesForAudioDiscovery,
     selectPlaybackCandidates,
@@ -1165,7 +1166,8 @@ export class SourceRegistry {
         // comes first, then a selected-language quality ladder, then measured
         // multi-language without a ladder. Fixed-quality sources and unrelated
         // fallbacks follow. Source 1 stays last among matching-language options;
-        // provider reports never become measured tracks or ABR ladders.
+        // a final pass keeps 480p-only rows below it. Provider reports never
+        // become measured tracks or ABR ladders.
         const preferredSortLanguage = params.preferredLang && normalizeLang(params.preferredLang).code !== 'und'
             ? params.preferredLang
             : null;
@@ -1180,6 +1182,8 @@ export class SourceRegistry {
             Number(!!b.animePriority) - Number(!!a.animePriority) ||
             sizeDesc(b) - sizeDesc(a) ||
             effectiveSpeedMs(a) - effectiveSpeedMs(b));
+        uniformOptions.splice(0, uniformOptions.length,
+            ...move480pOnlyOptionsBelowSourceOne(uniformOptions, option => option));
         const resolveMs = Date.now() - resolveStartedAt;
         if (resolveMs > 8000) {
             console.warn(`[elfura-resolve] SLOW ${resolveMs}ms type=${params.type} tmdb=${params.tmdbId} options=${uniformOptions.length}`);

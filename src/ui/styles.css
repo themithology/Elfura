@@ -2038,51 +2038,94 @@
 }
 
 /* ==========================================================================
-   Skip Intro/Outro Pill & Toast Banner
+   Segmented, mid-right Skip Intro/Outro Control & Toast Banner
    ========================================================================== */
 .elf-skip {
   position: absolute;
-  right: 22px;
-  bottom: 132px;
+  top: 50%;
+  right: calc(22px + env(safe-area-inset-right, 0px));
+  bottom: auto;
   z-index: 7;
-  padding: 10px 20px;
-  border-radius: 999px;
-  background: rgba(14, 16, 22, 0.88);
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 168px;
+  max-width: min(78vw, 280px);
+  min-height: 44px;
+  padding: 0 12px 0 0;
+  border-radius: 6px;
+  background: rgba(10, 12, 17, 0.82);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   color: #fff;
-  font: 700 13px/1 inherit;
+  font: 700 13px/1 var(--elf-font);
   cursor: pointer;
   overflow: hidden;
   isolation: isolate;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
   opacity: 0;
-  transform: translateY(8px);
+  transform: translate(10px, -50%);
   pointer-events: none;
-  transition: opacity 0.2s ease, transform 0.22s var(--elf-spring), border-color 0.15s ease;
+  transition: opacity 0.2s ease, transform 0.22s var(--elf-spring), border-color 0.15s ease, filter 0.15s ease;
 }
 .elf-skip[data-visible='true'] {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate(0, -50%);
   pointer-events: auto;
 }
 .elf-skip-prog {
   position: absolute;
   inset: 0 auto 0 0;
   width: var(--elf-skip-pct, 0%);
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.36));
-  z-index: -1;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.16));
+  z-index: 0;
   pointer-events: none;
   transition: width 0.12s linear;
+}
+.elf-skip-mark {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: 0 0 42px;
+  place-items: center;
+  align-self: stretch;
+  margin-right: 12px;
+  background: rgba(255, 255, 255, 0.16);
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+.elf-skip-mark svg {
+  width: 19px;
+  height: 19px;
 }
 .elf-skip-label {
   position: relative;
   z-index: 1;
+  align-self: center;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   letter-spacing: 0.01em;
 }
+.elf-skip-arrow {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: 0 0 20px;
+  place-items: center;
+  margin-left: 10px;
+  color: rgba(255, 255, 255, 0.9);
+}
+.elf-skip-arrow svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
 .elf-skip:hover {
-  border-color: rgba(255, 255, 255, 0.78);
-  transform: translateY(-1px) scale(1.02);
+  filter: brightness(1.1);
+  border-color: rgba(255, 255, 255, 0.48);
+  transform: translate(-2px, -50%);
 }
 
 /* Pre-warmed 0.2s Instant Next-Episode Binge Pill */
@@ -2960,7 +3003,16 @@
   .elf-as-grid[data-dual='true'] { grid-template-columns: 1fr 1fr; gap: 8px; }
   .elf-menu-item { min-height: 42px; padding: 9px 8px; }
   .elf-ends-at-btn { height: 28px; padding: 0 9px; font-size: 11px; }
-  .elf-skip { bottom: calc(118px + env(safe-area-inset-bottom, 0px)); }
+  .elf-skip {
+    top: 50%;
+    right: calc(10px + env(safe-area-inset-right, 0px));
+    bottom: auto;
+    min-width: 154px;
+    min-height: 42px;
+    max-width: min(82vw, 240px);
+  }
+  .elf-skip-mark { flex-basis: 38px; margin-right: 10px; }
+  .elf-skip-arrow { margin-left: 7px; }
   .elf-next-ep-wrap { bottom: calc(116px + env(safe-area-inset-bottom, 0px)); }
 
   .elf-ep-wheel-overlay {
@@ -3084,25 +3136,26 @@
   .elf-loading-dvd { opacity: 1; }
 }
 
-/* Bouncy controls tuned to the current Manrope / Cinema OTT shell */
+/* Rectangular glass skip control, surfaced near the right-center of the video. */
 .elf-skip {
-  background: var(--elf-accent);
-  border: 0;
-  color: #14141a;
+  background: rgba(10, 12, 17, 0.82);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
   font: 700 13px/1 var(--elf-font);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.38), 0 0 0 2px rgba(255, 255, 255, 0.2) inset;
-  transition: opacity 0.2s ease, transform 0.34s var(--elf-spring), filter 0.18s ease;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  transition: opacity 0.2s ease, transform 0.22s var(--elf-spring), filter 0.15s ease, border-color 0.15s ease;
 }
 .elf-skip-prog {
   z-index: 0;
-  background: rgba(20, 20, 26, 0.16);
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.16));
 }
 .elf-skip:hover {
-  filter: brightness(1.06);
-  transform: translateY(-1px) scale(1.04);
+  filter: brightness(1.1);
+  border-color: rgba(255, 255, 255, 0.48);
+  transform: translate(-2px, -50%);
 }
 .elf-skip:active {
-  transform: scale(0.84);
+  transform: translate(0, -50%) scale(0.97);
 }
 .elf-skip-label { z-index: 1; }
 

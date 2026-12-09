@@ -63,6 +63,14 @@ export function playbackQualityRank(option: PlaybackPriorityOption): number {
   return 0;
 }
 
+/** True only when a single measured rendition or fixed-quality label identifies 480p. */
+function isOnly480pOption(option: PlaybackPriorityOption): boolean {
+  if (option.qualityLabelsUnreliable) return false;
+  const heights = (option.qualityLadder ?? []).filter(height => Number.isFinite(height) && height > 0);
+  if (heights.length) return heights.every(height => height === 480);
+  return playbackQualityRank(option) === 480;
+}
+
 /**
  * Whether the option can safely be treated as one audio-language source for
  * the single-audio quality tier. A provider's multi-language claim is not
@@ -117,7 +125,7 @@ export function playbackLanguageTier(option: PlaybackPriorityOption, preferredLa
  * quality ladder first, a selected-language quality ladder second, then a
  * selected-language multi-language source without a ladder. Fixed-quality and
  * unrelated fallbacks follow. Source 1 stays last among matching-language
- * options, but ahead of unrelated-language fallbacks when it is the only match.
+ * options; the final source-list pass positions 480p-only options after Source 1.
  */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
@@ -142,6 +150,38 @@ export function comparePlaybackOptionPriority(
   const qualityDiff = playbackQualityRank(b) - playbackQualityRank(a);
   const languageDiff = playbackLanguageTier(a, preferredLang) - playbackLanguageTier(b, preferredLang);
   return tierA === 3 ? qualityDiff || languageDiff : languageDiff || qualityDiff;
+}
+
+/** Preserve the normal source order, but place every 480p-only row after Source 1. */
+export function move480pOnlyOptionsBelowSourceOne<T>(
+  entries: T[],
+  optionOf: (entry: T) => PlaybackPriorityOption,
+): T[] {
+  let lastSourceOneIndex = -1;
+  for (let index = 0; index < entries.length; index++) {
+    if (optionOf(entries[index]!).sourceId === 'source-1') lastSourceOneIndex = index;
+  }
+  if (lastSourceOneIndex < 0) return entries;
+
+  const demoted: T[] = [];
+  const retained: T[] = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    const option = optionOf(entry);
+    if (index < lastSourceOneIndex && option.sourceId !== 'source-1' && isOnly480pOption(option)) {
+      demoted.push(entry);
+    } else {
+      retained.push(entry);
+    }
+  }
+  if (!demoted.length) return entries;
+
+  let insertAt = 0;
+  for (let index = 0; index < retained.length; index++) {
+    if (optionOf(retained[index]!).sourceId === 'source-1') insertAt = index + 1;
+  }
+  retained.splice(insertAt, 0, ...demoted);
+  return retained;
 }
 
 function isAudioDiscoveryHint(candidate: RawStreamCandidate): boolean {
@@ -475,5 +515,6 @@ export function selectPlaybackCandidates(
     latencyOf(a) - latencyOf(b) ||
     (stableOrder.get(a) ?? 0) - (stableOrder.get(b) ?? 0),
   );
-  return finalEntries.map(({ adapter, candidate }) => ({ adapter, candidate }));
+  return move480pOnlyOptionsBelowSourceOne(finalEntries, priorityOption)
+    .map(({ adapter, candidate }) => ({ adapter, candidate }));
 }

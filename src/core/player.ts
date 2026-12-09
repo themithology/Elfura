@@ -922,12 +922,14 @@ export class ElfuraPlayer {
    * measured match for the selected language. Within matching lanes, a
    * multi-language source with a real ladder ranks first, a selected-language
    * ladder second, and multi-language without a ladder third; fixed quality and
-   * unrelated fallbacks follow. Resolution breaks ties within each class.
+   * unrelated fallbacks follow. Resolution breaks ties within each class, then
+   * any 480p-only rows are kept below Source 1.
    */
   reorderSourcesHierarchy(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
     const lang = preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? null;
     this.sources.sort((a, b) => this.compareSourcePriority(a, b, lang));
+    this.move480pOnlyBelowSourceOne(this.sources, source => source);
     this.emit('sources', this.sources);
   }
 
@@ -936,6 +938,7 @@ export class ElfuraPlayer {
     if (this.sources.length <= 1) return;
     const lang = preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? null;
     this.sources.sort((a, b) => this.compareSourcePriority(a, b, lang));
+    this.move480pOnlyBelowSourceOne(this.sources, source => source);
   }
 
   /** Find a measured/sidecar language match safe to open without another probe. */
@@ -1154,26 +1157,32 @@ export class ElfuraPlayer {
     const rankCandidate = (candidate: SourceOption): SourceOption => candidate.livenessUnverified
       ? { ...candidate, livenessUnverified: false }
       : candidate;
-    const best = this.sources
-      .filter(candidate =>
-        candidate.id !== current.id &&
-        candidate.url !== current.url &&
-        !(candidate.fingerprint && current.fingerprint && candidate.fingerprint === current.fingerprint) &&
-        candidate.type === 'hls' &&
-        this.canPreProbeViaFetch(candidate) &&
-        !this.isCandidateFailed(candidate) &&
-        !candidate.animeUnverified &&
-        (!candidate.livenessUnverified ||
-          (this.lateSourceUpgradeProbeRetryAfter.get(probeKey(candidate)) ?? 0) <= now) &&
-        (!requiredSource || candidate.sourceId === requiredSource) &&
-        (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!)) &&
-        this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang) &&
-        this.compareSourcePriority(rankCandidate(candidate), current, preferredLang) < 0,
-      )
-      .sort((a, b) =>
-        Number(Boolean(a.livenessUnverified)) - Number(Boolean(b.livenessUnverified)) ||
-        this.compareSourcePriority(rankCandidate(a), rankCandidate(b), preferredLang),
-      )[0];
+    const upgradeCandidates = this.move480pOnlyBelowSourceOne(
+      this.sources
+        .filter(candidate =>
+          candidate.id !== current.id &&
+          candidate.url !== current.url &&
+          !(candidate.fingerprint && current.fingerprint && candidate.fingerprint === current.fingerprint) &&
+          candidate.type === 'hls' &&
+          this.canPreProbeViaFetch(candidate) &&
+          !this.isCandidateFailed(candidate) &&
+          !candidate.animeUnverified &&
+          (!candidate.livenessUnverified ||
+            (this.lateSourceUpgradeProbeRetryAfter.get(probeKey(candidate)) ?? 0) <= now) &&
+          (!requiredSource || candidate.sourceId === requiredSource) &&
+          (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!)) &&
+          this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang) &&
+          !(current.sourceId === 'source-1' && candidate.sourceId !== 'source-1' && this.isOnly480pOption(candidate)) &&
+          ((candidate.sourceId === 'source-1' && current.sourceId !== 'source-1' && this.isOnly480pOption(current)) ||
+            this.compareSourcePriority(rankCandidate(candidate), current, preferredLang) < 0),
+        )
+        .sort((a, b) =>
+          Number(Boolean(a.livenessUnverified)) - Number(Boolean(b.livenessUnverified)) ||
+          this.compareSourcePriority(rankCandidate(a), rankCandidate(b), preferredLang),
+        ),
+      candidate => candidate,
+    );
+    const best = upgradeCandidates[0];
 
     if (!best) {
       this.lateSourceUpgradePending = false;
@@ -1627,9 +1636,13 @@ export class ElfuraPlayer {
             !this.activeProbe &&
             !this.exhaustedRecoveryInFlight;
           if (nothingPlaying) {
-            const next = [...pushedOptions]
-              .filter(option => !this.isCandidateFailed(option))
-              .sort((a, b) => this.compareSourcePriority(a, b, this.desiredAudioLang))[0];
+            const rankedPushedOptions = this.move480pOnlyBelowSourceOne(
+              [...pushedOptions]
+                .filter(option => !this.isCandidateFailed(option))
+                .sort((a, b) => this.compareSourcePriority(a, b, this.desiredAudioLang)),
+              option => option,
+            );
+            const next = rankedPushedOptions[0];
             if (next) {
               this.attemptPulseAt = Date.now();
               void this.activateSourceOption(next, false);
@@ -1886,6 +1899,47 @@ export class ElfuraPlayer {
       if (label.includes(String(height))) return height;
     }
     return 0;
+  }
+
+  /** True only when a single measured rendition or fixed-quality label identifies 480p. */
+  private isOnly480pOption(opt: SourceOption): boolean {
+    if (opt.qualityLabelsUnreliable) return false;
+    const heights = (opt.qualityLadder ?? []).filter((height) => Number.isFinite(height) && height > 0);
+    if (heights.length) return heights.every((height) => height === 480);
+    return this.qualityRank(opt) === 480;
+  }
+
+  /** Preserve normal source ordering while moving any 480p-only rows below Source 1. */
+  private move480pOnlyBelowSourceOne<T>(
+    rows: T[],
+    optionOf: (row: T) => SourceOption,
+  ): T[] {
+    let lastSourceOneIndex = -1;
+    for (let index = 0; index < rows.length; index++) {
+      if (optionOf(rows[index]!).sourceId === 'source-1') lastSourceOneIndex = index;
+    }
+    if (lastSourceOneIndex < 0) return rows;
+
+    const demoted: T[] = [];
+    const retained: T[] = [];
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!;
+      const option = optionOf(row);
+      if (index < lastSourceOneIndex && option.sourceId !== 'source-1' && this.isOnly480pOption(option)) {
+        demoted.push(row);
+      } else {
+        retained.push(row);
+      }
+    }
+    if (!demoted.length) return rows;
+
+    let insertAt = 0;
+    for (let index = 0; index < retained.length; index++) {
+      if (optionOf(retained[index]!).sourceId === 'source-1') insertAt = index + 1;
+    }
+    retained.splice(insertAt, 0, ...demoted);
+    rows.splice(0, rows.length, ...retained);
+    return rows;
   }
 
   /**
@@ -2315,10 +2369,13 @@ export class ElfuraPlayer {
     return new Promise((resolve) => {
       const rankSuccesses = (): SourceOption[] => {
         if (!successes.length) return [];
-        successes.sort((a, b) =>
-          this.compareSourcePriority(a.opt, b.opt, targetLang) || a.rttMs - b.rttMs,
+        const ranked = this.move480pOnlyBelowSourceOne(
+          successes.sort((a, b) =>
+            this.compareSourcePriority(a.opt, b.opt, targetLang) || a.rttMs - b.rttMs,
+          ),
+          success => success.opt,
         );
-        return successes.map((success) => success.opt);
+        return ranked.map((success) => success.opt);
       };
 
       const finish = () => {
@@ -3313,13 +3370,16 @@ export class ElfuraPlayer {
     // the same measured-language hierarchy as the source list: combined
     // multi-language/ABR, selected-language ABR, multi-language-only, then fixed
     // quality, with resolution compared only inside each capability.
-    const candidates = this.sources
-      .filter((s) => !this.isCandidateFailed(s) && !excludeIds.has(s.id) && matchesOrCanCarryLang(s))
-      .sort((a, b) =>
-        Number(Boolean(this.manualSourceGroup && b.sourceId === this.manualSourceGroup)) -
-          Number(Boolean(this.manualSourceGroup && a.sourceId === this.manualSourceGroup)) ||
-        this.compareSourcePriority(a, b, targetLang),
-      );
+    const candidates = this.move480pOnlyBelowSourceOne(
+      this.sources
+        .filter((s) => !this.isCandidateFailed(s) && !excludeIds.has(s.id) && matchesOrCanCarryLang(s))
+        .sort((a, b) =>
+          Number(Boolean(this.manualSourceGroup && b.sourceId === this.manualSourceGroup)) -
+            Number(Boolean(this.manualSourceGroup && a.sourceId === this.manualSourceGroup)) ||
+          this.compareSourcePriority(a, b, targetLang),
+        ),
+      source => source,
+    );
 
     if (candidates.length > 0) {
       this.shell.dataset.buffering = 'true';
@@ -5224,6 +5284,7 @@ export class ElfuraPlayer {
           : Number(s.sourceId === this.currentSource?.sourceId);
       ordered.sort((a, b) =>
         manualRank(b) - manualRank(a) || this.compareSourcePriority(a, b, lang));
+      this.move480pOnlyBelowSourceOne(ordered, source => source);
       const next = ordered[0];
       if (selectedManualGroup && next?.sourceId !== selectedManualGroup) this.manualSourceGroup = null;
       if (!next) {
