@@ -1560,6 +1560,10 @@ export class PlayerUI {
       this.syncCapabilities();
       this.rebuildPanelIfOpen();
     });
+    bus.on('subtitleError', (d) => {
+      const message = (d as { message?: string })?.message ?? 'Subtitle track could not be loaded';
+      this.showToast(`${message}. Try another track.`, 6000, 'warn');
+    });
     bus.on('volumechange', (d) => this.syncVolume(d as { volume: number; muted: boolean }));
     bus.on('speedchange', (d) => {
       const sp = (d as { speed?: number })?.speed ?? v.playbackRate;

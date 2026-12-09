@@ -52,7 +52,7 @@ import {
 } from './audio';
 import { EventBus, PostMessageBridge, type CommandName, type EventName } from './events';
 import { resolveInput, type ElfuraConfig, type ResolvedInput } from './config';
-import { fetchCues, parseCues, type Cue } from '../subs/parser';
+import { fetchSubtitleText, parseCues, parseTimestamp, type Cue } from '../subs/parser';
 import { SubtitleRenderer } from '../subs/renderer';
 import { DEFAULT_SUB_STYLE, saveStoredStyle, type SubtitleStyle } from '../subs/style';
 
@@ -443,6 +443,24 @@ export function hlsEngineConfig(
 }
 
 const LATE_SOURCE_UPGRADE_GRACE_MS = 4_000;
+const MAX_SUBTITLE_PLAYLIST_SEGMENTS = 1_200;
+const MAX_SUBTITLE_PLAYLIST_TEXT_CHARS = 16 * 1024 * 1024;
+
+function subtitleSegmentOffset(vtt: string, elapsedSec: number): number {
+  const mapLine = /X-TIMESTAMP-MAP\s*=\s*([^\r\n]+)/i.exec(vtt)?.[1];
+  const localRaw = mapLine ? /\bLOCAL:([^,\s]+)/i.exec(mapLine)?.[1] : undefined;
+  const mpegTsRaw = mapLine ? /\bMPEGTS:(\d+)/i.exec(mapLine)?.[1] : undefined;
+  const localSec = localRaw ? parseTimestamp(localRaw) : null;
+  const mpegTs = Number(mpegTsRaw);
+  if (localSec === null || !Number.isFinite(mpegTs)) return elapsedSec;
+
+  // MPEGTS is a 33-bit 90 kHz clock. Choose the rollover nearest the playlist
+  // position so long-running streams still map cues onto the media timeline.
+  const rolloverSec = (2 ** 33) / 90_000;
+  const mappedSec = mpegTs / 90_000;
+  const unwrappedSec = mappedSec + Math.round((elapsedSec - mappedSec) / rolloverSec) * rolloverSec;
+  return unwrappedSec - localSec;
+}
 
 export class ElfuraPlayer {
   readonly sessionId = Math.random().toString(36).slice(2, 10);
@@ -506,6 +524,8 @@ export class ElfuraPlayer {
   private audioBoostShelf: BiquadFilterNode | null = null;
   private audioBoostGain: GainNode | null = null;
   private subtitleOffsetSec = 0;
+  /** Invalidates subtitle fetches when a different track, source, or episode wins. */
+  private subtitleRequestSeq = 0;
   private seasonCatalogCache = new Map<number, SeasonCatalogInfo>();
   private nextEpisodeTarget: NextEpisodeTarget | null = null;
   private prewarmedKeyTriggered = '';
@@ -3336,7 +3356,10 @@ export class ElfuraPlayer {
 
   async setSubtitle(idOrLang: string | null): Promise<boolean> {
     if (idOrLang === null) {
+      this.subtitleRequestSeq++;
       this.currentSubtitle = null;
+      this.cues = [];
+      this.renderer?.setCues(this.cues);
       this.renderer?.setEnabled(false);
       if (this.hls) this.hls.subtitleTrack = -1;
       this.emit('subtitleChange', { id: null, lang: null });
@@ -3347,11 +3370,33 @@ export class ElfuraPlayer {
       this.subtitleTracks.find((t) => t.lang === idOrLang || t.lang.split('-')[0] === String(idOrLang).split('-')[0]);
     if (!track) return false;
 
-    this.currentSubtitle = track;
-    this.renderer?.setEnabled(true);
-    await this.loadSubtitleCues(track);
-    this.emit('subtitleChange', { id: track.id, lang: track.lang, label: track.label });
-    return true;
+    const requestSeq = ++this.subtitleRequestSeq;
+    try {
+      const cues = await this.loadSubtitleCues(track);
+      if (this.destroyed || requestSeq !== this.subtitleRequestSeq) return false;
+      this.cues = cues;
+      this.currentSubtitle = track;
+      this.renderer?.setEnabled(true);
+      this.renderer?.setCues(this.cues);
+      this.emit('subtitleChange', { id: track.id, lang: track.lang, label: track.label });
+      return true;
+    } catch (err) {
+      if (this.destroyed || requestSeq !== this.subtitleRequestSeq) return false;
+      const error = err as { name?: string; message?: string };
+      const message = error?.name === 'AbortError' || error?.name === 'TimeoutError'
+        ? 'Subtitle request timed out'
+        : /^HTTP \d{3}$/.test(error?.message ?? '')
+          ? `Subtitle request failed (${error.message})`
+          : error?.message === 'subtitle response too large'
+            ? 'Subtitle response exceeded the size limit'
+            : error?.message === 'no subtitle cues found'
+              ? 'No readable captions were found in this track'
+              : 'Subtitle track could not be loaded';
+      // Caption retrieval is non-fatal to playback. Keep this local-only event
+      // separate from `error`, which embedding hosts use for player failover.
+      this.emit('subtitleError', { code: 'subtitle-load-failed', lang: track.lang, message });
+      return false;
+    }
   }
 
   setSubtitleStyle(patch: Partial<SubtitleStyle>): void {
@@ -4126,6 +4171,7 @@ export class ElfuraPlayer {
   }
 
   private teardownEngine(): void {
+    this.subtitleRequestSeq++;
     this.clearStartupWatchdog();
     this.clearNativeAudioTrackListeners();
     // Native media uses a property handler (rather than an engine instance), so
@@ -5107,50 +5153,77 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Native HLS subtitles arrive as a media playlist of subtitle segments, not one
-   * file. Resolve all non-comment segment URIs (including `/api/v1/stream?t=...`
-   * URLs), concatenate in order, and parse with our own subtitle engine.
+   * Load a standalone VTT/SRT/ASS file or an HLS WebVTT media playlist. HLS
+   * subtitle renditions are often listed as a playlist URL, so treat the
+   * playlist as a container even when the track came from a source sidecar.
    */
-  private async loadSubtitleCues(track: SubtitleTrack): Promise<void> {
-    const grab = async (u: string) => (await fetch(u, { credentials: 'omit' })).text();
-    try {
-      if (track.kind === 'external' && track.url) {
-        const res = await fetchCues(track.url);
-        this.cues = res.cues;
-        this.renderer?.setCues(this.cues);
-        return;
-      }
-      if (track.url) {
-        const body = await grab(track.url);
-        if (!/#EXTINF/i.test(body)) {
-          const res = parseCues(body, track.url);
-          this.cues = res.cues;
-          this.renderer?.setCues(this.cues);
-          return;
-        }
-        const base = new URL(track.url, window.location.href);
-        const segs = body
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter((l) => l.length > 0 && !l.startsWith('#'));
-        const parts: string[] = [];
-        for (const seg of segs) {
-          try {
-            parts.push(await grab(new URL(seg, base).toString()));
-          } catch {
-            /* skip an unavailable segment */
-          }
-        }
-        const res = parseCues(parts.join('\n'), track.url);
-        this.cues = res.cues;
-        this.renderer?.setCues(this.cues);
-        return;
-      }
-      this.cues = [];
-      this.renderer?.setCues(this.cues);
-    } catch (err) {
-      this.emit('error', { code: 'subtitle-load-failed', message: String(err), lang: track.lang });
+  private async loadSubtitleCues(track: SubtitleTrack): Promise<Cue[]> {
+    if (!track.url) throw new Error('subtitle URL missing');
+    const body = await fetchSubtitleText(track.url);
+    const playlist = body.replace(/^\uFEFF/, '').trimStart();
+    if (!/^#EXTM3U\b/i.test(playlist) || !/#EXTINF/i.test(playlist)) {
+      const cues = parseCues(body, track.url).cues;
+      if (!cues.length) throw new Error('no subtitle cues found');
+      return cues;
     }
+
+    const base = new URL(track.url, window.location.href);
+    const segments: { url: string; startSec: number }[] = [];
+    let elapsedSec = 0;
+    let nextDurationSec = 0;
+    for (const rawLine of playlist.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const duration = /^#EXTINF:([\d.]+)/i.exec(line);
+      if (duration) {
+        const parsedDuration = Number(duration[1]);
+        nextDurationSec = Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 0;
+        continue;
+      }
+      if (line.startsWith('#')) continue;
+      segments.push({ url: new URL(line, base).toString(), startSec: elapsedSec });
+      elapsedSec += nextDurationSec;
+      nextDurationSec = 0;
+      if (segments.length > MAX_SUBTITLE_PLAYLIST_SEGMENTS) {
+        throw new Error('subtitle playlist has too many segments');
+      }
+    }
+    if (!segments.length) throw new Error('subtitle playlist contains no segments');
+
+    const cueSets: Cue[][] = Array.from({ length: segments.length }, () => []);
+    let nextIndex = 0;
+    let totalChars = body.length;
+    let tooLarge = false;
+    const workers = Math.min(6, segments.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (true) {
+        const index = nextIndex++;
+        if (index >= segments.length || tooLarge) return;
+        const segment = segments[index];
+        try {
+          const text = await fetchSubtitleText(segment.url);
+          totalChars += text.length;
+          if (totalChars > MAX_SUBTITLE_PLAYLIST_TEXT_CHARS) {
+            tooLarge = true;
+            return;
+          }
+          const cues = parseCues(text, segment.url).cues;
+          const offset = subtitleSegmentOffset(text, segment.startSec);
+          cueSets[index] = cues.map((cue) => ({
+            ...cue,
+            id: `${index}:${cue.id}`,
+            start: cue.start + offset,
+            end: cue.end + offset,
+          }));
+        } catch {
+          // A missing segment must not hide captions from the remaining ones.
+        }
+      }
+    }));
+    if (tooLarge) throw new Error('subtitle response too large');
+    const cues = cueSets.flat().sort((a, b) => a.start - b.start || a.end - b.end);
+    if (!cues.length) throw new Error('no subtitle cues found');
+    return cues;
   }
 
   /* ------------------------------------------------------------------ */
