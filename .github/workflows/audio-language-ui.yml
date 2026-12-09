@@ -14,6 +14,7 @@ on:
       - 'backend/test/player-audio-retry.mjs'
       - 'backend/test/player-audio-autoswitch.mjs'
       - 'backend/test/player-late-source-upgrade.mjs'
+      - 'backend/test/player-ui-playback-state.mjs'
       - 'backend/test/player-smooth-switch.mjs'
       - 'backend/test/player-source-transition.mjs'
       - 'backend/test/player-transition-cache-browser.mjs'
@@ -44,6 +45,7 @@ jobs:
       - run: node backend/test/player-audio-retry.mjs
       - run: node backend/test/player-audio-autoswitch.mjs
       - run: node backend/test/player-late-source-upgrade.mjs
+      - run: node backend/test/player-ui-playback-state.mjs
       - name: Verify smooth source re-attach and warmed playhead resources
         run: node backend/test/player-smooth-switch.mjs && node backend/test/player-source-transition.mjs
       - run: node backend/test/source-priority.mjs

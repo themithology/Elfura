@@ -489,6 +489,8 @@ export class ElfuraPlayer {
   private lateHydrationToken = 0;
   /** Do not start another promotion until the current automatic source is playing. */
   private lateSourceUpgradeInFlight = false;
+  /** Keep one automatic source cutover per episode; later discoveries stay in the picker. */
+  private lateSourceUpgradeAttempted = false;
   private lateSourceUpgradeLoadSeq = 0;
   private lateSourceUpgradeWarmupSeq = 0;
   private lateSourceUpgradePending = false;
@@ -1075,18 +1077,21 @@ export class ElfuraPlayer {
   }
 
   /**
-   * In Auto mode, promote playback whenever a better verified source becomes
-   * available, preflighting promising unverified rows off-stream first. Keep the
-   * selected language and any explicit provider preference;
-   * promotions are monotonic by source priority and can repeat when stronger
-   * evidence arrives after an earlier switch. Wait for each promoted source to
-   * play before starting another switch, and briefly wait on known pending
-   * groups so one promotion targets the best candidate already in flight.
-   * This ranks sources only; HLS/DASH still choose a sustainable rendition and
-   * retain their normal player-size/bitrate limits.
+   * In Auto mode, allow at most one late source cutover per episode. The target
+   * must be a same-origin/backend HLS source so its manifest, selected rendition,
+   * audio playlist and playhead fragment can be prepared off-stream first. If
+   * that preparation is unavailable or inconclusive, keep the healthy source
+   * playing and leave the alternative in the source picker. Pending groups get
+   * a short grace period so the single cutover can target the best candidate
+   * already in flight; later discoveries never cascade into more switches.
    */
   private maybeUpgradeToBetterLateSource(): void {
     if (this.destroyed) {
+      this.lateSourceUpgradePending = false;
+      this.clearLateSourceUpgradeWait();
+      return;
+    }
+    if (this.lateSourceUpgradeAttempted) {
       this.lateSourceUpgradePending = false;
       this.clearLateSourceUpgradeWait();
       return;
@@ -1154,12 +1159,12 @@ export class ElfuraPlayer {
         candidate.id !== current.id &&
         candidate.url !== current.url &&
         !(candidate.fingerprint && current.fingerprint && candidate.fingerprint === current.fingerprint) &&
+        candidate.type === 'hls' &&
+        this.canPreProbeViaFetch(candidate) &&
         !this.isCandidateFailed(candidate) &&
         !candidate.animeUnverified &&
-        (!candidate.livenessUnverified || (
-          this.canPreProbeViaFetch(candidate) &&
-          (this.lateSourceUpgradeProbeRetryAfter.get(probeKey(candidate)) ?? 0) <= now
-        )) &&
+        (!candidate.livenessUnverified ||
+          (this.lateSourceUpgradeProbeRetryAfter.get(probeKey(candidate)) ?? 0) <= now) &&
         (!requiredSource || candidate.sourceId === requiredSource) &&
         (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!)) &&
         this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang) &&
@@ -1200,6 +1205,7 @@ export class ElfuraPlayer {
       this.preflightLateSourceUpgrade(best, preferredLang);
       return;
     }
+    this.lateSourceUpgradeAttempted = true;
     this.lateSourceUpgradeInFlight = true;
     this.lateSourceUpgradeLoadSeq = 0;
     const warmupSeq = this.lateSourceUpgradeWarmupSeq = (this.lateSourceUpgradeWarmupSeq ?? 0) + 1;
@@ -1209,10 +1215,9 @@ export class ElfuraPlayer {
     const episodeGeneration = this.episodeGeneration;
     this.attemptPulseAt = Date.now();
     // Keep the current stream playing while we warm the target HLS manifest,
-    // rendition playlist, and the fragment at the current playhead. The relay
-    // gives manifests/fragments short cache lifetimes, so the actual engine
-    // attach can consume those same resources without a cold-start buffer gap.
-    void this.prewarmSourceSwitch(best, preferredLang).catch(() => false).finally(() => {
+    // rendition playlist, selected audio playlist, and playhead fragment. A
+    // failed or unsupported warm-up is a veto: never cut over to a cold source.
+    void this.prewarmSourceSwitch(best, preferredLang).then(prewarmed => {
       if (warmupSeq !== this.lateSourceUpgradeWarmupSeq) return;
       if (this.destroyed ||
           this.episodeGeneration !== episodeGeneration ||
@@ -1222,26 +1227,25 @@ export class ElfuraPlayer {
         if (this.lateSourceUpgradeInFlight && this.lateSourceUpgradeLoadSeq === 0) {
           this.clearLateSourceUpgradeInFlight();
         }
-        if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
         return;
       }
-      if (this.qualityMode !== 'auto' || !this.sources.includes(best) || this.isCandidateFailed(best)) {
+      if (!prewarmed || this.qualityMode !== 'auto' || !this.sources.includes(best) || this.isCandidateFailed(best)) {
         this.clearLateSourceUpgradeInFlight();
-        if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
         return;
       }
       void this.activateSourceOption(best, true).catch(() => {
         this.clearLateSourceUpgradeInFlight();
-        if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
       });
+    }).catch(() => {
+      if (warmupSeq === this.lateSourceUpgradeWarmupSeq) this.clearLateSourceUpgradeInFlight();
     });
   }
 
   /**
-   * Warm the next HLS fragment in the browser cache without touching the active
-   * media element. This is deliberately best-effort and bounded: an old or
-   * cross-origin candidate simply takes the normal attach path after the short
-   * deadline, while healthy playback continues during the warm-up.
+   * Validate and warm the candidate's HLS manifest, lowest rendition, selected
+   * audio playlist, and fragment at the active playhead without touching the
+   * media element. A false result means an automatic cutover must be canceled;
+   * manual selection and failure recovery use their own attach paths.
    */
   private async prewarmSourceSwitch(option: SourceOption, preferredLang: string | null): Promise<boolean> {
     if (option.type !== 'hls' || !this.canPreProbeViaFetch(option)) return false;
@@ -1353,7 +1357,12 @@ export class ElfuraPlayer {
     try {
       const root = await fetchText(rootUrl);
       if (!root) return false;
-      const lines = root.text.split(/\r?\n/).map(line => line.trim());
+      const rootManifest = root.text.trimStart();
+      if (!rootManifest.startsWith('#EXTM3U') ||
+          hlsHevcDefinitelyUnsupported(rootManifest, mime => this.supportsHlsMimeType(mime))) {
+        return false;
+      }
+      const lines = rootManifest.split(/\r?\n/).map(line => line.trim());
       const variants: { url: string; height: number; bandwidth: number }[] = [];
       const audio: { url: string; lang: string; isDefault: boolean }[] = [];
       for (let index = 0; index < lines.length; index++) {
@@ -1387,6 +1396,8 @@ export class ElfuraPlayer {
       const matchingAudio = preferredLang
         ? audio.find(track => matchScore(preferredLang, track.lang) >= 0)
         : undefined;
+      const hasTaggedAudio = audio.some(track => canonLang(track.lang) !== 'und');
+      if (preferredLang && hasTaggedAudio && !matchingAudio) return false;
       const defaultAudio = matchingAudio ?? audio.find(track => track.isDefault) ?? audio[0];
       const audioTask = defaultAudio
         ? fetchText(defaultAudio.url).then(audioPlaylist => audioPlaylist
@@ -2432,6 +2443,7 @@ export class ElfuraPlayer {
   private async resolveFromBackend(): Promise<void> {
     const cfg = this.input.config;
     if (!cfg.tmdb || this.destroyed) return;
+    this.lateSourceUpgradeAttempted = false;
     this.clearLateSourceUpgradeProbe();
     this.manualSourceGroup = null;
     this.resolveAbort?.abort();
@@ -4161,6 +4173,7 @@ export class ElfuraPlayer {
     const nextAniListEpisode = this.anilistEpisodeForTarget(season, episode);
     const pre = this.prewarmedNext;
     const generation = ++this.episodeGeneration;
+    this.lateSourceUpgradeAttempted = false;
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
     this.clearLateSourceUpgradeInFlight();

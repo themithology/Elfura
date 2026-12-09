@@ -397,6 +397,7 @@ export class PlayerUI {
     const cfg = this.player.config;
     shell.dataset.controls = String(cfg.controls !== false);
     shell.dataset.playing = 'false';
+    shell.dataset.paused = 'true';
     shell.dataset.fullscreen = 'false';
     shell.dataset.locked = 'false';
     shell.dataset.pauseScreen = 'false';
@@ -1266,6 +1267,64 @@ export class PlayerUI {
   /* Wiring & Gestures                                                   */
   /* ------------------------------------------------------------------ */
 
+  /** Treat the media element as the source of truth, not the event name. A stale
+   * play/pause event can arrive while a replacement source is attaching. */
+  private syncPlaybackStateFromMedia(): boolean {
+    const playing = !this.player.video.paused && !this.player.video.ended;
+    this.player.shell.dataset.playing = String(playing);
+    this.player.shell.dataset.paused = String(!playing);
+    this.playBtn.innerHTML = playing ? I.pauseSolid : I.playSolid;
+    this.playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    return playing;
+  }
+
+  private handleVideoPlay(): void {
+    if (!this.syncPlaybackStateFromMedia()) return;
+    const shell = this.player.shell;
+    const firstStart = !this.hasStartedPlayback;
+    this.hasStartedPlayback = true;
+    clearTimeout(this.pauseIdleTimer);
+    shell.dataset.pauseScreen = 'false';
+
+    // Brand pill: 100% opacity when started, then fades smoothly while playing!
+    clearTimeout(this.startWindowTimer);
+    if (firstStart) {
+      shell.dataset.brandFull = 'true';
+      this.startWindowTimer = window.setTimeout(() => {
+        if (!this.player.video.paused) {
+          shell.dataset.brandFull = 'false';
+        }
+      }, 3600);
+    } else {
+      shell.dataset.brandFull = 'false';
+    }
+
+    this.flashIcon(I.playSolid);
+    this.scheduleHide();
+    this.showRatingIntroIfReady();
+  }
+
+  private handleVideoPause(): void {
+    if (this.syncPlaybackStateFromMedia()) return;
+    const v = this.player.video;
+    const shell = this.player.shell;
+    this.stopHold2x();
+    this.hideRatingIntro();
+    clearTimeout(this.startWindowTimer);
+    // When paused: brand logo & TheOGPirateBot opacity is 100%!
+    shell.dataset.brandFull = 'true';
+    this.flashIcon(I.pauseSolid);
+
+    if (!this.locked) {
+      if (this.hasStartedPlayback || v.currentTime > 0) {
+        this.hasStartedPlayback = true;
+        this.enterPauseScreen();
+      } else {
+        this.showUI();
+      }
+    }
+  }
+
   private wire(): void {
     const v = this.player.video;
     const shell = this.player.shell;
@@ -1415,56 +1474,10 @@ export class PlayerUI {
       window.setTimeout(() => this.scheduleHide(), 0);
     });
 
-    v.addEventListener('play', () => {
-      const firstStart = !this.hasStartedPlayback;
-      this.hasStartedPlayback = true;
-      clearTimeout(this.pauseIdleTimer);
-      shell.dataset.pauseScreen = 'false';
-      shell.dataset.playing = 'true';
-      shell.dataset.paused = 'false';
-      this.playBtn.innerHTML = I.pauseSolid;
-      this.playBtn.setAttribute('aria-label', 'Pause');
-
-      // Brand pill: 100% opacity when started, then fades smoothly while playing!
-      clearTimeout(this.startWindowTimer);
-      if (firstStart) {
-        shell.dataset.brandFull = 'true';
-        this.startWindowTimer = window.setTimeout(() => {
-          if (!this.player.video.paused) {
-            shell.dataset.brandFull = 'false';
-          }
-        }, 3600);
-      } else {
-        shell.dataset.brandFull = 'false';
-      }
-
-      this.flashIcon(I.playSolid);
-      this.scheduleHide();
-      this.showRatingIntroIfReady();
-    });
-
-    v.addEventListener('pause', () => {
-      this.stopHold2x();
-      this.hideRatingIntro();
-      clearTimeout(this.startWindowTimer);
-      shell.dataset.playing = 'false';
-      shell.dataset.paused = 'true';
-      // When paused: brand logo & TheOGPirateBot opacity is 100%!
-      shell.dataset.brandFull = 'true';
-      this.playBtn.innerHTML = I.playSolid;
-      this.playBtn.setAttribute('aria-label', 'Play');
-      this.flashIcon(I.pauseSolid);
-
-      if (!this.locked) {
-        if (this.hasStartedPlayback || v.currentTime > 0) {
-          this.hasStartedPlayback = true;
-          this.enterPauseScreen();
-        } else {
-          this.showUI();
-        }
-      }
-    });
-
+    v.addEventListener('play', () => this.handleVideoPlay());
+    v.addEventListener('pause', () => this.handleVideoPause());
+    v.addEventListener('ended', () => this.syncPlaybackStateFromMedia());
+    v.addEventListener('emptied', () => this.syncPlaybackStateFromMedia());
     v.addEventListener('waiting', () => (shell.dataset.buffering = 'true'));
     const markPlaybackReady = () => {
       // Ignore late media events from an attempt already declared unavailable.
@@ -1476,6 +1489,7 @@ export class PlayerUI {
       this.hideInitialLoading();
     };
     v.addEventListener('playing', () => {
+      this.syncPlaybackStateFromMedia();
       markPlaybackReady();
       this.showRatingIntroIfReady();
     });
