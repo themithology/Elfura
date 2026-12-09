@@ -1580,6 +1580,13 @@ export class PlayerUI {
     });
     v.addEventListener('loadedmetadata', () => this.renderSegments());
     bus.on('autoplay:blocked', () => this.showToast('Tap to play with sound'));
+    bus.on('playRejected', (d) => {
+      const reason = (d as { reason?: string })?.reason;
+      const message = reason === 'blocked'
+        ? 'Your browser blocked playback. Tap Play to try again.'
+        : 'Playback was interrupted. Tap Play to try again.';
+      this.showToast(message, 4500, 'warn');
+    });
     bus.on('error', (d) => {
       const code = (d as { code?: string })?.code ?? '';
       if (code === 'no-sources' || code === 'all-sources-failed' || code.startsWith('resolve-')) {

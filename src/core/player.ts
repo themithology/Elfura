@@ -2673,8 +2673,28 @@ export class ElfuraPlayer {
   }
 
   play(): Promise<void> {
-    return this.video.play().catch((e) => {
-      this.emit('error', { code: 'play-failed', message: String(e) });
+    const loadSeq = this.engineLoadSeq;
+    try {
+      return this.video.play().catch((error) => this.handlePlayRejected(error, loadSeq));
+    } catch (error) {
+      // Preserve the user gesture: call video.play() synchronously, but treat a
+      // synchronous browser rejection the same as the promise rejection below.
+      this.handlePlayRejected(error, loadSeq);
+      return Promise.resolve();
+    }
+  }
+
+  private handlePlayRejected(error: unknown, loadSeq: number): void {
+    if (this.destroyed || loadSeq !== this.engineLoadSeq) return;
+    // A rejected promise can belong to an older play request even while a later
+    // request is already playing. Never announce failure for active playback.
+    if (!this.video.paused && !this.video.ended) return;
+    const name = (error as { name?: unknown } | null)?.name;
+    // load()/pause() commonly abort an outstanding play promise. That is an
+    // expected interruption, not a failed stream or a reason for host failover.
+    if (name === 'AbortError') return;
+    this.emit('playRejected', {
+      reason: name === 'NotAllowedError' ? 'blocked' : 'rejected',
     });
   }
   pause(): void {

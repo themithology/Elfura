@@ -1,0 +1,32 @@
+name: Player play rejection regression
+on:
+  push:
+    paths:
+      - '.github/workflows/player-play-rejection.yml'
+      - 'src/core/player.ts'
+      - 'src/core/events.ts'
+      - 'backend/test/player-play-errors.mjs'
+      - 'backend/test/playback-analytics.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: player-play-rejection-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  rejected-play-is-not-fatal:
+    name: Rejected play promises do not trigger host failover
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: node --experimental-strip-types backend/test/playback-analytics.mjs
+      - run: node backend/test/player-play-errors.mjs

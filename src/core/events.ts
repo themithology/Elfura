@@ -20,6 +20,7 @@ export type EventName =
   | 'progress'
   | 'durationchange'
   | 'play'
+  | 'playRejected'
   | 'pause'
   | 'ended'
   | 'buffering'
@@ -173,9 +174,9 @@ export class PostMessageBridge {
     if (this.bound) return;
     this.bound = true;
 
-    // Outbound: forward the public player events to the parent. `subtitleError`
-    // is intentionally local-only: a missing caption track must not be mistaken
-    // for a failed playback by an embedding site's fallback logic.
+    // Outbound: forward the public player events to the parent. Non-terminal
+    // local events such as `subtitleError` and `playRejected` stay in the frame:
+    // an optional track/play attempt must not trigger host player failover.
     const forward = (name: EventName) => (data: unknown) => this.post('event', name, data);
     const EVENTS: EventName[] = [
       'ready', 'state', 'timeupdate', 'progress', 'durationchange', 'play', 'pause', 'ended',
