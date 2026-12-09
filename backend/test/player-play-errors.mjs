@@ -85,6 +85,14 @@ try {
     assert.equal(parentMessages.length, 0, 'the host must not be told to skip active playback');
   }
 
+  // A normally fulfilled play() request produces no failure signal.
+  {
+    const player = makePlayer({ paused: false, play: () => Promise.resolve() });
+    await player.play();
+    assert.deepEqual(player.emitted, [], 'successful playback emits no failure event');
+    assert.equal(parentMessages.length, 0);
+  }
+
   // Browser policy blocks while paused: expose a local, non-terminal signal so
   // the player UI can ask the viewer to retry, but do not publish `error`.
   {
