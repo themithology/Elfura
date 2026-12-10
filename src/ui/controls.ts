@@ -372,6 +372,7 @@ export class PlayerUI {
   private lastSourceSig = '';
   private lastMediaSig = '';
   private skipRanges: { kind: string; start: number; end: number; label: string }[] = [];
+  private activeSkipRange: { kind: string; start: number; end: number; label: string } | null = null;
 
   constructor(player: ElfuraPlayer) {
     this.player = player;
@@ -580,13 +581,11 @@ export class PlayerUI {
     this.skipBtn.type = 'button';
     this.skipBtn.dataset.visible = 'false';
     const skipProg = el('span', 'elf-skip-prog');
-    const skipMark = el('span', 'elf-skip-mark', I.doubleChevRight);
-    skipMark.setAttribute('aria-hidden', 'true');
     this.skipLabelEl = el('span', 'elf-skip-label', 'Skip Intro');
     const skipArrow = el('span', 'elf-skip-arrow',
-      '<svg viewBox="0 0 20 20" fill="none"><path d="M3.5 10h12M10 4.5l5.5 5.5-5.5 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+      '<svg viewBox="0 0 20 20" fill="none"><path d="M3.5 10h12M10 4.5l5.5 5.5-5.5 5.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>');
     skipArrow.setAttribute('aria-hidden', 'true');
-    this.skipBtn.append(skipProg, skipMark, this.skipLabelEl, skipArrow);
+    this.skipBtn.append(skipProg, this.skipLabelEl, skipArrow);
     shell.appendChild(this.skipBtn);
 
     this.nextEpWrap = el('div', 'elf-next-ep-wrap');
@@ -2334,6 +2333,7 @@ export class PlayerUI {
     if (this.locked || this.epWheelOpen) {
       if (this.skipBtn.dataset.visible !== 'false') this.skipBtn.dataset.visible = 'false';
       if (this.nextEpWrap.dataset.visible !== 'false') this.nextEpWrap.dataset.visible = 'false';
+      this.activeSkipRange = null;
       return;
     }
     const v = this.player.video;
@@ -2341,6 +2341,15 @@ export class PlayerUI {
     const d = Number.isFinite(v.duration) ? v.duration : 0;
     const hit = this.skipRanges.find((r) => t >= r.start && t < r.end);
     const visible = !!hit;
+    const wasVisible = this.skipBtn.dataset.visible === 'true';
+    if (!visible && wasVisible && this.activeSkipRange && t >= this.activeSkipRange.end) {
+      this.lastSkipPct = '100.0';
+      this.skipBtn.style.setProperty('--elf-skip-pct', '100%');
+    } else if (!visible && !wasVisible && this.lastSkipPct !== '0.0') {
+      this.lastSkipPct = '0.0';
+      this.skipBtn.style.setProperty('--elf-skip-pct', '0%');
+    }
+    this.activeSkipRange = hit ?? null;
     if (this.skipBtn.dataset.visible !== String(visible)) {
       this.skipBtn.dataset.visible = String(visible);
     }
