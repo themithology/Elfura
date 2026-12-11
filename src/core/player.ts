@@ -174,6 +174,11 @@ function sourceHasRealQualityLadder(source: SourceOption): boolean {
   return sourceMeasuredQualityHeights(source).length > 1;
 }
 
+/** A source has the extra choice breadth that should keep Auto source ranking active. */
+function sourceHasPriorityChoiceBreadth(source: SourceOption): boolean {
+  return sourceHasRealQualityLadder(source) || sourceMeasuredLanguageCodes(source).length > 1;
+}
+
 /** Provider claims stay distinct from measured tracks, but may be source choices when no measured language exists. */
 function reportedSourceLanguages(source: Pick<SourceOption, 'audioLang' | 'availableAudioLangs' | 'reportedAudioLangs'>): string[] {
   if (sourceHasMeasuredAudioLanguage(source)) return [];
@@ -520,6 +525,8 @@ export class ElfuraPlayer {
   // A manual server choice is a group preference: try its sibling options before
   // silently hopping to another provider when the selected option fails.
   private manualSourceGroup: string | null = null;
+  /** A low-capability manual pick blocks Auto promotions until the episode changes. */
+  private manualSourceAutoUpgradeBlocked = false;
   private failedSourceIds = new Set<string>();
   private failedFingerprints = new Set<string>();
   private measuredRttByFp = new Map<string, number>();
@@ -831,6 +838,7 @@ export class ElfuraPlayer {
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
     this.manualSourceGroup = opt.sourceId;
+    this.manualSourceAutoUpgradeBlocked = !sourceHasPriorityChoiceBreadth(opt);
     this.languageSearchDeadended = false;
     const optionAudioLang = sourceSingleAudioLang(opt);
     if (canonLang(optionAudioLang) !== 'und') {
@@ -1125,6 +1133,13 @@ export class ElfuraPlayer {
       return;
     }
     if (this.lateSourceUpgradeAttempted) {
+      this.lateSourceUpgradePending = false;
+      this.clearLateSourceUpgradeWait();
+      return;
+    }
+    if (this.manualSourceAutoUpgradeBlocked) {
+      // Respect a deliberate basic-source pick for the rest of this episode.
+      // Fatal playback errors still use the normal failover path below.
       this.lateSourceUpgradePending = false;
       this.clearLateSourceUpgradeWait();
       return;
@@ -4144,6 +4159,8 @@ export class ElfuraPlayer {
     const nextAniListEpisode = this.anilistEpisodeForTarget(season, episode);
     const pre = this.prewarmedNext;
     const generation = ++this.episodeGeneration;
+    this.manualSourceGroup = null;
+    this.manualSourceAutoUpgradeBlocked = false;
     this.lateSourceUpgradeAttempted = false;
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();

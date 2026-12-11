@@ -415,22 +415,76 @@ try {
   player.lateSourceUpgradeInFlight = true;
   player.lateSourceUpgradeLoadSeq = 10;
   player.lateSourceUpgradePending = true;
+  const manualBasic = lane('manual-basic', 'source-7', '720p');
+  const manualAdaptive = lane('manual-adaptive', 'source-7', '1080p', [1080, 720]);
+  const manualMultilingual = lane('manual-multilingual', 'source-7', '720p', undefined, {
+    multiAudio: true,
+    availableAudioLangs: ['en', 'hi'],
+  });
+  player.sources = [manualBasic, manualAdaptive, manualMultilingual];
+  player.currentSource = manualBasic;
+  player.manualSourceGroup = null;
+  player.manualSourceAutoUpgradeBlocked = false;
+  player.lateSourceUpgradeAttempted = false;
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.pendingSourceGroups = [];
+  player.qualityMode = 'auto';
+  player.desiredAudioLang = null;
+  player.video.readyState = 4;
+  player.shell.dataset.buffering = 'false';
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  await player.setSource(manualBasic.id);
+  assert.equal(player.manualSourceAutoUpgradeBlocked, true,
+    'a manually selected fixed-quality, single-language source pins the automatic choice for this episode');
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, manualBasic.id,
+    'a same-provider multi-quality candidate must not silently replace the viewer\'s lower-capability pick');
+  assert.equal(loadCalls.length, 0);
+  assert.equal(preparationCalls.length, 0);
+
+  await player.setSource(manualAdaptive.id);
+  assert.equal(player.manualSourceAutoUpgradeBlocked, false,
+    'choosing a measured multi-quality source keeps normal priority promotion available');
+  await player.setSource(manualMultilingual.id);
+  assert.equal(player.manualSourceAutoUpgradeBlocked, false,
+    'measured multilingual audio breadth also counts when a source has no quality ladder');
+
+  player.input.config.mediaType = 'tv';
+  player.input.config.season = 1;
+  player.input.config.episode = 1;
+  player.manualSourceGroup = 'source-7';
+  player.manualSourceAutoUpgradeBlocked = true;
+  player.lateSourceUpgradeAttempted = true;
+  player.lateSourceUpgradeInFlight = true;
+  player.lateSourceUpgradeLoadSeq = 10;
+  player.lateSourceUpgradePending = true;
   await player.loadEpisode(1, 2);
+  assert.equal(player.manualSourceGroup, null, 'a real episode change clears the previous manual provider preference');
+  assert.equal(player.manualSourceAutoUpgradeBlocked, false, 'the priority rule is re-enabled on the next episode');
   assert.equal(player.lateSourceUpgradeInFlight, false, 'a new episode clears any old source switch lock');
   assert.equal(player.lateSourceUpgradeAttempted, false, 'a new episode gets one fresh automatic cutover');
   assert.equal(player.lateSourceUpgradeLoadSeq, 0);
   assert.equal(player.lateSourceUpgradePending, false);
+  player.manualSourceGroup = 'source-7';
+  player.manualSourceAutoUpgradeBlocked = true;
   player.lateSourceUpgradeAttempted = true;
   player.lateSourceUpgradeInFlight = true;
   player.lateSourceUpgradeLoadSeq = 11;
   player.lateSourceUpgradePending = true;
   await player.loadEpisode(1, 2);
+  assert.equal(player.manualSourceAutoUpgradeBlocked, true, 'reselecting the same episode must preserve the viewer\'s manual pin');
   assert.equal(player.lateSourceUpgradeInFlight, true, 'reselecting the same episode must not clear its active source switch');
   assert.equal(player.lateSourceUpgradeAttempted, true, 'reselecting the same episode keeps its automatic-cutover budget');
   assert.equal(player.lateSourceUpgradeLoadSeq, 11);
   assert.equal(player.lateSourceUpgradePending, true);
 
-  console.log('✓ One capability-ranked source cutover per episode is preflighted, warmed before activation, preserves position, and respects manual quality.');
+  console.log('✓ One capability-ranked source cutover per episode is preflighted, warmed before activation, preserves position, and respects manual quality and source picks.');
 } finally {
   globalThis.fetch = originalFetch;
   if (hadDocument) globalThis.document = originalDocument;
