@@ -207,6 +207,77 @@ interface SourceManifestMetadata {
   qualityOptions?: number;
 }
 
+interface SourceBufferingStat {
+  stallCount: number;
+  totalStallMs: number;
+  updatedAt: number;
+}
+
+interface SourceBufferingObservation {
+  sourceId: string;
+  optionId: string;
+  loadSeq: number;
+  startedAt: number;
+}
+
+const SOURCE_BUFFERING_HISTORY_KEY = 'elfura:source-buffering:v1';
+const SOURCE_BUFFERING_HISTORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SOURCE_BUFFERING_HISTORY_MAX_SOURCES = 32;
+const SOURCE_BUFFERING_MIN_STALL_MS = 2_000;
+const SOURCE_BUFFERING_MAX_STALL_MS = 120_000;
+
+function isSourceBufferingProne(stat?: SourceBufferingStat, now = Date.now()): boolean {
+  if (!stat || now - stat.updatedAt > SOURCE_BUFFERING_HISTORY_TTL_MS || stat.updatedAt > now + 60_000) {
+    return false;
+  }
+  // Require repeated real stalls or one severe stall so a brief network blip
+  // does not permanently demote a source on this browser.
+  return (stat.stallCount >= 2 && stat.totalStallMs >= 8_000) || stat.totalStallMs >= 18_000;
+}
+
+function loadSourceBufferingHistory(): Map<string, SourceBufferingStat> {
+  const history = new Map<string, SourceBufferingStat>();
+  try {
+    const raw = window.localStorage.getItem(SOURCE_BUFFERING_HISTORY_KEY);
+    if (!raw || raw.length > 8_192) return history;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return history;
+    const now = Date.now();
+    const entries = Object.entries(parsed as Record<string, unknown>)
+      .filter(([sourceId, value]) => {
+        if (!sourceId || sourceId.length > 80 || !value || typeof value !== 'object') return false;
+        const stat = value as Partial<SourceBufferingStat>;
+        return Number.isFinite(stat.stallCount) && Number.isFinite(stat.totalStallMs) &&
+          Number.isFinite(stat.updatedAt) && (stat.updatedAt ?? 0) <= now + 60_000 &&
+          now - (stat.updatedAt ?? 0) <= SOURCE_BUFFERING_HISTORY_TTL_MS;
+      })
+      .sort((a, b) => Number((b[1] as SourceBufferingStat).updatedAt) - Number((a[1] as SourceBufferingStat).updatedAt))
+      .slice(0, SOURCE_BUFFERING_HISTORY_MAX_SOURCES);
+    for (const [sourceId, value] of entries) {
+      const stat = value as SourceBufferingStat;
+      history.set(sourceId, {
+        stallCount: Math.max(0, Math.min(100, Math.floor(stat.stallCount))),
+        totalStallMs: Math.max(0, Math.min(600_000, Math.round(stat.totalStallMs))),
+        updatedAt: Math.max(0, Math.round(stat.updatedAt)),
+      });
+    }
+  } catch {
+    /* storage can be disabled or unavailable in embedded/private contexts */
+  }
+  return history;
+}
+
+function persistSourceBufferingHistory(history: Map<string, SourceBufferingStat>): void {
+  try {
+    const recent = [...history.entries()]
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, SOURCE_BUFFERING_HISTORY_MAX_SOURCES);
+    window.localStorage.setItem(SOURCE_BUFFERING_HISTORY_KEY, JSON.stringify(Object.fromEntries(recent)));
+  } catch {
+    /* storage failure must not interfere with playback */
+  }
+}
+
 /** Extract distinct measured HLS rendition heights; provider labels are not evidence. */
 function extractHlsQualityEvidence(manifest: string): Pick<SourceManifestMetadata, 'qualityLadder' | 'qualityOptions'> {
   const heights = new Set<number>();
@@ -530,6 +601,9 @@ export class ElfuraPlayer {
   private failedSourceIds = new Set<string>();
   private failedFingerprints = new Set<string>();
   private measuredRttByFp = new Map<string, number>();
+  /** Local browser history of sources that have repeatedly stalled during playback. */
+  private sourceBufferingHistory = loadSourceBufferingHistory();
+  private sourceBufferingObservation: SourceBufferingObservation | null = null;
   private audioTracks: AudioTrack[] = [];
   private currentAudio: AudioTrack | null = null;
   private subtitleTracks: SubtitleTrack[] = [];
@@ -727,6 +801,11 @@ export class ElfuraPlayer {
     return this.sources;
   }
 
+  /** True when this browser has observed repeated, substantial stalls for a provider. */
+  isSourceBufferingProne(sourceId: string): boolean {
+    return isSourceBufferingProne(this.sourceBufferingHistory?.get(sourceId));
+  }
+
   /** Stop an initial attempt that exceeded its UI deadline. Invalidate every
    * in-flight resolver, probe and engine so late work cannot restart playback. */
   cancelStartup(silent = false): void {
@@ -741,6 +820,7 @@ export class ElfuraPlayer {
     this.audioSearchSeq++;
     this.activeProbe?.settle({ ok: false, loadFailed: true });
     this.activeProbe = null;
+    this.finishSourceBufferingObservation();
     this.engineLoadSeq++;
     this.teardownEngine();
     this.exhaustedRecoveryInFlight = false;
@@ -874,6 +954,63 @@ export class ElfuraPlayer {
     }
   }
 
+  private beginSourceBufferingObservation(): void {
+    const source = this.currentSource;
+    if (!source?.sourceId || this.video.paused || this.video.ended || this.video.seeking) return;
+    if (this.sourceBufferingObservation?.loadSeq === this.engineLoadSeq) return;
+    this.sourceBufferingObservation = {
+      sourceId: source.sourceId,
+      optionId: source.id,
+      loadSeq: this.engineLoadSeq,
+      startedAt: Date.now(),
+    };
+  }
+
+  private clearSourceBufferingObservation(): void {
+    this.sourceBufferingObservation = null;
+  }
+
+  private finishSourceBufferingObservation(): void {
+    const observation = this.sourceBufferingObservation;
+    this.sourceBufferingObservation = null;
+    if (!observation || observation.loadSeq !== this.engineLoadSeq ||
+        this.currentSource?.id !== observation.optionId) return;
+    const durationMs = Date.now() - observation.startedAt;
+    if (durationMs < SOURCE_BUFFERING_MIN_STALL_MS) return;
+    this.recordSourceBufferingStall(
+      observation.sourceId,
+      Math.min(SOURCE_BUFFERING_MAX_STALL_MS, durationMs),
+    );
+  }
+
+  private recordSourceBufferingStall(sourceId: string, durationMs: number): void {
+    if (!sourceId || durationMs < SOURCE_BUFFERING_MIN_STALL_MS) return;
+    const now = Date.now();
+    const history = this.sourceBufferingHistory ?? (this.sourceBufferingHistory = new Map());
+    const existing = history.get(sourceId);
+    const previous = existing && now - existing.updatedAt <= SOURCE_BUFFERING_HISTORY_TTL_MS
+      ? existing
+      : undefined;
+    const wasBufferingProne = isSourceBufferingProne(previous, now);
+    const stat: SourceBufferingStat = {
+      stallCount: Math.min(100, (previous?.stallCount ?? 0) + 1),
+      totalStallMs: Math.min(600_000, (previous?.totalStallMs ?? 0) + Math.round(durationMs)),
+      updatedAt: now,
+    };
+    history.set(sourceId, stat);
+    const newestFirst = [...history.entries()].sort((a, b) => b[1].updatedAt - a[1].updatedAt);
+    history.clear();
+    for (const [id, value] of newestFirst.slice(0, SOURCE_BUFFERING_HISTORY_MAX_SOURCES)) {
+      history.set(id, value);
+    }
+    persistSourceBufferingHistory(history);
+
+    if (wasBufferingProne !== isSourceBufferingProne(stat, now)) {
+      this.sortSourcesForDisplay();
+      this.emit('sourcesUpdated', this.sources);
+    }
+  }
+
   private recordDiscoveredAudioLangs(opt: SourceOption, langs: string[]): boolean {
     const measuredLangs = [...new Set(langs.map(canonLang).filter(lang => lang !== 'und' && lang !== 'mul'))];
     if (!measuredLangs.length) return false;
@@ -976,10 +1113,10 @@ export class ElfuraPlayer {
 
   /**
    * Rank sources consistently: preserve healthy, runtime-correct playback,
-   * put sources capped at 480p in the final media tier, then honor an explicitly
-   * selected language. Other choices use maximum quality first, with measured
-   * ladders and distinct audio languages breaking ties; provider-only claims do
-   * not inflate choice breadth.
+   * put sources capped at 480p in the final media tier, honor a requested
+   * language, then demote providers with repeated local buffering evidence.
+   * Other choices use maximum quality first, with measured ladders and distinct
+   * audio languages breaking ties; provider-only claims do not inflate breadth.
    */
   reorderSourcesHierarchy(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
@@ -1959,6 +2096,17 @@ export class ElfuraPlayer {
     return !opt.qualityLabelsUnreliable && this.qualityRank(opt) === 480;
   }
 
+  /** Prefer a learned healthy alternative over a backend primary that often stalls. */
+  private chooseInitialSource(primary?: SourceOption | null, preferredLang?: string | null): SourceOption | null {
+    const selected = primary ?? this.sources[0] ?? null;
+    if (!selected || this.input?.config?.source || !this.isSourceBufferingProne(selected.sourceId)) return selected;
+    return this.sources.find(candidate =>
+      candidate.id !== selected.id &&
+      !this.isSourceBufferingProne(candidate.sourceId) &&
+      this.compareSourcePriority(candidate, selected, preferredLang) < 0,
+    ) ?? selected;
+  }
+
   /** User language is a hard intent tier; all other cases use one quality-first order. */
   private sourcePriorityTier(opt: SourceOption, preferredLang?: string | null): number {
     if (!preferredLang || canonLang(preferredLang) === 'und') return 0;
@@ -2012,6 +2160,9 @@ export class ElfuraPlayer {
     const priorityTierB = this.sourcePriorityTier(b, lang);
     const tierDiff = priorityTierA - priorityTierB;
     if (tierDiff) return tierDiff;
+    const bufferingDiff = Number(this.isSourceBufferingProne(a.sourceId)) -
+      Number(this.isSourceBufferingProne(b.sourceId));
+    if (bufferingDiff) return bufferingDiff;
     const capabilityDiff = this.compareWithinSourcePriorityTier(a, b);
     if (capabilityDiff) return capabilityDiff;
 
@@ -2793,7 +2944,7 @@ export class ElfuraPlayer {
         // backend's confirmed fallback. It stays available for the bounded
         // setAudio probe below rather than being opened blindly here.
         const languageMatch = this.findLivenessVerifiedLanguageMatch(effectiveBootLang);
-        const initial = languageMatch ?? data.primary ?? this.sources[0];
+        const initial = languageMatch ?? this.chooseInitialSource(data.primary, effectiveBootLang) ?? this.sources[0];
         await this.activateSourceOption(initial, false);
         // An explicit/stored language request may have no row-level label in the
         // first response (for example, a multi-audio manifest still being measured).
@@ -2805,7 +2956,7 @@ export class ElfuraPlayer {
         // primary immediately rather than spending a second network race
         // before hls.js gets the stream at all.
         if (!isCurrent()) return;
-        await this.activateSourceOption(data.primary ?? this.sources[0], false);
+        await this.activateSourceOption(this.chooseInitialSource(data.primary) ?? this.sources[0], false);
       }
       this.scheduleSourceMetadataHydration();
     } catch (err) {
@@ -2821,6 +2972,7 @@ export class ElfuraPlayer {
     preservePosition: boolean,
     manual = false,
   ): Promise<void> {
+    this.finishSourceBufferingObservation();
     const cfg = this.input.config;
     const episodeGeneration = this.episodeGeneration;
     const prevTime = preservePosition && Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
@@ -2865,6 +3017,7 @@ export class ElfuraPlayer {
   }
 
   async load(url: string, typeHint?: string, startHintSec?: number): Promise<void> {
+    this.finishSourceBufferingObservation();
     this.attemptPulseAt = Date.now();
     const kind = (typeHint ?? this.input.config.type ?? 'auto') as string;
     const mappedKind = kind === 'mp4' ? 'native' : kind;
@@ -4380,6 +4533,7 @@ export class ElfuraPlayer {
 
   destroy(): void {
     if (this.destroyed) return;
+    this.finishSourceBufferingObservation();
     this.destroyed = true;
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
@@ -5540,14 +5694,22 @@ export class ElfuraPlayer {
   private bindMediaEvents(): void {
     const v = this.video;
     v.addEventListener('play', () => this.emit('play', {}));
-    v.addEventListener('pause', () => this.emit('pause', {}));
+    v.addEventListener('pause', () => {
+      this.clearSourceBufferingObservation();
+      this.emit('pause', {});
+    });
+    v.addEventListener('seeking', () => this.clearSourceBufferingObservation());
     v.addEventListener('ended', () => {
       this.emit('ended', {});
       if (this.input.config.autoplayNextEp || this.input.config.next) this.emit('episode:next', {});
     });
-    v.addEventListener('waiting', () => this.emit('buffering', {}));
+    v.addEventListener('waiting', () => {
+      this.beginSourceBufferingObservation();
+      this.emit('buffering', {});
+    });
     v.addEventListener('loadeddata', () => this.clearStartupWatchdog());
     v.addEventListener('playing', () => {
+      this.finishSourceBufferingObservation();
       this.clearStartupWatchdog();
       this.emit('buffered', {});
       // A better source must prove it can play before we consider another

@@ -3061,7 +3061,8 @@ export class PlayerUI {
       const quality = optionCount > 1
         ? `${qualityBadge ? `${qualityBadge} · ` : ''}${optionCount} QUALITIES`
         : qualityBadge;
-      const badge = [languageSuffix, quality].filter(Boolean).join(' · ');
+      const bufferingBadge = this.player.isSourceBufferingProne(source.sourceId) ? 'OFTEN BUFFERS' : '';
+      const badge = [languageSuffix, quality, bufferingBadge].filter(Boolean).join(' · ');
       const selected = source.id === st.source;
       const option = this.row(source.label, badge, selected, () => {
         void this.player.setSource(source.id);
@@ -3076,6 +3077,7 @@ export class PlayerUI {
         source.label,
         audioBadge ? `Audio: ${audioBadge}` : '',
         quality ? `Video: ${quality}` : '',
+        bufferingBadge ? 'Often buffers on this browser' : '',
         selected ? 'Currently selected' : '',
       ].filter(Boolean).join('. '));
       list.appendChild(option);
