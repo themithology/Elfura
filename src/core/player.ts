@@ -386,6 +386,13 @@ export interface ElfuraPlayerOptions extends ElfuraConfig {
 
 type EngineKind = 'hls' | 'dash' | 'native';
 
+/** iOS Safari exposes native video fullscreen even when shell fullscreen is absent. */
+interface WebKitVideoFullscreen {
+  webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
+  webkitDisplayingFullscreen?: boolean;
+}
+
 /** Methods dash.js ships but its .d.ts omits. Kept tiny and cast once. */
 interface DashExtras {
   updateSettings?(settings: Record<string, unknown>): void;
@@ -588,6 +595,7 @@ export class ElfuraPlayer {
   private exhaustedRecoveryAttempted = false;
   private exhaustedRecoveryInFlight = false;
   private codecSupportCache = new Map<string, boolean>();
+  private nativeVideoFullscreen = false;
   private destroyed = false;
 
   constructor(options: ElfuraPlayerOptions = {}, search = window.location.search) {
@@ -659,6 +667,23 @@ export class ElfuraPlayer {
     return this.engineKind;
   }
 
+  private isNativeVideoFullscreen(): boolean {
+    const video = this.video as HTMLVideoElement & WebKitVideoFullscreen;
+    return this.nativeVideoFullscreen || video.webkitDisplayingFullscreen === true;
+  }
+
+  private isFullscreenActive(): boolean {
+    return document.fullscreenElement === this.shell || this.isNativeVideoFullscreen();
+  }
+
+  private canRequestFullscreen(): boolean {
+    const elementFullscreen =
+      typeof this.shell.requestFullscreen === 'function' && document.fullscreenEnabled !== false;
+    const videoFullscreen =
+      typeof (this.video as HTMLVideoElement & WebKitVideoFullscreen).webkitEnterFullscreen === 'function';
+    return elementFullscreen || videoFullscreen;
+  }
+
   getState(): PlayerState {
     const v = this.video;
     return {
@@ -678,12 +703,12 @@ export class ElfuraPlayer {
       subtitlesOn: this.renderer?.getEnabled() ?? false,
       server: this.input.config.server ?? null,
       source: this.currentSource?.id ?? null,
-      fullscreen: document.fullscreenElement === this.shell,
+      fullscreen: this.isFullscreenActive(),
       zoomMode: this.zoomMode,
       audioBoostPct: this.audioBoostPct,
       subtitleOffsetSec: this.subtitleOffsetSec,
       canPip: typeof v.requestPictureInPicture === 'function' && !v.disablePictureInPicture,
-      canFullscreen: typeof this.shell.requestFullscreen === 'function',
+      canFullscreen: this.canRequestFullscreen(),
     };
   }
 
@@ -3679,10 +3704,23 @@ export class ElfuraPlayer {
   }
 
   async fullscreen(on = true): Promise<void> {
+    const video = this.video as HTMLVideoElement & WebKitVideoFullscreen;
     try {
-      if (on && document.fullscreenElement !== this.shell) {
-        await this.shell.requestFullscreen();
-        this.lockLandscapeOrientation();
+      if (on && !this.isFullscreenActive()) {
+        if (typeof this.shell.requestFullscreen === 'function' && document.fullscreenEnabled !== false) {
+          await this.shell.requestFullscreen();
+          this.lockLandscapeOrientation();
+        } else if (typeof video.webkitEnterFullscreen === 'function') {
+          // iPhone Safari only offers native <video> fullscreen on older iOS
+          // versions. Keep the player action usable rather than hiding it just
+          // because the surrounding shell cannot enter fullscreen.
+          video.webkitEnterFullscreen();
+        } else {
+          throw new Error('Fullscreen is not supported');
+        }
+      } else if (!on && this.isNativeVideoFullscreen()) {
+        if (typeof video.webkitExitFullscreen === 'function') video.webkitExitFullscreen();
+        this.unlockLandscapeOrientation();
       } else if (!on && document.fullscreenElement) {
         this.unlockLandscapeOrientation();
         await document.exitFullscreen();
@@ -5491,8 +5529,18 @@ export class ElfuraPlayer {
     });
     v.addEventListener('volumechange', () => this.emit('volumechange', { volume: v.volume, muted: this.externalAudio.muted }));
     v.addEventListener('ratechange', () => this.emit('speedchange', { speed: v.playbackRate }));
+    v.addEventListener('webkitbeginfullscreen', () => {
+      this.nativeVideoFullscreen = true;
+      this.lockLandscapeOrientation();
+      this.emit('fullscreen', { on: true });
+    });
+    v.addEventListener('webkitendfullscreen', () => {
+      this.nativeVideoFullscreen = false;
+      this.unlockLandscapeOrientation();
+      this.emit('fullscreen', { on: false });
+    });
     document.addEventListener('fullscreenchange', () => {
-      const isFs = document.fullscreenElement === this.shell;
+      const isFs = this.isFullscreenActive();
       if (isFs) this.lockLandscapeOrientation();
       else this.unlockLandscapeOrientation();
       this.emit('fullscreen', { on: isFs });

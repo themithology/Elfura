@@ -1455,7 +1455,7 @@ export class PlayerUI {
     };
     this.fsBtn.onclick = () => {
       this.triggerBtnPop(this.fsBtn);
-      void this.player.fullscreen(document.fullscreenElement !== shell);
+      void this.player.fullscreen(!this.player.getState().fullscreen);
     };
 
     this.panelBackdrop.onclick = () => this.closePanel();
@@ -1831,7 +1831,7 @@ export class PlayerUI {
       if (zone === 'left' || zone === 'right') {
         this.triggerDoubleTapSkip(zone, step);
       } else if (pointerType === 'mouse') {
-        void this.player.fullscreen(document.fullscreenElement !== shell);
+        void this.player.fullscreen(!this.player.getState().fullscreen);
       } else {
         this.player.toggle();
       }
@@ -2494,7 +2494,7 @@ export class PlayerUI {
           this.player.setMuted(!this.player.getState().muted);
           break;
         case 'f':
-          void this.player.fullscreen(document.fullscreenElement !== shell);
+          void this.player.fullscreen(!this.player.getState().fullscreen);
           break;
         case 'c':
           void this.player.setSubtitle(

@@ -3977,3 +3977,19 @@
   .elf-panel .elf-speed-option,
   .elf-panel .elf-seg-group button { min-height: 38px; font-size: 12px; }
 }
+
+/* Prioritize fullscreen when a player surface becomes phone-sized: compact
+   the secondary Settings shortcut and put fullscreen first in the end cluster. */
+@container elf-player (max-width: 420px) {
+  .elf-bar-end > .elf-settings-trigger {
+    flex: 0 0 30px;
+    width: 30px;
+    height: 34px;
+  }
+  .elf-bar-end > .elf-fs-btn {
+    order: -1;
+    flex: 0 0 40px;
+    width: 40px;
+    height: 40px;
+  }
+}
