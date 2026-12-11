@@ -170,17 +170,23 @@ try {
     3,
     'the button, mouse gesture, and keyboard shortcut must all toggle native fullscreen state',
   );
+  assert.match(
+    controls,
+    /barEnd\.append\([\s\S]*?this\.settingsBtn,\s*this\.fsBtn,\s*\)/,
+    'fullscreen remains the final, far-right action in its established position',
+  );
 
   const styles = readFileSync(new URL('../../src/ui/styles.css', import.meta.url), 'utf8');
   assert.ok(
     styles.includes('.elf-bar-end > .elf-btn:not(.elf-episodes-btn):not(.elf-audio-quick):not(.elf-fs-btn) { display: none; }'),
     'the compact mobile hide rule must keep fullscreen exempt',
   );
-  const priorityRule = styles.slice(styles.lastIndexOf('/* Prioritize fullscreen when a player surface becomes phone-sized'));
+  const priorityRule = styles.slice(styles.lastIndexOf('/* Prioritize fullscreen on phone-sized players'));
   assert.match(priorityRule, /@container elf-player \(max-width: 420px\)/);
   assert.match(priorityRule, /\.elf-bar-end > \.elf-settings-trigger \{[\s\S]*?flex: 0 0 30px;[\s\S]*?width: 30px;/);
-  assert.match(priorityRule, /\.elf-bar-end > \.elf-fs-btn \{[\s\S]*?order: -1;[\s\S]*?flex: 0 0 40px;/);
+  assert.match(priorityRule, /\.elf-bar-end > \.elf-fs-btn \{[\s\S]*?flex: 0 0 40px;[\s\S]*?width: 40px;/);
   assert.doesNotMatch(priorityRule, /\.elf-fs-btn\s*\{[^}]*display:\s*none/);
+  assert.doesNotMatch(priorityRule, /order:/, 'compact CSS must not reorder fullscreen');
   assert.doesNotMatch(priorityRule, /\.elf-settings-trigger\s*\{[^}]*display:\s*none/);
 
   console.log('✓ Fullscreen stays prioritized in compact layouts and works through iOS native video fullscreen.');
