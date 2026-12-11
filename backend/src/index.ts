@@ -31,6 +31,7 @@ import { collectDiagnostics, readBuildInfo } from './diagnostics.js';
 import { runtimeSummary } from './compat.js';
 import {
   applyCorsHeaders,
+  bindPlaybackStreamTickets,
   getClientIp,
   isLikelyAutomatedScraper,
   mintPlaybackToken,
@@ -953,12 +954,19 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         return;
       }
 
+      // Bind relay tickets after discovery completes on this media node. The
+      // resolver may be remote and shares cacheable, unbound lane tickets; only
+      // this trusted edge knows the requesting viewer's network fingerprint.
+      const viewerResolved = cfg.bindStreamTickets
+        ? bindPlaybackStreamTickets(resolved, cfg.secret, req)
+        : resolved;
+
       // When requested by ElfuraPlayer (`X-Elfura-Envelope: 1`), AES-256-GCM seal the response
       // so DevTools Network Preview & copied cURL commands only see opaque ciphertext.
       const wantEnvelope = req.headers['x-elfura-envelope'] === '1' && Boolean(pltoken && nonce);
       const responseBody = wantEnvelope
-        ? sealPlaybackEnvelope(resolved, pltoken, nonce!)
-        : resolved;
+        ? sealPlaybackEnvelope(viewerResolved, pltoken, nonce!)
+        : viewerResolved;
 
       // Playback JSON carries per-session encrypted tickets -> private no-store
       sendJson(res, 200, responseBody, allowOrigin, 'no-store');
@@ -1069,6 +1077,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         relayMode: cfg.relayMode,
         forceProxy,
         requireHttpsOffload: cfg.isProd,
+        requireViewerBinding: cfg.bindStreamTickets,
       });
       return;
     }
@@ -1333,7 +1342,8 @@ export function startBackendServer(overrides: Partial<BackendConfig> = {}) {
     console.log(
       `[elfura-config] tmdbBase=${hostOf(cfg.tmdb.apiBase)} tmdbKey=${cfg.tmdb.apiKey || cfg.tmdb.bearerToken ? 'set' : 'unset(fallback)'} ` +
         `allowedOrigins=${cfg.allowedOrigins.join(',') || '*'} ` +
-        `streamRelay=${cfg.relayMode} resolveTimeoutMs=${cfg.resolveTimeoutMs} ` +
+        `streamRelay=${cfg.relayMode} ticketBinding=${cfg.bindStreamTickets ? 'ip+ua' : 'off'} ` +
+        `resolveTimeoutMs=${cfg.resolveTimeoutMs} ` +
         `sources=${registry.listPublicSources().map((s) => s.id).join(',') || 'none'} ${runtimeSummary()}`,
     );
   });

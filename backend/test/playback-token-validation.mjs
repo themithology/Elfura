@@ -12,16 +12,24 @@ import http from 'node:http';
 import { build } from 'esbuild';
 import { createBackendServer } from '../../dist/backend/index.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
-import { mintPlaybackToken, verifyPlaybackToken } from '../../dist/backend/security.js';
+import {
+  createStreamTicketBinding,
+  mintPlaybackToken,
+  openPlaybackEnvelope,
+  openStreamTicket,
+  sealStreamTicket,
+  verifyPlaybackToken,
+} from '../../dist/backend/security.js';
 
 const TEST_SECRET = 'playback-token-regression-secret';
 const TEST_UA = 'ElfuraPlaybackTokenRegression/1.0';
+const TEST_IP = '203.0.113.10';
 const ENV_KEYS = [
   'NODE_ENV', 'ELFURA_SECRET', 'ELFURA_RESOLVER_URL', 'ELFURA_RESOLVER_TOKEN',
   'ELFURA_RESOLVER_BACKUP_URL', 'ELFURA_RESOLVER_THIRD_URL', 'ELFURA_RESOLVER_FOURTH_URL',
   'ELFURA_RESOLVER_AUTOSTART', 'ELFURA_RESOLVER_ALLOW_LOCAL', 'ELFURA_RESOLVER_MODE',
   'ELFURA_CLUSTER_WORKER', 'ELFURA_SELF_TEST', 'ELFURA_QUIET_ENV', 'ROXY_DATA_DIR',
-  'REQUIRE_PLAYBACK_TOKEN', 'BIND_TOKEN_IP', 'RATE_LIMIT_PER_MIN',
+  'REQUIRE_PLAYBACK_TOKEN', 'BIND_TOKEN_IP', 'BIND_STREAM_TICKETS', 'RATE_LIMIT_PER_MIN',
   'ELFURA_ART_RATE_LIMIT', 'ELFURA_PLAYBACK_RATE_LIMIT',
 ];
 const previousEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -58,6 +66,7 @@ try {
     ROXY_DATA_DIR: tempDir,
     REQUIRE_PLAYBACK_TOKEN: '1',
     BIND_TOKEN_IP: '0',
+    BIND_STREAM_TICKETS: '0',
     RATE_LIMIT_PER_MIN: '0',
     ELFURA_ART_RATE_LIMIT: '0',
     ELFURA_PLAYBACK_RATE_LIMIT: '0',
@@ -69,8 +78,29 @@ try {
   resolverServer = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/resolver/api/playback') {
       resolverCalls += 1;
-      for await (const _chunk of req) { /* consume the JSON body */ }
-      const body = Buffer.from(JSON.stringify({ ok: true, sources: [], sourceGroups: [] }));
+      const requestChunks = [];
+      for await (const chunk of req) requestChunks.push(Buffer.from(chunk));
+      const requestBody = JSON.parse(Buffer.concat(requestChunks).toString('utf8'));
+      let responseBody = { ok: true, sources: [], sourceGroups: [] };
+      if (requestBody.sourceId === '__offline_fixture__') {
+        const ticket = sealStreamTicket(app.cfg.secret, {
+          u: 'https://cdn.fixture.example/master.m3u8',
+          k: 'm',
+        });
+        const source = {
+          id: 'fixture:1', sourceId: 'fixture', label: 'Fixture', type: 'hls',
+          url: `/api/v1/stream?t=${encodeURIComponent(ticket)}`,
+          quality: '720p', audioTracks: [], subtitles: [],
+        };
+        responseBody = {
+          ok: true,
+          media: { type: 'movie', tmdbId: '550', title: 'Fixture' },
+          primary: source,
+          sources: [source],
+          sourceGroups: [],
+        };
+      }
+      const body = Buffer.from(JSON.stringify(responseBody));
       res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': String(body.length) });
       res.end(body);
       return;
@@ -90,6 +120,7 @@ try {
     isProd: false,
     requireToken: true,
     bindTokenIp: false,
+    bindStreamTickets: true,
     rateLimitPerMin: 0,
     allowedOrigins: ['*'],
   });
@@ -104,7 +135,7 @@ try {
     tmdbId: '550',
     ...scope,
   });
-  const requestPlayback = (pltoken, nonce, tmdb = '550') => {
+  const requestPlayback = (pltoken, nonce, tmdb = '550', envelope = false) => {
     const url = new URL('/api/v1/playback', base);
     url.searchParams.set('type', 'movie');
     url.searchParams.set('tmdb', tmdb);
@@ -113,7 +144,9 @@ try {
     return fetch(url, {
       headers: {
         'user-agent': TEST_UA,
+        'cf-connecting-ip': TEST_IP,
         ...(pltoken === undefined ? {} : { 'X-Playback-Token': pltoken }),
+        ...(envelope ? { 'X-Elfura-Envelope': '1' } : {}),
       },
     });
   };
@@ -126,6 +159,39 @@ try {
   const accepted = await requestPlayback(valid.pltoken, valid.nonce);
   assert.equal(accepted.status, 200, 'a correctly signed, scoped token reaches the fixture resolver');
   assert.equal(resolverCalls, 1, 'the valid control request reaches the resolver exactly once');
+  const acceptedPayload = await accepted.json();
+  const acceptedTicket = new URL(acceptedPayload.sources[0].url, base).searchParams.get('t');
+  const acceptedTicketPayload = openStreamTicket(app.cfg.secret, acceptedTicket);
+  assert.equal(
+    acceptedTicketPayload?.vb,
+    createStreamTicketBinding(app.cfg.secret, {
+      headers: { 'cf-connecting-ip': TEST_IP, 'user-agent': TEST_UA },
+      socket: { remoteAddress: '127.0.0.1' },
+    }),
+    'the media server binds resolver-issued stream URLs to this viewer before returning playback data',
+  );
+  assert.equal(acceptedTicketPayload?.fp, 1, 'viewer-bound playback forces all media through the validating relay');
+  const envelopeResponse = await requestPlayback(valid.pltoken, valid.nonce, '550', true);
+  assert.equal(envelopeResponse.status, 200, 'the normal Elfura embed envelope remains available');
+  const sealedEnvelope = await envelopeResponse.json();
+  const envelopePayload = openPlaybackEnvelope(sealedEnvelope, valid.pltoken, valid.nonce);
+  assert.ok(envelopePayload, 'the embed can decrypt the playback envelope with its paired token and nonce');
+  const envelopeTicket = new URL(envelopePayload.sources[0].url, base).searchParams.get('t');
+  assert.equal(openStreamTicket(app.cfg.secret, envelopeTicket)?.vb, acceptedTicketPayload?.vb,
+    'server-side viewer binding is applied before the response is sealed for embeds');
+  const copiedTicketResponse = await fetch(new URL(acceptedPayload.sources[0].url, base), {
+    headers: { 'cf-connecting-ip': '203.0.113.11', 'user-agent': TEST_UA },
+  });
+  assert.equal(copiedTicketResponse.status, 403,
+    'the production stream route rejects a resolver-issued URL copied to a different viewer IP');
+  const oldUnboundTicket = sealStreamTicket(app.cfg.secret, {
+    u: 'https://cdn.fixture.example/legacy.m3u8',
+    k: 'm',
+  });
+  const oldTicketResponse = await fetch(`${base}/api/v1/stream?t=${encodeURIComponent(oldUnboundTicket)}`, {
+    headers: { 'cf-connecting-ip': TEST_IP, 'user-agent': TEST_UA },
+  });
+  assert.equal(oldTicketResponse.status, 403, 'strict mode rejects unbound legacy stream links');
 
   const [body, signature] = valid.pltoken.split('.');
   const forgedSignature = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
@@ -239,7 +305,7 @@ try {
       player.input.config.pltoken,
       'the retry header carries the fresh token',
     );
-    assert.equal(resolverCalls, 2, 'only the valid control request and refreshed playback reach the resolver');
+    assert.equal(resolverCalls, 3, 'the valid control request, enveloped embed playback, and refreshed playback reach the resolver');
     assert(playerErrors.some((event) => event.code === 'no-sources'), 'the refreshed response reaches normal playback handling');
     assert(!playerErrors.some((event) => event.code === 'resolve-401'), 'a valid refreshed token must not end in a 401');
 

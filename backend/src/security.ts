@@ -5,6 +5,9 @@
  * 2. AES-256-GCM Encrypted Stream Tickets (`?t=`) gate `/api/v1/stream`:
  *    - Raw upstream URLs, domains, cookies, and Referer/Origin headers are
  *      encrypted server-side so scrapers/DevTools cannot decode or tamper them.
+ *    - In production, the media edge re-seals them with a server-keyed viewer
+ *      IP/UA fingerprint; the relay checks it and forces every segment through
+ *      the server. This is replay friction, not DRM.
  *    - Completely stateless: zero disk writes, zero per-ticket RAM usage.
  * 3. SSRF guard blocks loopback, private RFC1918, link-local, and metadata IPs.
  * 4. Bounded in-memory sliding-window rate limiter keyed by CF-Connecting-IP.
@@ -206,6 +209,8 @@ export interface StreamTicketPayload {
   l?: string;
   /** Force 100% backend segment relay (bypasses hybrid CDN offload, e.g. on ISP block fallback). */
   fp?: 1;
+  /** HMAC fingerprint of the viewer IP + User-Agent; checked on every relay request. */
+  vb?: string;
   /** If present, every fetch and HLS reference must stay on this HTTPS origin. */
   ro?: string;
   /** Unix seconds expiration. */
@@ -216,22 +221,12 @@ const COMP_FLAG_RAW = 0x00;
 const COMP_FLAG_DEFLATE = 0x01;
 
 /**
- * Seal a stream ticket for one lane. The payload is identical for every viewer
- * of the same lane, so the sealed bytes are identical too — but only within a
- * bounded time bucket.
- *
- * Why deterministic: a per-viewer random ticket (plus the per-viewer `nonce`
- * the player used to append to media URLs) made every viewer's segment URL
- * unique. Cloudflare can never cache a unique URL, so one premiere evening
- * pushed every segment of every viewer through this one Node process: ~90%
- * CPU and a 2.5 GB heap on the operator's 2-core box while two thirds of the
- * bytes went upstream and back out again. With a deterministic seal, viewers
- * of the same lane inside the same 5-minute bucket share one URL and the edge
- * can serve it; the bucket bounds how long any sealed URL stays useful.
+ * Seal a stream ticket. Identical unbound payloads share a URL within the same
+ * expiry bucket for edge caching; a viewer-bound payload is naturally unique
+ * to that viewer fingerprint while remaining deterministic for that viewer.
  *
  * The AES-GCM nonce is derived from the plaintext via HMAC, so distinct
- * payloads never share a (key, nonce) pair (same plaintext -> same nonce, which
- * is exactly the determinism we want).
+ * payloads never share a (key, nonce) pair (same plaintext -> same nonce).
  */
 const EXP_BUCKET_SEC = 300;
 
@@ -276,6 +271,68 @@ export function openStreamTicket(secret: Buffer, ticket: string): StreamTicketPa
   } catch {
     return null;
   }
+}
+
+/** A server-only, keyed fingerprint of the viewer network address and browser UA. */
+export function createStreamTicketBinding(secret: Buffer, req: IncomingMessage): string {
+  const ip = getClientIp(req).trim();
+  const ua = String(req.headers['user-agent'] || '');
+  const uaDigest = crypto.createHash('sha256').update(ua, 'utf8').digest('base64url');
+  return crypto
+    .createHmac('sha256', secret)
+    .update(`elfura-stream-viewer-v1\n${ip}\n${uaDigest}`, 'utf8')
+    .digest('base64url');
+}
+
+export function verifyStreamTicketBinding(
+  secret: Buffer,
+  req: IncomingMessage,
+  expectedBinding: string | undefined,
+): boolean {
+  if (!expectedBinding || !/^[A-Za-z0-9_-]{43}$/.test(expectedBinding)) return false;
+  const actual = Buffer.from(createStreamTicketBinding(secret, req), 'ascii');
+  const expected = Buffer.from(expectedBinding, 'ascii');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+/**
+ * Copy a playback response while re-sealing every relay ticket for the viewer
+ * who requested it. The HMAC stays inside the AES-GCM ticket; no client code or
+ * client-generated hash is trusted. `fp: 1` ensures its manifests cannot
+ * offload unauthenticated media segments around the relay.
+ */
+export function bindPlaybackStreamTickets<T>(payload: T, secret: Buffer, req: IncomingMessage): T {
+  const binding = createStreamTicketBinding(secret, req);
+  const bindValue = (value: unknown): unknown => {
+    if (typeof value === 'string') {
+      const absolute = /^[a-z][a-z\d+.-]*:\/\//i.test(value);
+      const protocolRelative = value.startsWith('//');
+      let url: URL;
+      try {
+        url = new URL(value, 'https://elfura.invalid');
+      } catch {
+        return value;
+      }
+      if (url.pathname.replace(/\/+$/, '') !== '/api/v1/stream') return value;
+      const ticketValue = url.searchParams.get('t');
+      if (!ticketValue) return value;
+      const ticket = openStreamTicket(secret, ticketValue);
+      if (!ticket) return value; // Relay rejects an unbound/invalid ticket fail-closed.
+      if (ticket.vb === binding && ticket.fp === 1) return value;
+      url.searchParams.set('t', sealStreamTicket(secret, { ...ticket, vb: binding, fp: 1 }));
+      if (absolute) return url.toString();
+      if (protocolRelative) return `//${url.host}${url.pathname}${url.search}${url.hash}`;
+      return `${url.pathname}${url.search}${url.hash}`;
+    }
+    if (Array.isArray(value)) return value.map(bindValue);
+    if (value && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>).map(([key, child]) => [key, bindValue(child)]),
+      );
+    }
+    return value;
+  };
+  return bindValue(payload) as T;
 }
 
 /* ------------------------------------------------------------------ */

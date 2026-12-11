@@ -5216,12 +5216,10 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Media URLs go straight to the engine untouched. The per-viewer `nonce`
-   * used to be appended here, which made every viewer's segment URL unique —
-   * that defeated every edge and shared cache and forced the origin box to
-   * fetch and serve every byte for every viewer. The `/api/v1/stream` relay
-   * authenticates with the sealed ticket alone, so the nonce served nothing
-   * except cache eviction.
+   * Media URLs go straight to the engine untouched. Viewer binding is added
+   * and verified server-side inside the sealed ticket; do not add client-made
+   * nonce/hash parameters here. Those would be visible to any scraper and
+   * would unnecessarily fragment shared cache keys.
    */
   private decorate(url: string): string {
     return url;

@@ -28,6 +28,7 @@ import {
   openStreamTicket,
   sealStreamTicket,
   setCloudflareCache,
+  verifyStreamTicketBinding,
 } from './security.js';
 import { restrictedFetchWithRedirects } from './restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './sources/lang.js';
@@ -562,7 +563,8 @@ export interface RewriteManifestOptions {
   restrictedOrigin?: string;
   /** Do not extend the lifetime of restricted child tickets. */
   restrictedExpiry?: number;
-  /** Private signed-ticket context for refreshing this provider's HLS paths. */
+  /** Viewer fingerprint copied into every child ticket; disables direct CDN offload. */
+  viewerBinding?: string;
   /** Plain-data allowlist of CDN origin buckets whose anonymous binary segments may be served direct. */
   allowedOffloadBuckets?: string[];
   /** Whether offloaded segment URLs must be https (defaults to true; mirrors relayOpts.requireHttpsOffload). */
@@ -592,6 +594,7 @@ export interface RewriteHlsCoreOptions {
   forceProxy?: boolean;
   restrictedOrigin?: string;
   restrictedExpiry?: number;
+  viewerBinding?: string;
   allowedOffloadBuckets?: string[];
   offloadRequireHttps?: boolean;
   /** Test-only escape hatch mirrored from NODE_ENV/ELFURA_ALLOW_HTTP_OFFLOAD_TEST at call time. */
@@ -602,7 +605,7 @@ export interface RewriteHlsCoreOptions {
 
 /** Viewer may fetch this anonymous binary segment directly from the CDN bucket. */
 function offloadSegmentAllowed(absUrl: string, options: RewriteManifestOptions | undefined): boolean {
-  if (!options || options.forceProxy) return false;
+  if (!options || options.forceProxy || options.viewerBinding !== undefined) return false;
   const buckets = options.allowedOffloadBuckets;
   if (!buckets || buckets.length === 0) return false;
   if (!isAnonymousSegmentUrl(absUrl, options.offloadRequireHttps)) return false;
@@ -645,6 +648,7 @@ export function rewriteHlsCore(
       u: abs,
       ...(childHeaders ? { h: childHeaders } : {}),
       k: kind,
+      ...(options?.viewerBinding !== undefined ? { vb: options.viewerBinding } : {}),
       ...(options?.restrictedOrigin ? { ro: options.restrictedOrigin, exp: options.restrictedExpiry } : {}),
       ...(options?.forceProxy && kind === 'm' ? { fp: 1 } : {}),
     });
@@ -714,6 +718,8 @@ interface NativeFastRelay {
     streamPath: string,
     options: RewriteHlsCoreOptions | null,
   ): string;
+  /** Old deployment binaries omit this capability and must use the safe TS fallback. */
+  supportsViewerBinding?: () => boolean;
 }
 
 let nativeFastRelay: NativeFastRelay | null = null;
@@ -727,11 +733,12 @@ try {
 
 export const coreOptionsFrom = (options?: RewriteManifestOptions): RewriteHlsCoreOptions | null => {
   if (!options) return null;
-  const { forceProxy, restrictedOrigin, restrictedExpiry, allowedOffloadBuckets, offloadRequireHttps } = options;
+  const { forceProxy, restrictedOrigin, restrictedExpiry, viewerBinding, allowedOffloadBuckets, offloadRequireHttps } = options;
   return {
     forceProxy,
     restrictedOrigin,
     restrictedExpiry,
+    viewerBinding,
     allowedOffloadBuckets,
     offloadRequireHttps,
     allowTestHttp:
@@ -780,7 +787,7 @@ export function rewriteHlsManifest(
 ): string {
   const lines = prepareHlsManifestLines(manifestText, hintAudioLang);
 
-  if (nativeFastRelay) {
+  if (nativeFastRelay && (options?.viewerBinding === undefined || nativeFastRelay.supportsViewerBinding?.() === true)) {
     try {
       return nativeFastRelay.rewriteHlsCore(
         lines,
@@ -830,6 +837,7 @@ function sealDashTemplateUrl(
   secret: Buffer,
   streamPath: string,
   manifestUrl: string,
+  viewerBinding?: string,
 ): string {
   const abs = new URL(xmlUnescape(rawTemplate), baseUrl).toString();
   if (!isSafeUpstreamUrl(abs)) throw new Error('unsafe DASH template');
@@ -838,6 +846,7 @@ function sealDashTemplateUrl(
     u: abs,
     ...(childHeaders ? { h: childHeaders } : {}),
     k: 'a',
+    ...(viewerBinding !== undefined ? { vb: viewerBinding } : {}),
   });
   const params = [`t=${encodeURIComponent(ticket)}`];
   for (const token of DASH_TEMPLATE_PARAMS) {
@@ -893,6 +902,7 @@ export function rewriteDashManifest(
       u: abs,
       ...(childHeaders ? { h: childHeaders } : {}),
       k: 'a',
+      ...(options?.viewerBinding !== undefined ? { vb: options.viewerBinding } : {}),
     });
     return `${streamPath}?t=${encodeURIComponent(ticket)}`;
   };
@@ -935,7 +945,7 @@ export function rewriteDashManifest(
         rewritten = rewritten.replace(attrPattern, (whole, prefix: string, quote: string, raw: string) => {
           try {
             const value = dynamic
-              ? sealDashTemplateUrl(raw, frame.base, headers, secret, streamPath, baseUrl)
+              ? sealDashTemplateUrl(raw, frame.base, headers, secret, streamPath, baseUrl, options?.viewerBinding)
               : staticUrl(raw, frame.base);
             return `${prefix}${quote}${xmlAttributeEscape(value)}${quote}`;
           } catch {
@@ -1137,6 +1147,17 @@ export function seedManifestRamCache(
   setCachedManifest(buildManifestCacheKey(url, headers), entry);
 }
 
+type RelayCachePolicy = 'no-store' | 'manifest' | 'segment' | 'subtitle' | 'immutable';
+
+/** Viewer-bound relay responses must not be served from a CDN cache before the origin can re-check the binding. */
+function setRelayResponseCache(
+  res: ServerResponse,
+  policy: RelayCachePolicy,
+  viewerBinding?: string,
+): void {
+  setCloudflareCache(res, viewerBinding !== undefined ? 'no-store' : policy);
+}
+
 async function sendRewrittenManifest(
   res: ServerResponse,
   kind: 'hls' | 'dash',
@@ -1152,12 +1173,14 @@ async function sendRewrittenManifest(
     requireHttpsOffload: boolean;
     restrictedOrigin?: string;
     restrictedExpiry?: number;
+    viewerBinding?: string;
     },
 ): Promise<void> {
   const allowedBuckets = new Set<string>();
   if (
     relayOpts.relayMode === 'hybrid' &&
     !relayOpts.forceProxy &&
+    relayOpts.viewerBinding === undefined &&
     !hasSessionBoundAuthHeaders(ticketHeaders)
   ) {
     const samples = collectSampleSegmentUrls(kind, bodyText, finalUrl);
@@ -1180,6 +1203,7 @@ async function sendRewrittenManifest(
     forceProxy: relayOpts.forceProxy,
     restrictedOrigin: relayOpts.restrictedOrigin,
     restrictedExpiry: relayOpts.restrictedExpiry,
+    viewerBinding: relayOpts.viewerBinding,
     ...(allowedBuckets.size > 0
       ? {
           allowedOffloadBuckets: [...allowedBuckets],
@@ -1201,7 +1225,7 @@ async function sendRewrittenManifest(
         )
       : rewriteDashManifest(bodyText, finalUrl, ticketHeaders, secret, streamPath, rewriteOptions);
   const buf = Buffer.from(rewritten, 'utf8');
-  setCloudflareCache(res, 'manifest');
+  setRelayResponseCache(res, 'manifest', relayOpts.viewerBinding);
   res.writeHead(200, {
     'Content-Type':
       kind === 'hls'
@@ -1224,6 +1248,8 @@ export async function handleStreamRelay(
     relayMode?: 'hybrid' | 'full';
     forceProxy?: boolean;
     requireHttpsOffload?: boolean;
+    /** Reject unbound legacy tickets; bound tickets are always checked even when false. */
+    requireViewerBinding?: boolean;
   },
 ): Promise<void> {
   applyCorsHeaders(res, opts.allowOrigin);
@@ -1231,15 +1257,21 @@ export async function handleStreamRelay(
   const openedTicket = openStreamTicket(opts.secret, opts.ticketParam);
   const requestParams = new URL(req.url || '/', 'http://relay.invalid').searchParams;
   const ticket = openedTicket ? materializeDashTicket(openedTicket, requestParams) : null;
-  if (!ticket) {
+  const hasViewerBinding = Boolean(ticket && Object.prototype.hasOwnProperty.call(ticket, 'vb'));
+  const viewerBindingValid = hasViewerBinding
+    ? verifyStreamTicketBinding(opts.secret, req, typeof ticket?.vb === 'string' ? ticket.vb : undefined)
+    : !opts.requireViewerBinding;
+  if (!ticket || !viewerBindingValid) {
     setCloudflareCache(res, 'no-store');
     res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ ok: false, error: 'invalid or expired stream ticket' }));
     return;
   }
 
+  const setResponseCache = (policy: RelayCachePolicy) => setRelayResponseCache(res, policy, ticket.vb);
+
   if (!isSafeUpstreamUrl(ticket.u) || (ticket.ro !== undefined && !matchesRestrictedOrigin(ticket.u, ticket.ro))) {
-    setCloudflareCache(res, 'no-store');
+    setResponseCache('no-store');
     res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ ok: false, error: 'disallowed upstream target' }));
     return;
@@ -1247,7 +1279,10 @@ export async function handleStreamRelay(
 
   const streamPath = opts.streamPath || '/api/v1/stream';
   const relayMode = opts.relayMode ?? 'hybrid';
-  const forceProxy = relayMode === 'full' || !!opts.forceProxy || ticket.fp === 1 || ticket.ro !== undefined;
+  // Viewer-bound sessions must keep every HLS/DASH child request on this
+  // server so each request gets checked; otherwise an anonymous offloaded
+  // segment would bypass the ticket binding entirely.
+  const forceProxy = relayMode === 'full' || !!opts.forceProxy || ticket.fp === 1 || ticket.ro !== undefined || Boolean(ticket.vb);
   const requireHttpsOffload = opts.requireHttpsOffload ?? true;
 
   const cacheManifest = req.method === 'GET' && ticket.k === 'm' && !req.headers.range;
@@ -1278,6 +1313,7 @@ export async function handleStreamRelay(
     requireHttpsOffload,
     restrictedOrigin: ticket.ro,
     restrictedExpiry: ticket.ro ? ticket.exp : undefined,
+    viewerBinding: ticket.vb,
   };
   const fallbackManifestCacheKey =
     cacheManifest && fallbackTicketHeaders
@@ -1384,14 +1420,14 @@ export async function handleStreamRelay(
 
     const finalUrl = upstreamRes.url || ticket.u;
     if (!isSafeUpstreamUrl(finalUrl) || (ticket.ro && !matchesRestrictedOrigin(finalUrl, ticket.ro))) {
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'blocked unsafe redirect' }));
       return;
     }
 
     if (!upstreamRes.ok && upstreamRes.status !== 206) {
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502, {
         'Content-Type': 'application/json; charset=utf-8',
       });
@@ -1461,14 +1497,14 @@ export async function handleStreamRelay(
 
       // Reject dead soft-403 / HTML / invalid bodies on manifest tickets so they are never cached or fed to hls.js
       if (ticket.k === 'm' || /^<!doctype\s+html\b|^<html\b/i.test(trimmedLead) || !trimmedLead) {
-        setCloudflareCache(res, 'no-store');
+        setResponseCache('no-store');
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, error: 'invalid upstream manifest payload' }));
         return;
       }
 
       const fallbackBuf = Buffer.from(bodyText, 'utf8');
-      setCloudflareCache(res, ticket.k === 's' ? 'subtitle' : 'manifest');
+      setResponseCache(ticket.k === 's' ? 'subtitle' : 'manifest');
       res.writeHead(upstreamRes.status, {
         'Content-Type': upstreamRes.headers.get('content-type') || 'application/octet-stream',
         'Content-Length': String(fallbackBuf.byteLength),
@@ -1500,12 +1536,12 @@ export async function handleStreamRelay(
       }
       if (!transport) {
         await reader.cancel().catch(() => {});
-        setCloudflareCache(res, 'no-store');
+        setResponseCache('no-store');
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, error: 'upstream returned HTML instead of media segment' }));
         return;
       }
-      setCloudflareCache(res, 'segment');
+      setResponseCache('segment');
       const headers: Record<string, string> = { 'Content-Type': 'video/mp2t', 'X-Content-Type-Options': 'nosniff' };
       for (const name of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
         const value = upstreamRes.headers.get(name);
@@ -1533,7 +1569,7 @@ export async function handleStreamRelay(
       } catch {
         /* ignore */
       }
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'upstream returned HTML instead of media segment' }));
       return;
@@ -1566,7 +1602,7 @@ export async function handleStreamRelay(
           if (next.value) { chunks.push(next.value); size += next.value.length; }
         }
         if (!isPng(Buffer.concat(chunks))) {
-          setCloudflareCache(res, 'segment');
+          setResponseCache('segment');
           const headers: Record<string, string> = {
             'Content-Type': upstreamRes.headers.get('content-type') || 'application/octet-stream',
             'X-Content-Type-Options': 'nosniff',
@@ -1603,7 +1639,7 @@ export async function handleStreamRelay(
       if (original) {
         const payload = unwrapPngTransportStream(original, MAX_WRAPPED_SEGMENT_BYTES);
         if (payload) {
-          setCloudflareCache(res, 'segment');
+          setResponseCache('segment');
           res.writeHead(upstreamRes.status === 206 ? 206 : 200, {
             'Content-Type': 'video/mp2t',
             'Content-Length': String(payload.byteLength),
@@ -1614,7 +1650,7 @@ export async function handleStreamRelay(
         }
         // Not a wrapped stream: fall through with the bytes we already read so
         // the client still sees the upstream response untouched.
-        setCloudflareCache(res, 'segment');
+        setResponseCache('segment');
         res.writeHead(upstreamRes.status, {
           'Content-Type': upstreamRes.headers.get('content-type') || 'application/octet-stream',
           'Content-Length': String(original.byteLength),
@@ -1623,7 +1659,7 @@ export async function handleStreamRelay(
         res.end(original);
         return;
       }
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'wrapped segment exceeded the unwrap ceiling' }));
       return;
@@ -1657,7 +1693,7 @@ export async function handleStreamRelay(
       if (mediaKind === 'matroska' ||
           (declaredMatroska && mediaKind !== 'mp4' && mediaKind !== 'webm')) {
         await reader.cancel().catch(() => {});
-        setCloudflareCache(res, 'no-store');
+        setResponseCache('no-store');
         res.writeHead(415, {
           'Content-Type': 'application/json; charset=utf-8',
           'X-Content-Type-Options': 'nosniff',
@@ -1670,7 +1706,7 @@ export async function handleStreamRelay(
         : mediaKind === 'webm'
           ? 'video/webm'
           : upstreamRes.headers.get('content-type') || 'application/octet-stream';
-      setCloudflareCache(res, 'segment');
+      setResponseCache('segment');
       const headers: Record<string, string> = {
         'Content-Type': outContentType,
         'X-Content-Type-Options': 'nosniff',
@@ -1703,7 +1739,7 @@ export async function handleStreamRelay(
       const subText = await readBoundedText(upstreamRes, MAX_MANIFEST_BYTES);
       const trimmedSub = subText.replace(/^\uFEFF/, '').trimStart();
       if (/^<!doctype\s+html\b|^<html\b/i.test(trimmedSub) || !trimmedSub) {
-        setCloudflareCache(res, 'no-store');
+        setResponseCache('no-store');
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, error: 'upstream returned HTML instead of subtitle track' }));
         return;
@@ -1715,7 +1751,7 @@ export async function handleStreamRelay(
         isVtt || /\.vtt(?:[?#]|$)/i.test(finalUrl)
           ? 'text/vtt; charset=utf-8'
           : 'text/plain; charset=utf-8';
-      setCloudflareCache(res, 'subtitle');
+      setResponseCache('subtitle');
       res.writeHead(200, {
         'Content-Type': subCt,
         'Content-Length': String(buf.byteLength),
@@ -1729,9 +1765,9 @@ export async function handleStreamRelay(
     if (ticket.k === 's') {
       if (/\.vtt(?:[?#]|$)/i.test(finalUrl)) outContentType = 'text/vtt; charset=utf-8';
       else if (/\.(?:srt|ass|ssa)(?:[?#]|$)/i.test(finalUrl)) outContentType = 'text/plain; charset=utf-8';
-      setCloudflareCache(res, 'subtitle');
+      setResponseCache('subtitle');
     } else {
-      setCloudflareCache(res, 'segment');
+      setResponseCache('segment');
     }
 
     const outHeaders: Record<string, string> = {
@@ -1757,7 +1793,7 @@ export async function handleStreamRelay(
       console.warn('[elfura-restricted-relay]', String(e?.name ?? 'Error').replace(/[^\w-]/g, '').slice(0,40), String(e?.code ?? e?.cause?.code ?? '').replace(/[^\w-]/g, '').slice(0,40), ticket.k ?? '', abortController.signal.aborted ? 'client-abort' : 'upstream-timeout');
     }
     if (!res.headersSent) {
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'stream relay interrupted' }));
     } else if (!res.writableEnded) {
