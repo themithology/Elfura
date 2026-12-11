@@ -266,6 +266,36 @@ try {
     console.log('✓ T2 a manual server pick is honored; stored Hindi preference reasserts afterwards');
   }
 
+  // T3: URL audio language only biases the initial selection. Once a lane
+  // fails, automatic failover uses the quality-first chain instead of re-running
+  // the requested-language gauntlet or keeping the URL hint as a hard tier.
+  {
+    const { player, searches, restore } = makePlayer(false);
+    try {
+      const highQualityEnglish = {
+        ...enLane, id: 'best-en-mp4', fingerprint: 'fp-best-en', quality: '2160p',
+      };
+      const lowerQualityJapanese = {
+        ...japaneseLane, id: 'lower-ja-mp4', fingerprint: 'fp-lower-ja', quality: '720p',
+      };
+      player.sources = [hiLane, highQualityEnglish, lowerQualityJapanese];
+      player.currentSource = hiLane;
+      player.currentAudio = null;
+      player.desiredAudioLang = 'hi';
+      player.input.provenance = { lang: 'url' };
+
+      player.failover();
+      await settle();
+      assert.equal(searches(), 0, 'URL audio must not start a later failover language search');
+      assert.equal(player.currentSource?.id, 'best-en-mp4',
+        'later URL-origin failover uses measured quality-first ordering');
+    } finally {
+      try { player.destroy(); } catch { /* best effort */ }
+      restore();
+    }
+    console.log('✓ T3 URL audio is initial-only; later failover uses the normal quality-first chain');
+  }
+
   console.log('Failover language dead-end: all regressions pass.');
 } finally {
   /* globals restored in each block */

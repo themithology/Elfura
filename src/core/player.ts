@@ -586,6 +586,10 @@ export class ElfuraPlayer {
   private attemptPulseAt = 0;
   private initialAudioApplied = false;
   private desiredAudioLang: string | null = null;
+  /** User audio/source gestures turn a URL boot hint into an explicit preference. */
+  private urlAudioPreferenceOverridden = false;
+  /** Marks synchronous calls from initial boot so setAudio can preserve URL-only scope. */
+  private initialAudioPreferenceDispatch = false;
   private audioSearchSeq = 0;
   private audioRequestSeq = 0;
   private activeProbe: {
@@ -829,6 +833,7 @@ export class ElfuraPlayer {
   async setSource(id: string): Promise<boolean> {
     const opt = this.sources.find((s) => s.id === id || s.sourceId === id);
     if (!opt) return false;
+    this.urlAudioPreferenceOverridden = true;
     this.audioSearchSeq++;
     this.activeProbe = null;
     this.lateSourceUpgradePending = false;
@@ -956,6 +961,17 @@ export class ElfuraPlayer {
     const fp = opt.fingerprint || opt.id;
     const measured = this.measuredRttByFp.get(fp);
     return measured ?? opt.latencyHintMs ?? 480;
+  }
+
+  private hasInitialOnlyUrlAudioPreference(): boolean {
+    return !this.urlAudioPreferenceOverridden && this.input?.provenance?.lang === 'url';
+  }
+
+  /** URL audio hints rank the initial choices, not later automatic source changes. */
+  private automaticSourcePriorityLanguage(): string | null {
+    return this.hasInitialOnlyUrlAudioPreference()
+      ? ''
+      : this.desiredAudioLang ?? this.currentAudio?.lang ?? null;
   }
 
   /**
@@ -1177,7 +1193,7 @@ export class ElfuraPlayer {
       return;
     }
 
-    const preferredLang = this.desiredAudioLang ?? this.currentAudio?.lang ?? null;
+    const preferredLang = this.automaticSourcePriorityLanguage();
     const hasPreferredLang = !!preferredLang && canonLang(preferredLang) !== 'und';
     if (hasPreferredLang) {
       const activeTrackMatches = !!this.currentAudio && matchScore(preferredLang!, this.currentAudio.lang) >= 0;
@@ -1636,7 +1652,7 @@ export class ElfuraPlayer {
           this.mergeNativeAudio(native);
           // Re-rank without emitting 'sources' — that event resets the control
           // surface, and playback must not be disturbed by a list refresh.
-          this.sortSourcesForDisplay(this.desiredAudioLang ?? this.currentAudio?.lang ?? null);
+          this.sortSourcesForDisplay(this.automaticSourcePriorityLanguage());
           this.emit('sourcesUpdated', this.sources);
           this.scheduleSourceMetadataHydration();
         }
@@ -1659,7 +1675,7 @@ export class ElfuraPlayer {
                 // A multi-audio lane is always a language carrier candidate; the
                 // engine probe verifies it before the switch is announced.
                 s.multiAudio)) {
-              void this.setAudio(wanted);
+              void this.setInitialAudioPreference(wanted);
             }
           }
         }
@@ -2733,7 +2749,7 @@ export class ElfuraPlayer {
               const native = this.audioTracks.filter((t) => t.kind === 'native' && typeof t.ref === 'number')
                 .map((t) => ({ id: t.ref as number, lang: t.lang, label: t.label, default: t.default }));
               this.mergeNativeAudio(native);
-              this.sortSourcesForDisplay(this.desiredAudioLang ?? this.currentAudio?.lang ?? null);
+              this.sortSourcesForDisplay(this.automaticSourcePriorityLanguage());
               this.emit('sourcesUpdated', this.sources);
               this.scheduleSourceMetadataHydration();
               // If the user explicitly requested a language while the group
@@ -2749,7 +2765,7 @@ export class ElfuraPlayer {
                   matchScore(wanted, sourceSingleAudioLang(this.currentSource)) >= 0));
               if (wanted && wanted !== 'und' && !currentLanguageMatches &&
                   this.sources.some((s) => s.sourceId === recoveryId && sourceOptionMatchesLanguage(s, wanted))) {
-                void this.setAudio(wanted);
+                void this.setInitialAudioPreference(wanted);
               }
             }
             if ((recovered.sources ?? []).some((s) => s.sourceId === recoveryId && s.multiAudio)) break;
@@ -2776,7 +2792,7 @@ export class ElfuraPlayer {
         // first response (for example, a multi-audio manifest still being measured).
         // Start a playable fallback immediately, then actually probe the request;
         // do not silently mark the preference selected while playing another dub.
-        if (!languageMatch && isCurrent()) void this.setAudio(effectiveBootLang);
+        if (!languageMatch && isCurrent()) void this.setInitialAudioPreference(effectiveBootLang);
       } else {
         // The backend already ranked and checked the candidates. Attach its
         // primary immediately rather than spending a second network race
@@ -3067,6 +3083,20 @@ export class ElfuraPlayer {
   }
 
   async setAudio(idOrLang: string): Promise<boolean> {
+    if (!this.initialAudioPreferenceDispatch) this.urlAudioPreferenceOverridden = true;
+    return this.runAudioSelection(idOrLang);
+  }
+
+  private setInitialAudioPreference(idOrLang: string): Promise<boolean> {
+    this.initialAudioPreferenceDispatch = true;
+    try {
+      return this.setAudio(idOrLang);
+    } finally {
+      this.initialAudioPreferenceDispatch = false;
+    }
+  }
+
+  private async runAudioSelection(idOrLang: string): Promise<boolean> {
     this.audioSelectionInFlight = (this.audioSelectionInFlight ?? 0) + 1;
     try {
       return await this.setAudioImpl(idOrLang);
@@ -5134,7 +5164,8 @@ export class ElfuraPlayer {
           if (cfg.anilistEpisode !== undefined) url.searchParams.set('anilistEpisode', String(cfg.anilistEpisode));
           if ((cfg.mediaType || (cfg.anilist ? 'tv' : 'movie')) === 'tv') { url.searchParams.set('s', String(cfg.season ?? 1)); url.searchParams.set('e', String(cfg.episode ?? 1)); }
           url.searchParams.set('source', group);
-          if (this.desiredAudioLang) url.searchParams.set('lang', this.desiredAudioLang);
+          const recoveryLang = this.hasInitialOnlyUrlAudioPreference() ? null : this.desiredAudioLang;
+          if (recoveryLang) url.searchParams.set('lang', recoveryLang);
           if (cfg.nonce) url.searchParams.set('nonce', String(cfg.nonce));
           const res = await fetch(url.toString(), { headers, signal: AbortSignal.timeout(10000) });
           if (!res.ok) return [];
@@ -5158,7 +5189,7 @@ export class ElfuraPlayer {
         this.sources.push(option); recovered.push(option);
       }
       if (recovered.length) {
-        this.reorderSourcesHierarchy(this.desiredAudioLang);
+        this.reorderSourcesHierarchy(this.automaticSourcePriorityLanguage());
         this.emit('sourcesUpdated', this.sources);
         this.scheduleSourceMetadataHydration();
       }
@@ -5186,12 +5217,12 @@ export class ElfuraPlayer {
     if (this.sources.length > 1) {
       if (this.currentSource) this.markCandidateFailed(this.currentSource);
 
-      // A stored language preference must not hijack an explicit server choice:
-      // while the viewer's manual lane (or its provider family) is in play,
-      // die honestly and let the plain chain take the next lane.
-      if (this.desiredAudioLang && !this.languageSearchDeadended && !this.manualSourceGroup) {
-        const lang = this.desiredAudioLang;
-        void this.searchRawSourcesForLanguage(lang, languageLabel(lang), new Set(this.failedSourceIds));
+      // A URL audio hint only ranks the initial choice; it must not start a
+      // language gauntlet or bias later failover. Explicit/stored preferences
+      // retain their language-aware recovery behavior.
+      const failoverLang = this.hasInitialOnlyUrlAudioPreference() ? '' : this.desiredAudioLang;
+      if (failoverLang && !this.languageSearchDeadended && !this.manualSourceGroup) {
+        void this.searchRawSourcesForLanguage(failoverLang, languageLabel(failoverLang), new Set(this.failedSourceIds));
         return;
       }
 
@@ -5205,7 +5236,7 @@ export class ElfuraPlayer {
         ? this.manualSourceGroup : null;
       // After a requested-language search dead-ends, keep that choice first
       // where evidence allows, then use the same measured quality-first order.
-      const lang = this.desiredAudioLang;
+      const lang = failoverLang;
       const manualRank = (s: SourceOption): number =>
         selectedManualGroup
           ? Number(s.sourceId === selectedManualGroup)
@@ -5370,10 +5401,10 @@ export class ElfuraPlayer {
     const match = this.audioTracks.find((t) => matchScore(wanted, t.lang) >= 0);
     if (explicitLang) {
       this.initialAudioApplied = true;
-      void this.setAudio(explicitLang);
+      void this.setInitialAudioPreference(explicitLang);
     } else if (match) {
       this.initialAudioApplied = true;
-      void this.setAudio(match.id);
+      void this.setInitialAudioPreference(match.id);
     } else {
       this.initialAudioApplied = true;
     }

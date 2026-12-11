@@ -235,6 +235,36 @@ try {
     'the playing event should promote the best higher-quality source already in the initial list');
   assert.equal(loadCalls.length, 1);
 
+  // A URL audio language affects initial resolution only; later automatic
+  // source upgrades return to quality-first ordering instead of treating that
+  // URL hint as a persistent hard language tier.
+  const urlHintHighEnglish = lane('url-hint-high-en', 'source-4', '2160p', [2160, 1080], {
+    audioLang: 'en', availableAudioLangs: ['en'],
+  });
+  const urlHintLowerHindi = lane('url-hint-lower-hi', 'source-5', '1080p', [1080, 720], {
+    audioLang: 'hi', availableAudioLangs: ['hi'],
+  });
+  player.sources = [active720, urlHintLowerHindi, urlHintHighEnglish];
+  player.currentSource = active720;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeAttempted = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.qualityMode = 'auto';
+  player.desiredAudioLang = 'hi';
+  player.currentAudio = null;
+  player.input.provenance = { lang: 'url' };
+  player.urlAudioPreferenceOverridden = false;
+  player.shell.dataset.buffering = 'false';
+  video.readyState = 4;
+  loadCalls.length = 0;
+  mediaListeners.get('playing')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, urlHintHighEnglish.id,
+    'later automatic upgrades rank quality before the initial URL language hint');
+  assert.equal(preparationCalls.at(-1)?.preferredLang, '',
+    'the URL hint is not passed to a later automatic cutover preflight');
+
   // An explicit rendition choice must not be overridden by source ranking.
   player.currentSource = active720;
   player.lateSourceUpgradeAttempted = false;
