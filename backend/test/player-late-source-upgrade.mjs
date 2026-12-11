@@ -224,7 +224,8 @@ try {
   player.lateSourceUpgradePending = false;
   player.lateSourceUpgradeAttempted = false; // isolated new episode
   player.qualityMode = 'auto';
-  player.shell.dataset.buffering = 'false';
+  // The core's playing listener runs before the UI listener clears this flag.
+  player.shell.dataset.buffering = 'true';
   video.readyState = 4;
   video.ended = false;
   video.currentTime = 418;
@@ -232,7 +233,7 @@ try {
   mediaListeners.get('playing')();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(player.currentSource?.id, later2160.id,
-    'the playing event should promote the best higher-quality source already in the initial list');
+    'the playing event promotes the best source even while the UI buffering flag is not cleared yet');
   assert.equal(loadCalls.length, 1);
 
   // A URL audio language affects initial resolution only; later automatic

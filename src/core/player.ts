@@ -1325,7 +1325,10 @@ export class ElfuraPlayer {
       return;
     }
     const video = this.video;
-    if (!video || video.readyState < 2 || video.ended || this.shell?.dataset?.buffering === 'true') {
+    // The player and UI install `playing` listeners in order; the shell's
+    // buffering flag may still be true when this handler runs, before the UI's
+    // later listener clears it. Trust media readiness, not that stale UI flag.
+    if (!video || video.readyState < 3 || video.paused || video.ended) {
       this.lateSourceUpgradePending = true;
       return;
     }
