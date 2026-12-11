@@ -129,9 +129,9 @@ assert.equal(manualPlayer.currentSource.id, 'manual-hindi', 'manually selected p
 assert.deepEqual(manualAttempts, ['manual-hindi']);
 
 // Regression: a measured multilingual lane does not contain the selected
-// language, a 480p same-language ABR lane is available, and a fixed 1080p
-// same-language stream is also available. The measured Hindi ladder must beat
-// the higher-labelled fixed source; the unrelated multi-audio lane is a fallback.
+// language, while both a 480p Hindi ladder and a fixed 1080p Hindi stream are
+// available. The highest-resolution compatible choice remains active; the
+// unrelated multi-audio lane is a fallback.
 const multilingualWithoutHindi = {
   id: 'multilingual-no-hi', sourceId: 'source-multi', label: 'Multi-Audio · 1080p', type: 'hls',
   url: 'https://media.example/multi.m3u8', quality: '1080p', multiAudio: true,
@@ -179,13 +179,13 @@ qualityFallbackPlayer.probeRawCandidateForLanguage = async (option, lang) => {
 };
 assert.equal(await qualityFallbackPlayer.setAudio('hi'), true,
   'the selected language should remain playable when the multilingual lane has no matching rendition');
-assert.equal(qualityFallbackPlayer.currentSource.id, 'hindi-480',
-  'choose the measured Hindi ABR source ahead of a fixed 1080p lane');
-assert.deepEqual(qualityAttempts, [{ id: 'hindi-480', lang: 'hi' }],
-  'the selected-language search tries the higher-capability Hindi source, not an unrelated multi-audio fallback');
+assert.equal(qualityFallbackPlayer.currentSource.id, 'hindi-1080',
+  'the highest-resolution compatible Hindi source leads a lower-resolution ladder');
+assert.deepEqual(qualityAttempts, [],
+  'an already-active 1080p Hindi source short-circuits a lower-resolution language search');
 
-// A current fixed Hindi stream must also yield to a measured Hindi ladder when
-// there is no multi-audio source to trigger the older short-circuit guard.
+// A current fixed Hindi stream should not yield to a lower-resolution ladder
+// when no higher-quality or equally high-quality choice is available.
 const fixedToLadderPlayer = Object.create(ElfuraPlayer.prototype);
 Object.assign(fixedToLadderPlayer, qualityFallbackPlayer, {
   sources: [hindi1080, hindi480],
@@ -206,20 +206,30 @@ fixedToLadderPlayer.probeRawCandidateForLanguage = async (option) => {
   return { ok: true };
 };
 assert.equal(await fixedToLadderPlayer.setAudio('hi'), true);
-assert.equal(fixedToLadderPlayer.currentSource.id, 'hindi-480',
-  'a current fixed Hindi source yields to a measured Hindi multi-quality source even without Multi-Audio');
-assert.deepEqual(fixedToLadderAttempts, ['hindi-480']);
+assert.equal(fixedToLadderPlayer.currentSource.id, 'hindi-1080',
+  'the current fixed Hindi stream stays active instead of downgrading to a lower-resolution ladder');
+assert.deepEqual(fixedToLadderAttempts, []);
 
-// The fetch-probe race must not let a faster fixed-quality candidate abort a
-// higher-capability Hindi ladder. Wait for the ladder to verify or fail even
-// though its measured peak height is lower than the fixed lane's label.
+// The fetch-probe race must not let a slower lower-resolution ladder displace
+// the higher-quality compatible Hindi stream.
 qualityFallbackPlayer.probeCandidateViaFetch = async (option) => {
   const delay = option.id === 'hindi-480' ? 90 : 5;
   await new Promise(resolve => setTimeout(resolve, delay));
   return { ok: true, loadFailed: false, rttMs: delay };
 };
 const racedQuality = await qualityFallbackPlayer.raceCandidatesBatch([hindi1080, hindi480], 'hi');
-assert.equal(racedQuality.winner?.id, 'hindi-480',
-  'a slower Hindi quality ladder beats a faster fixed 1080p response');
+assert.equal(racedQuality.winner?.id, 'hindi-1080',
+  'the faster compatible 1080p stream wins over a lower-resolution ladder');
 
-console.log('Audio preference survives failure; manual source selection, explicit retry, and multi-audio/ABR/fixed Hindi priority are honored.');
+const singleHindi480 = { ...hindi1080, id: 'hindi-fixed-480', quality: '480p', url: 'https://media.example/hi-fixed-480.mp4' };
+const adaptiveHindi480 = { ...hindi480, id: 'hindi-adaptive-480', url: 'https://media.example/hi-adaptive-480.m3u8' };
+qualityFallbackPlayer.probeCandidateViaFetch = async (option) => {
+  const delay = option.id === 'hindi-adaptive-480' ? 90 : 5;
+  await new Promise(resolve => setTimeout(resolve, delay));
+  return { ok: true, loadFailed: false, rttMs: delay };
+};
+const racedChoices = await qualityFallbackPlayer.raceCandidatesBatch([singleHindi480, adaptiveHindi480], 'hi');
+assert.equal(racedChoices.winner?.id, 'hindi-adaptive-480',
+  'a measured adaptive ladder wins an equal-resolution tie even when its probe is slower');
+
+console.log('Audio preference survives failure; measured language, maximum quality, and genuine adaptive choices drive auto-selection.');

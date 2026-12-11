@@ -101,7 +101,7 @@ jobs:
       - run: npm run build
       - name: Install Chromium runtime
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
-      - name: Verify combined-priority Hindi audio and quality in Chromium
+      - name: Verify quality-first Hindi selection and adaptive audio choices in Chromium
         run: node backend/test/audio-language-priority-browser.mjs
         env:
           NODE_ENV: production

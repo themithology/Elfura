@@ -336,15 +336,20 @@ try {
   assert.equal(player.currentSource?.id, active720.id);
   assert.equal(loadCalls.length, 0, 'unreliable quality labels do not trigger an automatic upgrade');
 
-  // In a fresh episode, a measured multi-language-only option can be selected
-  // for the single prepared automatic cutover.
-  const multilingualOnly = lane('late-multilingual-only', 'source-5', 'auto', undefined, {
+  // In a fresh episode, measured language breadth can improve a source when
+  // the maximum available resolution ties; it must not trigger a quality drop.
+  const active720WithEnglish = {
+    ...active720,
+    audioLang: 'en',
+    availableAudioLangs: ['en'],
+  };
+  const multilingualOnly = lane('late-multilingual-only', 'source-5', '720p', undefined, {
     type: 'hls',
     multiAudio: true,
     availableAudioLangs: ['en', 'ja'],
   });
-  player.sources = [active720, multilingualOnly];
-  player.currentSource = active720;
+  player.sources = [active720WithEnglish, multilingualOnly];
+  player.currentSource = active720WithEnglish;
   player.currentAudio = null;
   player.desiredAudioLang = null;
   player.pendingSourceGroups = [];
@@ -355,7 +360,7 @@ try {
   player.maybeUpgradeToBetterLateSource();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(player.currentSource?.id, multilingualOnly.id,
-    'a multi-language-only source outranks a fixed-quality source without a requested language');
+    'measured language breadth can promote an equal-resolution source when no language is requested');
   assert.equal(loadCalls.length, 1, 'the eligible source is prepared and attached once');
 
   // Manifest metadata discovered after startup must re-rank and promote a

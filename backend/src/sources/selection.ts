@@ -36,9 +36,9 @@ function measuredLanguageCodes(option: PlaybackPriorityOption): string[] {
     .filter(language => language !== 'und' && language !== 'mul'))];
 }
 
-/** Only a manifest-measured language set qualifies as a multi-language source tier. */
+/** Measured language lists are authoritative; the boolean is only a convenience flag. */
 export function isMeasuredMultiLanguageOption(option: PlaybackPriorityOption): boolean {
-  return option.multiAudio === true && new Set(measuredLanguageCodes(option)).size > 1;
+  return measuredLanguageCodes(option).length > 1;
 }
 
 /** The source must have a real, distinct-height ladder; provider counts/labels are insufficient. */
@@ -48,11 +48,17 @@ export function hasRealQualityLadder(option: PlaybackPriorityOption): boolean {
   return new Set(heights).size > 1;
 }
 
-/** Highest measured ladder height or an explicitly labelled fixed quality; unknown/auto is zero. */
+function measuredQualityHeights(option: PlaybackPriorityOption): number[] {
+  if (option.qualityLabelsUnreliable) return [];
+  return [...new Set((option.qualityLadder ?? [])
+    .filter(height => Number.isFinite(height) && height > 0))];
+}
+
+/** Highest measured rendition or explicitly labelled fixed quality; unknown/auto is zero. */
 export function playbackQualityRank(option: PlaybackPriorityOption): number {
-  if (option.qualityLabelsUnreliable) return 0;
-  const heights = (option.qualityLadder ?? []).filter(height => Number.isFinite(height) && height > 0);
+  const heights = measuredQualityHeights(option);
   if (heights.length) return Math.max(...heights);
+  if (option.qualityLabelsUnreliable) return 0;
   const label = String(option.quality ?? '').trim().toLowerCase();
   if (!label || label === 'auto') return 0;
   if (label.includes('8k') || label.includes('4320')) return 4320;
@@ -63,49 +69,16 @@ export function playbackQualityRank(option: PlaybackPriorityOption): number {
   return 0;
 }
 
-/** True only when a single measured rendition or fixed-quality label identifies 480p. */
-function isOnly480pOption(option: PlaybackPriorityOption): boolean {
-  if (option.qualityLabelsUnreliable) return false;
-  const heights = (option.qualityLadder ?? []).filter(height => Number.isFinite(height) && height > 0);
-  if (heights.length) return heights.every(height => height === 480);
-  return playbackQualityRank(option) === 480;
-}
-
 /**
- * Whether the option can safely be treated as one audio-language source for
- * the single-audio quality tier. A provider's multi-language claim is not
- * measured evidence, but it still prevents the lane from being mislabeled as a
- * known solo source until its manifest has been inspected.
- */
-function isSingleAudioOption(option: PlaybackPriorityOption): boolean {
-  if (option.multiAudio === true || measuredLanguageCodes(option).length > 1) return false;
-  const reported = [...new Set((option.reportedAudioLangs ?? [])
-    .map(language => normalizeLang(language).code)
-    .filter(language => language !== 'und' && language !== 'mul'))];
-  return reported.length <= 1;
-}
-
-/**
- * Priority class for a playback source:
- *   0 = selected-language, manifest-measured multi-language with a real quality ladder;
- *   1 = a real quality ladder in the selected language (or any language without a preference);
- *   2 = selected-language multi-language without a real quality ladder;
- *   3 = the best known fixed-quality single-audio source across providers;
- *   4 = everything else, including multilingual lanes that lack the preference.
+ * Language preference is a hard user-intent tier; other features are compared
+ * inside that tier. With no preference every source starts in the same tier,
+ * so a measured 4K source is not buried beneath a lower-resolution stream only
+ * because the latter advertises more audio or rendition choices.
  */
 export function playbackOptionTier(option: PlaybackPriorityOption, preferredLang?: string | null): number {
-  const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
-  const languageTier = hasPreferredLanguage ? playbackLanguageTier(option, preferredLang) : 0;
-  const languageMatches = !hasPreferredLanguage || languageTier < 2;
-  const measuredLanguageMatches = !hasPreferredLanguage || languageTier === 0;
-  const multiLanguage = isMeasuredMultiLanguageOption(option);
-  const qualityLadder = hasRealQualityLadder(option);
-
-  if (multiLanguage && qualityLadder && measuredLanguageMatches) return 0;
-  if (qualityLadder && languageMatches) return 1;
-  if (multiLanguage && measuredLanguageMatches) return 2;
-  if (playbackQualityRank(option) > 0 && isSingleAudioOption(option)) return 3;
-  return 4;
+  return preferredLang && normalizeLang(preferredLang).code !== 'und'
+    ? playbackLanguageTier(option, preferredLang)
+    : 0;
 }
 
 /** Measured language match outranks a provider-reported source-level choice. */
@@ -120,12 +93,15 @@ export function playbackLanguageTier(option: PlaybackPriorityOption, preferredLa
   return 2;
 }
 
+function hasMeasuredQuality(option: PlaybackPriorityOption): boolean {
+  return measuredQualityHeights(option).length > 0;
+}
+
 /**
- * Shared source order: a selected-language multi-language source with a real
- * quality ladder first, a selected-language quality ladder second, then a
- * selected-language multi-language source without a ladder. Fixed-quality and
- * unrelated fallbacks follow. Source 1 stays last among matching-language
- * options; the final source-list pass positions 480p-only options after Source 1.
+ * Shared Auto-source order: verified language intent first, then maximum
+ * measured/declared resolution, then actual choice breadth (distinct rendition
+ * heights and distinct measured audio languages). Runtime correctness, liveness
+ * and speed are applied by the calling candidate pipeline around this order.
  */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
@@ -133,55 +109,31 @@ export function comparePlaybackOptionPriority(
   preferredLang?: string | null,
 ): number {
   const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
-  if (hasPreferredLanguage) {
-    const languageTierA = playbackLanguageTier(a, preferredLang);
-    const languageTierB = playbackLanguageTier(b, preferredLang);
-    // Keep Source 1 available as a fallback when it is the only matching lane,
-    // but place every other selected-language option ahead of it.
-    if (languageTierA < 2 && languageTierB < 2) {
-      const sourceOneDiff = Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
-      if (sourceOneDiff) return sourceOneDiff;
-    }
-  }
-  const tierA = playbackOptionTier(a, preferredLang);
-  const tierB = playbackOptionTier(b, preferredLang);
-  const tierDiff = tierA - tierB;
-  if (tierDiff) return tierDiff;
+  const languageDiff = playbackOptionTier(a, preferredLang) - playbackOptionTier(b, preferredLang);
+  if (languageDiff) return languageDiff;
+
   const qualityDiff = playbackQualityRank(b) - playbackQualityRank(a);
-  const languageDiff = playbackLanguageTier(a, preferredLang) - playbackLanguageTier(b, preferredLang);
-  return tierA === 3 ? qualityDiff || languageDiff : languageDiff || qualityDiff;
-}
+  if (qualityDiff) return qualityDiff;
 
-/** Preserve the normal source order, but place every 480p-only row after Source 1. */
-export function move480pOnlyOptionsBelowSourceOne<T>(
-  entries: T[],
-  optionOf: (entry: T) => PlaybackPriorityOption,
-): T[] {
-  let lastSourceOneIndex = -1;
-  for (let index = 0; index < entries.length; index++) {
-    if (optionOf(entries[index]!).sourceId === 'source-1') lastSourceOneIndex = index;
-  }
-  if (lastSourceOneIndex < 0) return entries;
+  // For equal claimed heights, prefer a manifest-measured rendition over a
+  // provider label. Then prefer a real ladder and finally measured audio choice
+  // breadth. Provider quality counts and reported language claims never inflate
+  // either count.
+  const evidenceDiff = Number(hasMeasuredQuality(b)) - Number(hasMeasuredQuality(a));
+  if (evidenceDiff) return evidenceDiff;
+  const ladderDiff = measuredQualityHeights(b).length - measuredQualityHeights(a).length;
+  if (ladderDiff) return ladderDiff;
+  const audioBreadthDiff = measuredLanguageCodes(b).length - measuredLanguageCodes(a).length;
+  if (audioBreadthDiff) return audioBreadthDiff;
 
-  const demoted: T[] = [];
-  const retained: T[] = [];
-  for (let index = 0; index < entries.length; index++) {
-    const entry = entries[index]!;
-    const option = optionOf(entry);
-    if (index < lastSourceOneIndex && option.sourceId !== 'source-1' && isOnly480pOption(option)) {
-      demoted.push(entry);
-    } else {
-      retained.push(entry);
-    }
+  // Preserve the existing last-resort Source 1 preference only after genuine
+  // quality and choice evidence are tied; provider id must not beat better media.
+  if (hasPreferredLanguage &&
+      playbackLanguageTier(a, preferredLang) < 2 && playbackLanguageTier(b, preferredLang) < 2) {
+    const sourceOneDiff = Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
+    if (sourceOneDiff) return sourceOneDiff;
   }
-  if (!demoted.length) return entries;
-
-  let insertAt = 0;
-  for (let index = 0; index < retained.length; index++) {
-    if (optionOf(retained[index]!).sourceId === 'source-1') insertAt = index + 1;
-  }
-  retained.splice(insertAt, 0, ...demoted);
-  return retained;
+  return 0;
 }
 
 function isAudioDiscoveryHint(candidate: RawStreamCandidate): boolean {
@@ -421,10 +373,10 @@ export function selectPlaybackCandidates(
     ...entry.candidate,
     sourceId: entry.adapter.id,
   });
-  // Correctness and liveness precede presentation priority. With a selected
-  // language, a measured multi-language ladder ranks first, a selected-language
-  // ladder second, and measured multi-language without a ladder third; fixed
-  // quality and unmatched language layouts remain lower-priority choices.
+  // Correctness and liveness precede presentation priority. A requested
+  // language is the first tier; inside it, maximum quality ranks first, then
+  // measured ladder and distinct measured language breadth break ties.
+  // Provider-only choice claims never inflate either capability score.
   single.sort((a, b) =>
     Number(b.alive) - Number(a.alive) ||
     a.tier - b.tier ||
@@ -515,6 +467,5 @@ export function selectPlaybackCandidates(
     latencyOf(a) - latencyOf(b) ||
     (stableOrder.get(a) ?? 0) - (stableOrder.get(b) ?? 0),
   );
-  return move480pOnlyOptionsBelowSourceOne(finalEntries, priorityOption)
-    .map(({ adapter, candidate }) => ({ adapter, candidate }));
+  return finalEntries.map(({ adapter, candidate }) => ({ adapter, candidate }));
 }
