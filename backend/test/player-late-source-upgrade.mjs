@@ -265,6 +265,32 @@ try {
   assert.equal(preparationCalls.at(-1)?.preferredLang, '',
     'the URL hint is not passed to a later automatic cutover preflight');
 
+  // Keep the historical low-resolution fallback rule: a multilingual 480p-only
+  // source must not replace an available Source 1 lane automatically.
+  const multilingual480Fallback = lane('multilingual-480-fallback', 'source-8', '480p', undefined, {
+    type: 'hls',
+    multiAudio: true,
+    availableAudioLangs: ['en', 'hi'],
+  });
+  player.sources = [active720, multilingual480Fallback];
+  player.currentSource = active720;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeAttempted = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.qualityMode = 'auto';
+  player.desiredAudioLang = null;
+  player.currentAudio = null;
+  video.readyState = 4;
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, active720.id,
+    'a measured multi-language claim cannot lift a 480p-only lane over Source 1');
+  assert.equal(loadCalls.length, 0);
+  assert.equal(preparationCalls.length, 0);
+
   // An explicit rendition choice must not be overridden by source ranking.
   player.currentSource = active720;
   player.lateSourceUpgradeAttempted = false;

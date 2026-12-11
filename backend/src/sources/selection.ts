@@ -69,6 +69,11 @@ export function playbackQualityRank(option: PlaybackPriorityOption): number {
   return 0;
 }
 
+/** A source capped at 480p is a final fallback, regardless of audio breadth. */
+function is480pOption(option: PlaybackPriorityOption): boolean {
+  return !option.qualityLabelsUnreliable && playbackQualityRank(option) === 480;
+}
+
 /**
  * Language preference is a hard user-intent tier; other features are compared
  * inside that tier. With no preference every source starts in the same tier,
@@ -98,10 +103,10 @@ function hasMeasuredQuality(option: PlaybackPriorityOption): boolean {
 }
 
 /**
- * Shared Auto-source order: verified language intent first, then maximum
- * measured/declared resolution, then actual choice breadth (distinct rendition
- * heights and distinct measured audio languages). Runtime correctness, liveness
- * and speed are applied by the calling candidate pipeline around this order.
+ * Shared Auto-source order: after the caller's liveness/correctness checks, a
+ * source capped at 480p is always the final media tier. Other choices rank by
+ * language intent, maximum measured/declared resolution, then measured choice
+ * breadth. Runtime correctness, liveness and speed stay caller-level signals.
  */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
@@ -109,6 +114,9 @@ export function comparePlaybackOptionPriority(
   preferredLang?: string | null,
 ): number {
   const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
+  const lowResolutionDiff = Number(is480pOption(a)) - Number(is480pOption(b));
+  if (lowResolutionDiff) return lowResolutionDiff;
+
   const languageDiff = playbackOptionTier(a, preferredLang) - playbackOptionTier(b, preferredLang);
   if (languageDiff) return languageDiff;
 

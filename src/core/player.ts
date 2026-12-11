@@ -975,11 +975,11 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Rank sources consistently: preserve verified playback, then honor an
-   * explicitly selected language. Inside that language tier, maximum quality
-   * leads, with measured ladders and distinct audio languages breaking ties.
-   * Provider-only quality/audio claims do not inflate choice breadth; Source 1
-   * is only a last-resort tie-break within a preferred-language tier.
+   * Rank sources consistently: preserve healthy, runtime-correct playback,
+   * put sources capped at 480p in the final media tier, then honor an explicitly
+   * selected language. Other choices use maximum quality first, with measured
+   * ladders and distinct audio languages breaking ties; provider-only claims do
+   * not inflate choice breadth.
    */
   reorderSourcesHierarchy(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
@@ -1954,6 +1954,11 @@ export class ElfuraPlayer {
     return 0;
   }
 
+  /** A source capped at 480p is a final fallback, regardless of audio breadth. */
+  private is480pOption(opt: SourceOption): boolean {
+    return !opt.qualityLabelsUnreliable && this.qualityRank(opt) === 480;
+  }
+
   /** User language is a hard intent tier; all other cases use one quality-first order. */
   private sourcePriorityTier(opt: SourceOption, preferredLang?: string | null): number {
     if (!preferredLang || canonLang(preferredLang) === 'und') return 0;
@@ -1999,6 +2004,8 @@ export class ElfuraPlayer {
     if (unverifiedDiff) return unverifiedDiff;
     const runtimeDiff = Number(a.runtimeMatch === false) - Number(b.runtimeMatch === false);
     if (runtimeDiff) return runtimeDiff;
+    const lowResolutionDiff = Number(this.is480pOption(a)) - Number(this.is480pOption(b));
+    if (lowResolutionDiff) return lowResolutionDiff;
 
     const lang = canonLang(preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? '');
     const priorityTierA = this.sourcePriorityTier(a, lang);
@@ -3313,7 +3320,7 @@ export class ElfuraPlayer {
     };
 
     // Keep the user's manually selected provider family first; within it, use
-    // the same selected-language-first, maximum-quality-first ranking as the
+    // the same 480p-last, language-aware, maximum-quality-first ranking as the
     // source list. A multilingual lane can still be checked for an unlisted
     // target, but its language count only breaks quality ties.
     const candidates = this.sources

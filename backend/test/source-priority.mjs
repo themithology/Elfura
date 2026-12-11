@@ -144,7 +144,7 @@ function sourceKey(option) {
 }
 
 const selectedLanguagePriority = [
-  { sourceId: 'source-1', quality: '2160p', audioLang: 'hi', availableAudioLangs: ['hi'] },
+  { sourceId: 'source-1', quality: '2160p', audioLang: 'en', availableAudioLangs: ['en'] },
   { sourceId: 'source-2', multiAudio: true, availableAudioLangs: ['en', 'hi'], qualityLadder: [1080, 720] },
   { sourceId: 'source-3', qualityLadder: [1080, 720], audioLang: 'hi', availableAudioLangs: ['hi'] },
   { sourceId: 'source-4', multiAudio: true, availableAudioLangs: ['en', 'hi'] },
@@ -154,9 +154,19 @@ const selectedLanguagePriority = [
   { sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
   { sourceId: 'source-9', qualityLadder: [480, 360], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
 ].sort((a, b) => comparePlaybackOptionPriority(a, b, 'hi')).map(option => option.sourceId);
-assert.deepEqual(selectedLanguagePriority, [
-  'source-1', 'source-2', 'source-3', 'source-9', 'source-8', 'source-7', 'source-4', 'source-5', 'source-6',
-], 'maximum quality leads; measured ladders and language breadth break equal-quality ties');
+const selectedLanguage480pIds = new Set(['source-5', 'source-7', 'source-8', 'source-9']);
+const first480p = selectedLanguagePriority.findIndex(sourceId => selectedLanguage480pIds.has(sourceId));
+assert(first480p >= 0 && selectedLanguagePriority.slice(first480p).every(sourceId => selectedLanguage480pIds.has(sourceId)),
+  'every 480p source ranks after non-480p sources, even when it matches the requested language or is multilingual');
+assert(selectedLanguagePriority.slice(0, first480p).includes('source-1'),
+  'the 480p-last tier applies even when Source 1 is the best remaining non-480p option');
+assert(selectedLanguagePriority.slice(first480p).includes('source-9'),
+  'a measured ladder capped at 480p is also in the final fallback tier');
+assert(comparePlaybackOptionPriority(
+  { quality: '480p', multiAudio: true, availableAudioLangs: ['en', 'hi'] },
+  { quality: 'auto', audioLang: 'hi', availableAudioLangs: ['hi'] },
+  'hi',
+) > 0, 'multilingual breadth and an exact language match cannot promote a 480p source above a non-480p fallback');
 const neutral480Priority = [
   { sourceId: 'source-1', quality: '1080p' },
   { sourceId: 'source-7', quality: '480p', audioLang: 'en', availableAudioLangs: ['en'] },
@@ -192,7 +202,7 @@ assert.equal(hasRealQualityLadder({ qualityLadder: [1080, 720] }), true,
 assert.equal(hasRealQualityLadder({ qualityLadder: [1080, 720], qualityLabelsUnreliable: true }), false,
   'unreliable provider labels do not establish a real quality ladder');
 const selectedCandidates = selectPlaybackCandidates([
-  ['source-1', 'slow-source-1', '2160p', ['hi'], undefined],
+  ['source-1', 'slow-source-1', '2160p', ['en'], undefined],
   ['source-2', 'hindi-multilang-ladder', 'auto', ['en', 'hi'], [1080, 720]],
   ['source-3', 'hindi-ladder', 'auto', ['hi'], [1080, 720]],
   ['source-4', 'hindi-multi', 'auto', ['en', 'hi'], undefined],
@@ -200,6 +210,7 @@ const selectedCandidates = selectPlaybackCandidates([
   ['source-6', 'unrelated-multi', 'auto', ['en', 'ja'], undefined],
   ['source-7', 'single-480', '480p', ['hi'], undefined],
   ['source-8', 'multilang-480', 'auto', ['en', 'hi'], [480]],
+  ['source-9', 'multilang-480-ladder', 'auto', ['en', 'hi'], [480, 360]],
 ].map(([sourceId, key, quality, languages, qualityLadder]) => ({
   adapter: { id: sourceId, label: sourceId },
   candidate: {
@@ -217,9 +228,10 @@ const selectedCandidates = selectPlaybackCandidates([
     },
   },
 })), 'hi').map(entry => entry.adapter.id);
-assert.deepEqual(selectedCandidates, [
-  'source-1', 'source-2', 'source-3', 'source-8', 'source-7', 'source-4', 'source-5', 'source-6',
-], 'the backend ranks maximum quality first, then measured adaptive and audio options');
+const firstSelectedCandidate480p = selectedCandidates.findIndex(sourceId => selectedLanguage480pIds.has(sourceId));
+assert(firstSelectedCandidate480p >= 0 &&
+  selectedCandidates.slice(firstSelectedCandidate480p).every(sourceId => selectedLanguage480pIds.has(sourceId)),
+  'backend candidate selection keeps every 480p source last, despite measured multilingual and quality choices');
 
 async function resolve(preferredLang, tmdbId) {
   const registry = new SourceRegistry(config);
@@ -283,7 +295,7 @@ try {
   before('multi-quality', 'fixed-1080', 'a measured 1080p ladder beats a fixed 1080p label');
   before('fixed-1080', 'fixed-720', 'higher fixed quality leads');
   before('fixed-720', 'reported-ja', 'measured fixed quality outranks lower reported quality');
-  before('reported-ja', 'measured-hi', 'the higher reported resolution still ranks above a lower measured fixed stream');
+  before('measured-hi', 'reported-ja', 'a measured 360p source still outranks every source capped at 480p');
   before('unknown', 'wrong-runtime-multilang', 'runtime-mismatched playback remains a fallback');
   before('wrong-runtime-multilang', 'partial-provider-ladder', 'verified runtime-mismatched streams precede unverified lanes');
   before('partial-provider-ladder', 'unverified-provider-ladder', 'a measured ladder outranks an unverified provider-only claim');
@@ -336,8 +348,9 @@ try {
   assert.equal(reported?.audioLang, 'und');
   assert.deepEqual(reported?.reportedAudioLangs, ['hi']);
 
-  // A requested language is honored first; within that language, maximum
-  // resolution leads, then adaptive choices and measured language breadth.
+  // After the 480p fallback tier, a requested language is honored first;
+  // within that language, maximum resolution leads, then adaptive choices and
+  // measured language breadth.
   const hindi = await resolve('hi', 'priority-hindi');
   const hindiKeys = hindi.sources.map(sourceKey);
   assert.equal(hindiKeys[0], 'fixed-hindi',
@@ -444,7 +457,7 @@ try {
   playerBefore('multi-quality', 'fixed-720', 'a measured 1080p ladder leads 720p');
   playerBefore('fixed-720', 'multi-language', '720p leads a measured 360p source');
   playerBefore('multi-language', 'measured-hi', 'measured audio breadth breaks an equal-height tie');
-  playerBefore('reported-hi', 'multi-language', 'a claimed 480p option stays above measured 360p when no language is requested');
+  playerBefore('multi-language', 'reported-hi', 'a measured 360p source outranks a source capped at 480p');
   assert.equal(playerNeutral.at(-1), 'unverified-multi', 'unverified audio claims remain behind confirmed sources');
   assert.equal(playerNeutral.at(-2), 'wrong-runtime-multilang', 'runtime-mismatched sources remain fallbacks even when multilingual');
   assert(playerNeutral.indexOf('fixed-720') < playerNeutral.indexOf('count-only'),
@@ -463,8 +476,8 @@ try {
     'a measured 360p Hindi stream beats an unknown-quality Hindi multi-audio option');
   assert(playerHindi.indexOf('measured-hi') < playerHindi.indexOf('reported-hi'),
     'a measured Hindi source outranks a provider-reported Hindi claim');
-  assert(playerHindi.indexOf('reported-hi') < playerHindi.indexOf('multi-language'),
-    'a reported Hindi match remains ahead of a measured multilingual source without Hindi');
+  assert(playerHindi.indexOf('multi-language') < playerHindi.indexOf('reported-hi'),
+    'a source capped at 480p remains last even when it reports the requested language');
   assert(playerHindi.indexOf('fixed-2160') < playerHindi.indexOf('fixed-720'),
     'unmatched fixed-quality fallbacks still rank by quality across providers');
   assert.equal(playerHindi.at(-2), 'wrong-runtime-multilang', 'runtime mismatch remains a fallback under a language preference');
@@ -487,8 +500,8 @@ try {
   player.sources = selectedLanguageFallbacks;
   player.sortSourcesForDisplay('hi');
   assert.deepEqual(player.sources.map(source => source.id), [
-    'hindi-fixed-1080', 'hindi-abr-480', 'english-fixed-2160', 'missing-hindi-multi',
-  ], 'the selected language leads; maximum resolution ranks within the matching and fallback tiers');
+    'hindi-fixed-1080', 'english-fixed-2160', 'missing-hindi-multi', 'hindi-abr-480',
+  ], '480p remains last even when it matches the selected language; other sources keep language/quality ranking');
 
   player.sources = [...playerOptions];
   player.sortSourcesForDisplay('ja');
@@ -539,7 +552,7 @@ try {
 
   const selectedLanguagePlayerOptions = [
     option('source-1-slow', {
-      sourceId: 'source-1', quality: '2160p', audioLang: 'hi', availableAudioLangs: ['hi'],
+      sourceId: 'source-1', quality: '2160p', audioLang: 'en', availableAudioLangs: ['en'],
     }),
     option('selected-language-multilang-quality', {
       sourceId: 'source-2', multiAudio: true, availableAudioLangs: ['en', 'hi'],
@@ -569,17 +582,15 @@ try {
   ];
   player.sources = selectedLanguagePlayerOptions;
   player.reorderSourcesHierarchy('hi');
-  assert.deepEqual(player.sources.map(source => source.id), [
-    'source-1-slow',
-    'selected-language-multilang-quality',
-    'selected-language-multi-quality',
-    'multilingual-480-ladder',
-    'multilingual-480',
-    'single-language-480',
-    'selected-language-multi-audio',
-    'reported-language-match',
-    'unrelated-multi-audio',
-  ], 'the requested language stays ahead, maximum resolution leads, and genuine 480p choices are retained');
+  const playerLanguagePriority = player.sources.map(source => source.id);
+  const player480pIds = new Set([
+    'reported-language-match', 'single-language-480', 'multilingual-480', 'multilingual-480-ladder',
+  ]);
+  const firstPlayer480p = playerLanguagePriority.findIndex(id => player480pIds.has(id));
+  assert(firstPlayer480p >= 0 && playerLanguagePriority.slice(firstPlayer480p).every(id => player480pIds.has(id)),
+    'all 480p sources remain last even when they match the requested language or are multilingual');
+  assert(playerLanguagePriority.slice(0, firstPlayer480p).includes('source-1-slow'),
+    '480p sources follow Source 1 and every other non-480p source');
   player.sources = [...selectedLanguagePlayerOptions];
   player.reorderSourcesHierarchy();
   const playerNeutral480 = player.sources.map(source => source.id);
