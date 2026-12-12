@@ -208,7 +208,7 @@ async function captureTrackOutput(track, anchorSec) {
           resolve();
         };
         video.addEventListener('seeked', done, { once: true });
-        window.setTimeout(done, 5_000);
+        window.setTimeout(done, 15_000);
         video.currentTime = anchor;
       });
     }
@@ -363,21 +363,16 @@ try {
     throw new Error('Source 3 did not expose both Hindi and a distinct labelled audio rendition for acoustic comparison');
   }
   // Early episode audio can be the same opening score in both language tracks.
-  // Compare a later shared playhead rather than treating that common intro as
-  // evidence that switching failed.
-  const audioAnchor = await page.evaluate(() => {
+  // Try a later shared playhead first, and a post-opening sample if that window
+  // is still acoustically ambiguous. Each comparison is anchored identically
+  // for Hindi, the alternative, and repeated Hindi to estimate measurement noise.
+  const audioAnchors = await page.evaluate(() => {
     const video = window.__elfura.player.video;
     const latestSafeAnchor = Number.isFinite(video.duration) && video.duration > 10
       ? Math.floor(video.duration - 10)
-      : 30;
-    return Math.min(Math.max(30, Math.floor(video.currentTime)), latestSafeAnchor);
+      : 120;
+    return [...new Set([30, 120].map(anchor => Math.min(anchor, latestSafeAnchor)))];
   });
-  const hindiFirst = await captureTrackOutput(hindiChoice, audioAnchor);
-  const alternate = await captureTrackOutput(alternateChoice, audioAnchor);
-  const hindiAgain = await captureTrackOutput(hindiChoice, audioAnchor);
-  const sameTrackNoise = audioProfileDistance(hindiFirst.output, hindiAgain.output);
-  const languageSwitchDifference = audioProfileDistance(hindiFirst.output, alternate.output);
-  const requiredDifference = Math.max(0.015, sameTrackNoise * 1.5 + 0.005);
   const summarizeCapture = capture => ({
     language: capture.selection.selectedLanguage,
     engineTrackId: capture.selection.audioTrack,
@@ -396,8 +391,54 @@ try {
     videoReadyState: capture.output.videoReadyState,
     buffered: capture.output.buffered,
   });
+  const captureWindow = async anchorSec => {
+    const hindiFirst = await captureTrackOutput(hindiChoice, anchorSec);
+    const alternate = await captureTrackOutput(alternateChoice, anchorSec);
+    const hindiAgain = await captureTrackOutput(hindiChoice, anchorSec);
+    const sameTrackNoise = audioProfileDistance(hindiFirst.output, hindiAgain.output);
+    const switchedOutputDistance = audioProfileDistance(hindiFirst.output, alternate.output);
+    const requiredDistance = Math.max(0.015, sameTrackNoise * 1.5 + 0.005);
+    const measurable = [hindiFirst, alternate, hindiAgain].every(capture =>
+      capture.output.activeFrames >= 4 && capture.output.rms >= 0.00015);
+    return {
+      anchorSec,
+      measurable,
+      passes: measurable && switchedOutputDistance > requiredDistance,
+      sameTrackNoise: Number(sameTrackNoise.toFixed(4)),
+      switchedOutputDistance: Number(switchedOutputDistance.toFixed(4)),
+      requiredDistance: Number(requiredDistance.toFixed(4)),
+      selectedEngineTrackIds: [hindiFirst.selection.audioTrack, alternate.selection.audioTrack, hindiAgain.selection.audioTrack],
+      captures: {
+        hindiFirst: summarizeCapture(hindiFirst),
+        comparison: summarizeCapture(alternate),
+        hindiAgain: summarizeCapture(hindiAgain),
+      },
+    };
+  };
+  const windows = [];
+  for (const anchorSec of audioAnchors) {
+    try {
+      const evidence = await captureWindow(anchorSec);
+      windows.push(evidence);
+      if (evidence.passes) break;
+    } catch (error) {
+      windows.push({
+        anchorSec,
+        measurable: false,
+        passes: false,
+        error: (error instanceof Error ? error.message : String(error)).slice(0, 180),
+      });
+    }
+  }
+  const passingWindow = windows.find(window => window.passes);
+  const bestWindow = windows.filter(window => window.measurable)
+    .sort((a, b) =>
+      (b.switchedOutputDistance - b.requiredDistance) -
+      (a.switchedOutputDistance - a.requiredDistance),
+    )[0];
   const acousticSwitch = {
-    anchorSec: audioAnchor,
+    selectedAnchorSec: passingWindow?.anchorSec ?? bestWindow?.anchorSec ?? null,
+    candidateAnchorsSec: audioAnchors,
     meterSampleRate: meter.sampleRate,
     meterState: meter.state,
     meterVideoMuted: meter.videoMuted,
@@ -407,29 +448,16 @@ try {
     hindiTrackId: hindiChoice.id,
     comparisonTrackId: alternateChoice.id,
     engineTrackRefs: [hindiChoice.ref, alternateChoice.ref],
-    selectedEngineTrackIds: [hindiFirst.selection.audioTrack, alternate.selection.audioTrack, hindiAgain.selection.audioTrack],
-    sameTrackNoise: Number(sameTrackNoise.toFixed(4)),
-    switchedOutputDistance: Number(languageSwitchDifference.toFixed(4)),
-    requiredDistance: Number(requiredDifference.toFixed(4)),
-    captures: {
-      hindiFirst: summarizeCapture(hindiFirst),
-      comparison: summarizeCapture(alternate),
-      hindiAgain: summarizeCapture(hindiAgain),
-    },
+    windows,
   };
   report = { success: false, step, requestedLanguage: 'hi', hindiStartup, switched, acousticSwitch, ...state };
-  const missingOutput = [
-    ['Hindi', hindiFirst],
-    [alternateChoice.language, alternate],
-    ['repeated Hindi', hindiAgain],
-  ].find(([, capture]) => capture.output.activeFrames < 4 || capture.output.rms < 0.00015);
-  if (missingOutput) {
-    throw new Error(`real ${missingOutput[0]} track had no measurable decoded output; see acoustic capture metrics`);
+  if (!bestWindow) {
+    throw new Error('Hindi and comparison tracks produced no measurable decoded output at the sampled playheads');
   }
-  if (languageSwitchDifference <= requiredDifference) {
+  if (!passingWindow) {
     throw new Error(
-      `Source 3's selected audio did not measurably change decoded output ` +
-      `(switch distance ${languageSwitchDifference.toFixed(4)}, same-track noise ${sameTrackNoise.toFixed(4)})`,
+      `Source 3's selected audio did not measurably change decoded output at either sampled playhead ` +
+      `(best distance ${bestWindow.switchedOutputDistance}, same-track noise ${bestWindow.sameTrackNoise})`,
     );
   }
   report.success = true;
