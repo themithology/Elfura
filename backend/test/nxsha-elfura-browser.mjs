@@ -362,7 +362,16 @@ try {
   if (!hindiChoice || !alternateChoice) {
     throw new Error('Source 3 did not expose both Hindi and a distinct labelled audio rendition for acoustic comparison');
   }
-  const audioAnchor = await page.evaluate(() => Math.max(1, Math.floor(window.__elfura.player.video.currentTime)));
+  // Early episode audio can be the same opening score in both language tracks.
+  // Compare a later shared playhead rather than treating that common intro as
+  // evidence that switching failed.
+  const audioAnchor = await page.evaluate(() => {
+    const video = window.__elfura.player.video;
+    const latestSafeAnchor = Number.isFinite(video.duration) && video.duration > 10
+      ? Math.floor(video.duration - 10)
+      : 30;
+    return Math.min(Math.max(30, Math.floor(video.currentTime)), latestSafeAnchor);
+  });
   const hindiFirst = await captureTrackOutput(hindiChoice, audioAnchor);
   const alternate = await captureTrackOutput(alternateChoice, audioAnchor);
   const hindiAgain = await captureTrackOutput(hindiChoice, audioAnchor);
