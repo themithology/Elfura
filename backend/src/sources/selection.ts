@@ -26,6 +26,7 @@ export interface PlaybackPriorityOption {
   multiAudio?: boolean;
   quality?: string;
   qualityLadder?: number[];
+  fourKCapable?: boolean;
   qualityLabelsUnreliable?: boolean;
 }
 
@@ -52,6 +53,47 @@ function measuredQualityHeights(option: PlaybackPriorityOption): number[] {
   if (option.qualityLabelsUnreliable) return [];
   return [...new Set((option.qualityLadder ?? [])
     .filter(height => Number.isFinite(height) && height > 0))];
+}
+
+/**
+ * A 4K-capable source is a final fallback regardless of its other capabilities.
+ * Include manifest renditions and explicit provider labels so a claimed 4K
+ * source cannot jump ahead merely because its manifest probe was inconclusive.
+ */
+export function is4KPlaybackOption(option: PlaybackPriorityOption): boolean {
+  const has4KRendition = (option.qualityLadder ?? [])
+    .some(height => Number.isFinite(height) && height >= 2160);
+  const has4KLabel = /(?:^|[^a-z0-9])(?:4k|8k|uhd|2160p?|4320p?)(?:$|[^a-z0-9])/i
+    .test(String(option.quality ?? ''));
+  return option.fourKCapable === true || has4KRendition || has4KLabel;
+}
+
+/**
+ * Explicit lexicographic source classes. Lower numbers always rank first:
+ * 0: exactly two measured qualities and multiple measured audio languages;
+ * 1: exactly three measured qualities and multiple measured audio languages;
+ * 2: other multi-quality sources with exactly one measured audio language;
+ * 3: other multi-quality multi-audio sources;
+ * 4: five-quality multi-audio sources;
+ * 5: everything else;
+ * 6: every 4K-capable source, unconditionally last.
+ *
+ * Unknown audio layouts and provider-only quality/language claims never qualify
+ * for a measured tier. The final class is intentionally broad and conservative.
+ */
+export function playbackPriorityTier(option: PlaybackPriorityOption): number {
+  if (is4KPlaybackOption(option)) return 6;
+
+  const qualityCount = measuredQualityHeights(option).length;
+  if (qualityCount < 2) return 5;
+
+  const languageCount = measuredLanguageCodes(option).length;
+  if (qualityCount === 2 && languageCount > 1) return 0;
+  if (qualityCount === 3 && languageCount > 1) return 1;
+  if (languageCount === 1) return 2;
+  if (languageCount > 1 && qualityCount === 5) return 4;
+  if (languageCount > 1) return 3;
+  return 5;
 }
 
 /** Highest measured rendition or explicitly labelled fixed quality; unknown/auto is zero. */
@@ -102,20 +144,18 @@ function hasMeasuredQuality(option: PlaybackPriorityOption): boolean {
 }
 
 /**
- * Shared Auto-source order: after the caller's liveness/correctness checks, a
- * real measured multi-quality ladder is the first presentation priority. It
- * leads every single-rendition source regardless of language, resolution,
- * provider, or convenience ranking. Among equal ladder classes, the existing
- * 480p, language, and quality preferences still apply. Provider counts/labels
- * never create a ladder; liveness and runtime correctness remain caller gates.
+ * Shared hard Auto-source order. The measured quality-count/audio-layout tiers
+ * above are compared before language preference, resolution, latency, or other
+ * convenience signals. Every 4K-capable row is the final class. Caller-owned
+ * liveness/runtime gates still decide whether a candidate may be activated.
  */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
   b: PlaybackPriorityOption,
   preferredLang?: string | null,
 ): number {
-  const adaptiveDiff = Number(hasRealQualityLadder(b)) - Number(hasRealQualityLadder(a));
-  if (adaptiveDiff) return adaptiveDiff;
+  const priorityDiff = playbackPriorityTier(a) - playbackPriorityTier(b);
+  if (priorityDiff) return priorityDiff;
 
   const lowResolutionDiff = Number(is480pOption(a)) - Number(is480pOption(b));
   if (lowResolutionDiff) return lowResolutionDiff;
@@ -318,6 +358,12 @@ export function selectPlaybackCandidates(
     // caching off nothing is remembered, and ranking must still work.
     const evidence = candidateEvidence(c);
     if (evidence?.confirmedDead) continue;
+    // Keep the absolute 4K-last signal even when the provider's advertised
+    // ladder cannot be trusted as measured ABR evidence below.
+    const fourKCapable = is4KPlaybackOption({
+      ...c,
+      qualityLadder: [...(c.qualityLadder ?? []), ...(evidence?.qualityLadder ?? [])],
+    });
     // Only language codes parsed from this stream's measured manifest/media
     // evidence can enter the response. Adapter fields remain discovery hints.
     const langs = [...new Set((evidence?.discoveredAudioLangs ?? [])
@@ -339,6 +385,7 @@ export function selectPlaybackCandidates(
         claimedAudioLangs: undefined,
         reportedAudioLangs: undefined,
         qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
+        ...(fourKCapable ? { fourKCapable: true } : {}),
         qualityOptions: evidence?.qualityOptions,
         audioLabel: undefined,
         audioLayoutHint: undefined,
@@ -366,6 +413,7 @@ export function selectPlaybackCandidates(
         claimedAudioLangs: undefined,
         reportedAudioLangs,
         qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
+        ...(fourKCapable ? { fourKCapable: true } : {}),
         qualityOptions: evidence?.qualityOptions,
         audioLabel: undefined,
         audioLayoutHint: undefined,
@@ -382,11 +430,12 @@ export function selectPlaybackCandidates(
     ...entry.candidate,
     sourceId: entry.adapter.id,
   });
-  // Correctness and liveness are hard eligibility tiers. Within each tier, a
-  // measured multi-quality ladder leads every single-rendition source; the
-  // remaining language/quality rules only order candidates of the same class.
-  // Provider-only claims do not create measured ladder or language breadth.
+  // The capability class is the hard sort key, including 4K-last. Reachability,
+  // caller correctness hints, and ordinary language/quality preferences only
+  // order rows within that class. Provider-only claims never create measured
+  // quality-count or language-breadth tiers.
   single.sort((a, b) =>
+    playbackPriorityTier(priorityOption(a)) - playbackPriorityTier(priorityOption(b)) ||
     Number(b.alive) - Number(a.alive) ||
     a.tier - b.tier ||
     comparePlaybackOptionPriority(priorityOption(a), priorityOption(b), preferred) ||
@@ -470,6 +519,7 @@ export function selectPlaybackCandidates(
   const latencyOf = (entry: CandidateEntry) =>
     evidenceOf(entry)?.rttMs ?? entry.candidate.latencyMs ?? Number.POSITIVE_INFINITY;
   finalEntries.sort((a, b) =>
+    playbackPriorityTier(priorityOption(a)) - playbackPriorityTier(priorityOption(b)) ||
     Number(!evidenceOf(a)?.alive) - Number(!evidenceOf(b)?.alive) ||
     correctnessTier(a) - correctnessTier(b) ||
     comparePlaybackOptionPriority(priorityOption(a), priorityOption(b), preferred) ||

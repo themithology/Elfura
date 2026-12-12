@@ -105,6 +105,8 @@ export interface RawStreamCandidate {
   quality: string;
   /** Distinct rendition heights (desc) when the stream is a multi-quality ABR ladder. */
   qualityLadder?: number[];
+  /** A provider-advertised or measured ladder/quality label includes 2160p/4K. */
+  fourKCapable?: boolean;
   /** Measured quality-option count when available; a count alone is not a real ladder. */
   qualityOptions?: number;
   /** Manifest rendition heights are known to be unreliable; keep ABR but hide manual labels. */
@@ -221,6 +223,8 @@ export interface UniformStreamOption {
   quality: string;
   /** Distinct rendition heights (desc) for multi-quality ABR streams. */
   qualityLadder?: number[];
+  /** The provider or measured evidence advertises a 2160p/4K rendition. */
+  fourKCapable?: boolean;
   /** Measured quality-option count when available; a count alone is not a real ladder. */
   qualityOptions?: number;
   qualityLabelsUnreliable?: boolean;

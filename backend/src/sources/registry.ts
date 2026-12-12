@@ -23,6 +23,7 @@ import { createResolverDiscoveryFetch } from './dumb-broker.js';
 import {
     comparePlaybackOptionPriority,
     orderCandidatesForAudioDiscovery,
+    playbackPriorityTier,
     sampleCandidatesForAudioDiscovery,
     selectPlaybackCandidates,
     MAX_LISTED_SOURCES,
@@ -1160,11 +1161,10 @@ export class SourceRegistry {
                 }
             }
         }
-        // Reachability and title correctness remain hard gates. Within those
-        // eligible options, a real measured multi-quality ladder leads every
-        // single-rendition source regardless of language or resolution. The
-        // existing language/quality ranking only orders candidates of the same
-        // ladder class. Provider reports never become measured tracks or ABR ladders.
+        // Capability classes are the hard order, including an unconditional
+        // final block for advertised/measured 4K. Runtime/liveness correctness
+        // and soft language, size, speed, or provider preferences cannot lift a
+        // lower class. Startup primary is selected from confirmed-ready rows below.
         const preferredSortLanguage = params.preferredLang && normalizeLang(params.preferredLang).code !== 'und'
             ? params.preferredLang
             : null;
@@ -1173,8 +1173,9 @@ export class SourceRegistry {
             : -1;
         const effectiveSpeedMs = (opt) => opt.latencyHintMs ?? 550;
         uniformOptions.sort((a, b) =>
-            Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
+            playbackPriorityTier(a) - playbackPriorityTier(b) ||
             Number(a.runtimeMatch === false) - Number(b.runtimeMatch === false) ||
+            Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
             comparePlaybackOptionPriority(a, b, preferredSortLanguage) ||
             Number(!!b.animePriority) - Number(!!a.animePriority) ||
             sizeDesc(b) - sizeDesc(a) ||
@@ -1223,10 +1224,16 @@ export class SourceRegistry {
                 languageFallback = { requested, reason: 'nothing-played' };
             }
         }
+        // Keep the ordered list's 4K-last rule absolute, but never start blindly
+        // on a source the liveness/runtime gates did not confirm when a ready
+        // candidate exists. The player may promote a better late row after it
+        // proves readiness off-stream.
+        const primary = uniformOptions.find(option =>
+            !option.livenessUnverified && !option.animeUnverified && option.runtimeMatch !== false) ?? uniformOptions[0];
         const response = {
             ok: true as const,
             media,
-            primary: uniformOptions[0],
+            primary,
             sources: uniformOptions,
             ...(size ? { size } : {}),
             ...(languageFallback ? { languageFallback } : {}),
@@ -1374,6 +1381,7 @@ export class SourceRegistry {
                 ...(proxyOptions.audioLang ? { l: proxyOptions.audioLang } : {}),
             }))}`,
             quality: cand.quality || 'auto',
+            ...(cand.fourKCapable ? { fourKCapable: true } : {}),
             ...(runtimeMatch !== undefined ? { runtimeMatch } : {}),
             ...(cand.qualityLabelsUnreliable ? { qualityLabelsUnreliable: true } : {}),
             ...(cand.qualityLadder?.length ? { qualityLadder: cand.qualityLadder } : {}),

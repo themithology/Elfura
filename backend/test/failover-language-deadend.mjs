@@ -279,7 +279,7 @@ try {
     const { player, searches, restore } = makePlayer(false);
     try {
       const highQualityEnglish = {
-        ...enLane, id: 'best-en-mp4', fingerprint: 'fp-best-en', quality: '2160p',
+        ...enLane, id: 'best-en-mp4', fingerprint: 'fp-best-en', quality: '1440p',
       };
       const lowerQualityJapanese = {
         ...japaneseLane, id: 'lower-ja-mp4', fingerprint: 'fp-lower-ja', quality: '720p',

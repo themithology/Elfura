@@ -1,6 +1,6 @@
 // A better source already listed or arriving in a later discovery wave may
-// replace the active stream once per episode, preserve the playhead, and choose
-// the best candidate when a still-pending source group reports shortly after.
+// replace the active stream, preserve the playhead, and keep promoting as higher
+// priorities become ready—without ever promoting a 4K row ahead of non-4K lanes.
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
@@ -40,7 +40,10 @@ const lane = (id, sourceId, quality, qualityLadder, extra = {}) => ({
 
 const active720 = lane('active-720', 'source-1', '720p');
 const late1080 = lane('late-1080', 'source-2', '1080p', [1080, 720]);
-const later2160 = lane('later-2160', 'source-3', '2160p', [2160, 1080]);
+const laterMultilingual = lane('later-multilingual', 'source-3', '1080p', [1080, 720], {
+  multiAudio: true,
+  availableAudioLangs: ['en', 'ja'],
+});
 
 const emitted = [];
 const loadCalls = [];
@@ -101,6 +104,7 @@ Object.assign(player, {
   lateSourceUpgradePending: false,
   lateSourceUpgradeDeferredAt: 0,
   lateSourceUpgradeTimer: null,
+  lateSourceUpgradeRetryTimer: null,
   lateSourceUpgradeProbeInFlight: false,
   lateSourceUpgradeProbeSeq: 0,
   lateSourceUpgradeProbeRetryAfter: new Map(),
@@ -165,7 +169,7 @@ globalThis.fetch = async (rawUrl) => {
   if (wave === 2) {
     return Response.json({
       ok: true,
-      sources: [later2160],
+      sources: [laterMultilingual],
       pendingSources: [],
       waveUpdates: false,
     });
@@ -185,22 +189,22 @@ try {
 
   assert.equal(wave, 2, 'two successive discovery waves should be consumed');
   assert.ok(player.sources.some((source) => source.id === late1080.id), 'the first late lane must be merged');
-  assert.ok(player.sources.some((source) => source.id === later2160.id), 'the later, better lane must be merged');
-  assert.equal(player.currentSource?.id, later2160.id,
+  assert.ok(player.sources.some((source) => source.id === laterMultilingual.id), 'the later, better lane must be merged');
+  assert.equal(player.currentSource?.id, laterMultilingual.id,
     'the best verified lane from the pending source wave should become active');
-  assert.equal(player.lateSourceUpgradeAttempted, true, 'the episode records its one automatic cutover');
+  assert.equal(player.lateSourceUpgradeAttempted, true, 'the diagnostic flag records a successful warm preflight');
   assert.equal(loadCalls.length, 1, 'the best candidate from pending source waves is attached once');
-  assert.equal(loadCalls[0].url, later2160.url);
+  assert.equal(loadCalls[0].url, laterMultilingual.url);
   assert.equal(preparationCalls.length, 1, 'the best candidate is prepared before it can be attached');
-  assert.equal(preparationCalls[0].id, later2160.id);
+  assert.equal(preparationCalls[0].id, laterMultilingual.id);
   assert.equal(preparationCalls[0].preferredLang, null);
   assert.equal(loadCalls[0].startHint, 418, 'the automatic switch must resume at the saved playhead');
   assert.equal(video.currentTime, 418, 'the viewer position must remain unchanged');
   assert.equal(emitted.filter((entry) => entry.event === 'sourceChange').length, 1);
   assert.equal(emitted.find((entry) => entry.event === 'sourceChange')?.payload?.manual, false);
 
-  // Stronger metadata arriving after the one automatic cutover must update the
-  // source list without causing a second disruptive engine replacement.
+  // A 4K candidate stays behind the already selected non-4K source even when
+  // it advertises adaptive quality and additional audio languages.
   const lateCombined = lane('late-combined', 'source-4', 'auto', [2160, 1080], {
     multiAudio: true,
     availableAudioLangs: ['en', 'ja'],
@@ -211,14 +215,14 @@ try {
   player.video.readyState = 4;
   player.maybeUpgradeToBetterLateSource();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(player.currentSource?.id, later2160.id,
-    'later source metadata must not replace a source already promoted in this episode');
-  assert.equal(loadCalls.length, 1, 'only one automatic source cutover is allowed per episode');
-  assert.equal(preparationCalls.length, 1, 'later candidates are listed but not warmed for another cutover');
+  assert.equal(player.currentSource?.id, laterMultilingual.id,
+    'a 4K adaptive source cannot replace the higher-priority non-4K source');
+  assert.equal(loadCalls.length, 1, 'a lower-priority 4K row never causes another automatic cutover');
+  assert.equal(preparationCalls.length, 1, '4K-last candidates are not warmed while a non-4K source is active');
 
   // A source already present in the initial list is considered when playback
   // becomes healthy, even if no source-hydration update happens afterwards.
-  player.sources = [active720, later2160];
+  player.sources = [active720, laterMultilingual];
   player.currentSource = active720;
   player.pendingSourceGroups = [];
   player.lateSourceUpgradePending = false;
@@ -232,14 +236,14 @@ try {
   loadCalls.length = 0;
   mediaListeners.get('playing')();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(player.currentSource?.id, later2160.id,
+  assert.equal(player.currentSource?.id, laterMultilingual.id,
     'the playing event promotes the best source even while the UI buffering flag is not cleared yet');
   assert.equal(loadCalls.length, 1);
 
   // A URL audio language affects initial resolution only; later automatic
   // source upgrades use the normal ladder-first ranking instead of treating
   // that URL hint as a persistent hard language tier.
-  const urlHintHighEnglish = lane('url-hint-high-en', 'source-4', '2160p', [2160, 1080], {
+  const urlHintHighEnglish = lane('url-hint-high-en', 'source-4', '1440p', [1440, 1080], {
     audioLang: 'en', availableAudioLangs: ['en'],
   });
   const urlHintLowerHindi = lane('url-hint-lower-hi', 'source-5', '1080p', [1080, 720], {
@@ -377,15 +381,15 @@ try {
   // browser can inspect its own-origin/backend-owned manifest first.
   player.lateSourceUpgradeAttempted = false;
   player.qualityMode = 'auto';
-  const unverified2160 = {
-    ...later2160,
-    id: 'unverified-2160',
+  const unverifiedMultilingual = {
+    ...laterMultilingual,
+    id: 'unverified-multilingual',
     sourceId: 'source-4',
-    url: '/api/v1/stream?id=unverified-2160',
-    fingerprint: 'fp-unverified-2160',
+    url: '/api/v1/stream?id=unverified-multilingual',
+    fingerprint: 'fp-unverified-multilingual',
     livenessUnverified: true,
   };
-  player.sources = [active720, unverified2160];
+  player.sources = [active720, unverifiedMultilingual];
   player.currentSource = active720;
   player.pendingSourceGroups = [];
   player.lateSourceUpgradePending = false;
@@ -400,15 +404,16 @@ try {
 
   // If the candidate can be safely preflighted, a positive manifest response
   // verifies it and automatically promotes playback while preserving position.
-  const preflight2160 = { ...unverified2160, id: 'preflight-2160', url: '/api/v1/stream?id=preflight-2160', fingerprint: 'fp-preflight-2160' };
-  player.sources = [active720, preflight2160];
-  player.currentSource = active720;
+  const preflightMultilingual = { ...unverifiedMultilingual, id: 'preflight-multilingual', url: '/api/v1/stream?id=preflight-multilingual', fingerprint: 'fp-preflight-multilingual' };
+  const current4KFallback = lane('current-4k-startup-fallback', 'source-9', '2160p', [2160, 1080]);
+  player.sources = [current4KFallback, preflightMultilingual];
+  player.currentSource = current4KFallback;
   player.lateSourceUpgradeAttempted = false;
   player.canPreProbeViaFetch = () => true;
   let preflightCalls = 0;
   player.probeCandidateViaFetch = async (option, _targetLang, _signal, _timeoutMs, applyMetadata) => {
     preflightCalls += 1;
-    assert.equal(option.id, preflight2160.id);
+    assert.equal(option.id, preflightMultilingual.id);
     assert.equal(applyMetadata, true, 'the preflight records any fresh manifest evidence');
     return { ok: true, loadFailed: false, rttMs: 1 };
   };
@@ -416,30 +421,150 @@ try {
   player.maybeUpgradeToBetterLateSource();
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(preflightCalls, 1, 'the unverified best candidate is checked off-stream exactly once');
-  assert.equal(preflight2160.livenessUnverified, undefined, 'a positive browser preflight upgrades the liveness evidence');
-  assert.equal(player.currentSource?.id, preflight2160.id, 'verified higher-priority playback replaces the single-quality source');
+  assert.equal(preflightMultilingual.livenessUnverified, undefined, 'a positive browser preflight upgrades the liveness evidence');
+  assert.equal(player.currentSource?.id, preflightMultilingual.id,
+    'a non-4K source is automatically promoted once it passes preflight over a 4K startup fallback');
   assert.equal(loadCalls.length, 1);
   assert.equal(loadCalls[0].startHint, 418, 'preflight and promotion preserve the viewer position');
 
-  // A reachable manifest is not enough: failed fragment warm-up must veto the
-  // cutover and repeated metadata events must not retry it during this episode.
+  // A failed higher-ranked warm-up never cuts over, but another eligible
+  // candidate is attempted immediately and the failed lane is cooled down.
+  const failedWarmupCandidate = lane('warmup-fails-first', 'source-10', '1080p', [1080, 720], {
+    multiAudio: true,
+    availableAudioLangs: ['en', 'ja'],
+  });
+  const warmupFallback = lane('warmup-fallback', 'source-11', '1080p', [1080, 720], {
+    audioLang: 'hi',
+    availableAudioLangs: ['hi'],
+  });
+  player.clearLateSourceUpgradeProbe();
+  player.clearLateSourceUpgradeInFlight();
   player.currentSource = active720;
-  player.sources = [active720, later2160];
+  player.sources = [active720, failedWarmupCandidate, warmupFallback];
+  player.lateSourceUpgradePending = false;
   player.lateSourceUpgradeAttempted = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.manualSourceGroup = null;
+  player.manualSourceAutoUpgradeBlocked = false;
+  player.pendingSourceGroups = [];
+  player.qualityMode = 'auto';
+  player.video.readyState = 4;
+  player.video.paused = false;
   let failedWarmups = 0;
+  player.prewarmSourceSwitch = async (candidate, preferredLang) => {
+    preparationCalls.push({ id: candidate.id, preferredLang });
+    if (candidate.id === failedWarmupCandidate.id) {
+      failedWarmups += 1;
+      return false;
+    }
+    return true;
+  };
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(failedWarmups, 1, 'the highest-ranked candidate gets one failed warm-up');
+  assert.equal(player.currentSource?.id, warmupFallback.id,
+    'a lower-ranked but ready candidate is promoted rather than leaving playback stuck');
+  assert.deepEqual(preparationCalls.map(call => call.id), [failedWarmupCandidate.id, warmupFallback.id],
+    'the failed row is skipped while the next eligible priority is prepared');
+  assert.equal(loadCalls.length, 1, 'only the successful fallback is attached');
+  assert((player.lateSourceUpgradeProbeRetryAfter.get(player.lateSourceUpgradeKey(failedWarmupCandidate)) ?? 0) > Date.now(),
+    'a failed warm-up receives a bounded retry cooldown');
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(failedWarmups, 1, 'metadata events cannot immediately hammer the failed candidate');
+  player.clearLateSourceUpgradeProbe();
+  player.clearLateSourceUpgradeInFlight();
+
+  // The cooldown is retried by its timer. The diagnostic flag is not a one-cutover
+  // budget, so a candidate can be promoted after it becomes ready later.
+  const retryCandidate = lane('retry-after-cooldown', 'source-12', '1080p', [1080, 720], {
+    multiAudio: true,
+    availableAudioLangs: ['en', 'hi'],
+  });
+  player.currentSource = active720;
+  player.sources = [active720, retryCandidate];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeAttempted = true;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.qualityMode = 'auto';
+  player.video.readyState = 4;
+  player.video.paused = false;
+  let retryWarmups = 0;
   player.prewarmSourceSwitch = async () => {
-    failedWarmups += 1;
-    return false;
+    retryWarmups += 1;
+    return retryWarmups > 1;
   };
   loadCalls.length = 0;
   player.maybeUpgradeToBetterLateSource();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(player.currentSource?.id, active720.id, 'a candidate that is not ready stays out of the active media element');
-  assert.equal(loadCalls.length, 0, 'no engine replacement starts after a failed warm-up');
-  assert.equal(failedWarmups, 1);
+  assert.equal(retryWarmups, 1, 'the temporarily unready candidate is warmed once before cooldown');
+  const retryKey = player.lateSourceUpgradeKey(retryCandidate);
+  assert((player.lateSourceUpgradeProbeRetryAfter.get(retryKey) ?? 0) > Date.now());
+  player.lateSourceUpgradeProbeRetryAfter.set(retryKey, Date.now() - 1);
+  player.scheduleLateSourceUpgradeRetry(1);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(retryWarmups, 2, 'the retry timer rechecks the candidate after cooldown');
+  assert.equal(player.currentSource?.id, retryCandidate.id, 'a newly ready higher-ranked source is promoted on retry');
+  assert.equal(loadCalls.length, 1);
+  assert.equal(player.lateSourceUpgradeAttempted, true, 'later automatic upgrades remain permitted after a prior success');
+  player.clearLateSourceUpgradeProbe();
+  player.clearLateSourceUpgradeInFlight();
+
+  // A better row that arrives during warm-up supersedes the stale candidate;
+  // automatic upgrades can then continue to an even better later row.
+  const warmingLower = lane('warming-lower-priority', 'source-13', '1080p', [1080, 720], {
+    audioLang: 'hi',
+    availableAudioLangs: ['hi'],
+  });
+  const arrivedBetter = lane('arrived-better-priority', 'source-14', '1080p', [1080, 720], {
+    multiAudio: true,
+    availableAudioLangs: ['en', 'hi'],
+  });
+  player.currentSource = active720;
+  player.sources = [active720, warmingLower];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeAttempted = true;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.qualityMode = 'auto';
+  player.video.readyState = 4;
+  player.video.paused = false;
+  let releaseLowerWarmup;
+  player.prewarmSourceSwitch = (candidate, preferredLang) => {
+    preparationCalls.push({ id: candidate.id, preferredLang });
+    if (candidate.id === warmingLower.id) {
+      return new Promise(resolve => { releaseLowerWarmup = resolve; });
+    }
+    return Promise.resolve(true);
+  };
+  preparationCalls.length = 0;
+  loadCalls.length = 0;
   player.maybeUpgradeToBetterLateSource();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(failedWarmups, 1, 'failed preparation does not trigger repeated auto-switch attempts');
+  assert.equal(preparationCalls[0]?.id, warmingLower.id, 'the initially best available row starts warming');
+  player.sources.push(arrivedBetter);
+  releaseLowerWarmup(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(player.currentSource?.id, arrivedBetter.id,
+    'the candidate list is re-ranked after warm-up and the newly arrived better row wins');
+  assert.deepEqual(preparationCalls.map(call => call.id), [warmingLower.id, arrivedBetter.id]);
+  assert.equal(loadCalls.length, 1, 'the stale, lower-ranked row is never attached');
+
+  const arrivedBest = lane('arrived-best-1440', 'source-15', '1440p', [1440, 1080], {
+    multiAudio: true,
+    availableAudioLangs: ['en', 'hi'],
+  });
+  player.sources.push(arrivedBest);
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(player.currentSource?.id, arrivedBest.id,
+    'a second strictly higher-ranked source may promote after the first automatic upgrade');
+  assert.equal(loadCalls.length, 2, 'both upward-only automatic promotions occur');
+  player.clearLateSourceUpgradeProbe();
+  player.clearLateSourceUpgradeInFlight();
 
   player.currentSource = active720;
   player.sources = [active720];
@@ -451,7 +576,7 @@ try {
   player.prewarmSourceSwitch = async () => true;
 
   player.sources = [active720, {
-    ...later2160,
+    ...laterMultilingual,
     id: 'unreliable-2160',
     sourceId: 'source-4',
     url: '/api/v1/stream?id=unreliable-2160',
@@ -596,7 +721,7 @@ try {
   assert.equal(player.manualSourceGroup, null, 'a real episode change clears the previous manual provider preference');
   assert.equal(player.manualSourceAutoUpgradeBlocked, false, 'the priority rule is re-enabled on the next episode');
   assert.equal(player.lateSourceUpgradeInFlight, false, 'a new episode clears any old source switch lock');
-  assert.equal(player.lateSourceUpgradeAttempted, false, 'a new episode gets one fresh automatic cutover');
+  assert.equal(player.lateSourceUpgradeAttempted, false, 'a new episode resets the diagnostic upgrade flag');
   assert.equal(player.lateSourceUpgradeLoadSeq, 0);
   assert.equal(player.lateSourceUpgradePending, false);
   player.manualSourceGroup = 'source-7';
@@ -608,12 +733,15 @@ try {
   await player.loadEpisode(1, 2);
   assert.equal(player.manualSourceAutoUpgradeBlocked, true, 'reselecting the same episode must preserve the viewer\'s manual pin');
   assert.equal(player.lateSourceUpgradeInFlight, true, 'reselecting the same episode must not clear its active source switch');
-  assert.equal(player.lateSourceUpgradeAttempted, true, 'reselecting the same episode keeps its automatic-cutover budget');
+  assert.equal(player.lateSourceUpgradeAttempted, true, 'reselecting the same episode preserves the diagnostic upgrade flag');
   assert.equal(player.lateSourceUpgradeLoadSeq, 11);
   assert.equal(player.lateSourceUpgradePending, true);
 
-  console.log('✓ One capability-ranked source cutover per episode is preflighted, warmed before activation, preserves position, and respects manual quality and source picks.');
+  console.log('✓ Capability-ranked late upgrades preserve position, retry readiness safely, supersede stale warm-ups, keep 4K last, and respect manual picks.');
 } finally {
+  player.clearLateSourceUpgradeProbe();
+  player.clearLateSourceUpgradeWait();
+  player.clearLateSourceUpgradeInFlight();
   globalThis.fetch = originalFetch;
   if (hadDocument) globalThis.document = originalDocument;
   else delete globalThis.document;

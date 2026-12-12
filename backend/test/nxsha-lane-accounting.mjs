@@ -187,10 +187,12 @@ assert.equal(nxsha4k.quality, '2160p',
 const nxshaQualityOrder = selectPlaybackCandidates(nxshaQualityFixture.candidates.map(candidate => ({
   adapter: { id: 'source-3', label: 'Source 3' }, candidate,
 })), 'hi');
-assert.equal(nxshaQualityOrder[0].candidate.url, nxsha4k.url,
-  'a fixed Nxsha 4K candidate must rank ahead of its 1080p fallback in the player list');
-assert.equal(nxshaQualityOrder[0].candidate.quality, '2160p',
-  'the normalized quality survives language-aware source selection');
+assert.equal(nxshaQualityOrder[0].candidate.url, nxshaQualityFixture.candidates.find(candidate => candidate.quality === '1080p').url,
+  'a fixed Nxsha 1080p fallback ranks ahead of its 4K candidate');
+assert.equal(nxshaQualityOrder.at(-1).candidate.url, nxsha4k.url,
+  'a fixed Nxsha 4K candidate is last in the player list');
+assert.equal(nxshaQualityOrder.at(-1).candidate.quality, '2160p',
+  'the normalized 4K quality survives language-aware source selection');
 
 const requests = [];
 const adapter = createNxshaAdapter({
@@ -336,7 +338,7 @@ assert.equal(sealedNxshaFilename.availableAudioLangs, undefined,
 assert.equal(sealedNxshaFilename.audioLang, undefined);
 const sealedNxsha4k = capRegistry.sealCandidate(
   source3,
-  nxshaQualityOrder[0].candidate,
+  nxshaQualityOrder.at(-1).candidate,
   2,
   new Map(),
   '/api/v1/stream',

@@ -97,6 +97,8 @@ export interface SourceOption {
   quality: string;
   /** Distinct rendition heights (desc) for multi-quality ABR streams. */
   qualityLadder?: number[];
+  /** The provider or measured evidence advertises a 2160p/4K rendition. */
+  fourKCapable?: boolean;
   /** Measured quality-option count; not enough by itself to establish a real ladder. */
   qualityOptions?: number;
   qualityLabelsUnreliable?: boolean;
@@ -167,6 +169,29 @@ function sourceMeasuredQualityHeights(source: SourceOption): number[] {
 
 function sourceHasMeasuredQuality(source: SourceOption): boolean {
   return sourceMeasuredQualityHeights(source).length > 0;
+}
+
+/** Any advertised or measured 2160p/4K capability is the absolute last source tier. */
+function sourceHas4KCapability(source: SourceOption): boolean {
+  return source.fourKCapable === true ||
+    (source.qualityLadder ?? []).some(height => Number.isFinite(height) && height >= 2160) ||
+    /(?:^|[^a-z0-9])(?:4k|8k|uhd|2160p?|4320p?)(?:$|[^a-z0-9])/i.test(source.quality ?? '');
+}
+
+/** Hard, measured playback hierarchy shared with backend/sources/selection.ts. */
+function sourcePriorityTier(source: SourceOption): number {
+  if (sourceHas4KCapability(source)) return 6;
+
+  const qualityCount = sourceMeasuredQualityHeights(source).length;
+  if (qualityCount < 2) return 5;
+
+  const languageCount = sourceMeasuredLanguageCodes(source).length;
+  if (qualityCount === 2 && languageCount > 1) return 0;
+  if (qualityCount === 3 && languageCount > 1) return 1;
+  if (languageCount === 1) return 2;
+  if (languageCount > 1 && qualityCount === 5) return 4;
+  if (languageCount > 1) return 3;
+  return 5;
 }
 
 /** A real adaptive ladder requires distinct measured heights, not provider counts. */
@@ -528,6 +553,7 @@ export function hlsEngineConfig(
 }
 
 const LATE_SOURCE_UPGRADE_GRACE_MS = 4_000;
+const LATE_SOURCE_UPGRADE_RETRY_MS = 15_000;
 const MAX_SUBTITLE_PLAYLIST_SEGMENTS = 1_200;
 const MAX_SUBTITLE_PLAYLIST_TEXT_CHARS = 16 * 1024 * 1024;
 
@@ -575,13 +601,14 @@ export class ElfuraPlayer {
   private lateHydrationToken = 0;
   /** Do not start another promotion until the current automatic source is playing. */
   private lateSourceUpgradeInFlight = false;
-  /** Keep one automatic source cutover per episode; later discoveries stay in the picker. */
-  private lateSourceUpgradeAttempted = false;
+  /** Diagnostic only: at least one automatic upgrade passed prewarm this episode. */
+  lateSourceUpgradeAttempted = false;
   private lateSourceUpgradeLoadSeq = 0;
   private lateSourceUpgradeWarmupSeq = 0;
   private lateSourceUpgradePending = false;
   private lateSourceUpgradeDeferredAt = 0;
   private lateSourceUpgradeTimer: ReturnType<typeof setTimeout> | null = null;
+  private lateSourceUpgradeRetryTimer: ReturnType<typeof setTimeout> | null = null;
   /** A listed but unverified better lane is preflighted without touching playback. */
   private lateSourceUpgradeProbeInFlight = false;
   private lateSourceUpgradeProbeSeq = 0;
@@ -1107,12 +1134,11 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Rank eligible sources consistently: failed, unverified, and known
-   * runtime-mismatched candidates remain hard fallback tiers. Otherwise a real
-   * measured multi-quality ladder leads every single-rendition source before
-   * resolution, language, provider/buffering, or other convenience rules.
-   * Provider claims do not inflate measured quality or audio-language breadth;
-   * Source 1 falls behind other eligible sources when media priorities tie.
+   * Apply the hard measured capability hierarchy before failure/runtime status,
+   * language, latency, provider, buffering, or size tiebreakers. 4K-capable
+   * sources are always the final capability tier. Provider-only claims do not
+   * inflate measured quality counts or audio-language breadth; startup and
+   * late-upgrade paths separately gate failed or unready candidates.
    */
   reorderSourcesHierarchy(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
@@ -1141,6 +1167,10 @@ export class ElfuraPlayer {
   private mergeSourceEvidence(existing: SourceOption, candidate: SourceOption): boolean {
     if (existing.sourceId !== candidate.sourceId) return false;
     let changed = false;
+    if (candidate.fourKCapable && !existing.fourKCapable) {
+      existing.fourKCapable = true;
+      changed = true;
+    }
     if (existing.livenessUnverified && !candidate.livenessUnverified) {
       delete existing.livenessUnverified;
       changed = true;
@@ -1231,6 +1261,23 @@ export class ElfuraPlayer {
     this.lateSourceUpgradeDeferredAt = 0;
   }
 
+  private clearLateSourceUpgradeRetryTimer(): void {
+    if (this.lateSourceUpgradeRetryTimer !== null) {
+      clearTimeout(this.lateSourceUpgradeRetryTimer);
+      this.lateSourceUpgradeRetryTimer = null;
+    }
+  }
+
+  private scheduleLateSourceUpgradeRetry(delayMs = LATE_SOURCE_UPGRADE_RETRY_MS): void {
+    this.clearLateSourceUpgradeRetryTimer();
+    this.lateSourceUpgradeRetryTimer = setTimeout(() => {
+      this.lateSourceUpgradeRetryTimer = null;
+      if (this.destroyed) return;
+      this.lateSourceUpgradePending = false;
+      this.maybeUpgradeToBetterLateSource();
+    }, Math.max(1, delayMs));
+  }
+
   private clearLateSourceUpgradeInFlight(): void {
     this.lateSourceUpgradeInFlight = false;
     this.lateSourceUpgradeLoadSeq = 0;
@@ -1241,6 +1288,7 @@ export class ElfuraPlayer {
     this.lateSourceUpgradeProbeSeq = (this.lateSourceUpgradeProbeSeq ?? 0) + 1;
     this.lateSourceUpgradeProbeInFlight = false;
     (this.lateSourceUpgradeProbeRetryAfter ??= new Map()).clear();
+    this.clearLateSourceUpgradeRetryTimer();
   }
 
   /** Playback itself is positive liveness evidence for the active lane. */
@@ -1266,22 +1314,61 @@ export class ElfuraPlayer {
     if (changed) this.emit('sourcesUpdated', this.sources);
   }
 
+  private lateSourceUpgradeKey(option: Pick<SourceOption, 'id' | 'url'>): string {
+    return JSON.stringify([option.id, option.url]);
+  }
+
+  /** Return every currently eligible, strictly higher-ranked late HLS option. */
+  private lateSourceUpgradeCandidates(current: SourceOption, preferredLang: string | null): SourceOption[] {
+    const hasPreferredLang = !!preferredLang && canonLang(preferredLang) !== 'und';
+    const activeTrackMatches = hasPreferredLang && !!this.currentAudio &&
+      matchScore(preferredLang!, this.currentAudio.lang) >= 0;
+    const currentSourceMatches = hasPreferredLang && sourceOptionMatchesLanguage(current, preferredLang!);
+    const currentLanguageUnmatched = hasPreferredLang && !activeTrackMatches && !currentSourceMatches;
+    const requiredSource = this.manualSourceGroup ??
+      (this.input.config.source ? String(this.input.config.source) : null);
+    const now = Date.now();
+    // Unverified rows keep their measured capability rank, but must be safely
+    // preflighted before activation. Liveness becomes a tie-break only after the
+    // hard capability tier so a 4K option cannot leapfrog a non-4K source.
+    const rankCandidate = (candidate: SourceOption): SourceOption => candidate.livenessUnverified
+      ? { ...candidate, livenessUnverified: false }
+      : candidate;
+    return this.sources
+      .filter(candidate =>
+        candidate.id !== current.id &&
+        candidate.url !== current.url &&
+        !(candidate.fingerprint && current.fingerprint && candidate.fingerprint === current.fingerprint) &&
+        candidate.type === 'hls' &&
+        this.canPreProbeViaFetch(candidate) &&
+        !this.isCandidateFailed(candidate) &&
+        candidate.runtimeMatch !== false &&
+        !candidate.animeUnverified &&
+        (this.lateSourceUpgradeProbeRetryAfter.get(this.lateSourceUpgradeKey(candidate)) ?? 0) <= now &&
+        (!requiredSource || candidate.sourceId === requiredSource) &&
+        (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!) ||
+          sourceHasRealQualityLadder(candidate)) &&
+        (!currentLanguageUnmatched || sourceHasRealQualityLadder(candidate)) &&
+        (sourceHasRealQualityLadder(candidate) ||
+          this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang)) &&
+        this.compareSourcePriority(rankCandidate(candidate), current, preferredLang) < 0,
+      )
+      .sort((a, b) =>
+        this.compareSourcePriority(rankCandidate(a), rankCandidate(b), preferredLang) ||
+        Number(Boolean(a.livenessUnverified)) - Number(Boolean(b.livenessUnverified)),
+      );
+  }
+
   /**
-   * In Auto mode, allow at most one late source cutover per episode. The target
-   * must be a same-origin/backend HLS source so its manifest, selected rendition,
-   * audio playlist and playhead fragment can be prepared off-stream first. If
-   * that preparation is unavailable or inconclusive, keep the healthy source
-   * playing and leave the alternative in the source picker. Pending groups get
-   * a short grace period so the single cutover can target the best candidate
-   * already in flight; later discoveries never cascade into more switches.
+   * In Auto mode, promote a strictly higher-ranked source only after its HLS
+   * manifest, selected rendition, audio playlist, and playhead fragment have
+   * been warmed off-stream. Pending groups get a short grace period, failed
+   * readiness checks are retried, and a newly arrived higher-ranked source can
+   * supersede an in-flight lower-ranked warmup. Manual source/quality picks stay
+   * pinned; automatic promotions may continue only upward as better rows arrive.
    */
   private maybeUpgradeToBetterLateSource(): void {
     if (this.destroyed) {
-      this.lateSourceUpgradePending = false;
-      this.clearLateSourceUpgradeWait();
-      return;
-    }
-    if (this.lateSourceUpgradeAttempted) {
       this.lateSourceUpgradePending = false;
       this.clearLateSourceUpgradeWait();
       return;
@@ -1330,48 +1417,7 @@ export class ElfuraPlayer {
     }
 
     const preferredLang = this.automaticSourcePriorityLanguage();
-    const hasPreferredLang = !!preferredLang && canonLang(preferredLang) !== 'und';
-    const activeTrackMatches = hasPreferredLang && !!this.currentAudio &&
-      matchScore(preferredLang!, this.currentAudio.lang) >= 0;
-    const currentSourceMatches = hasPreferredLang && sourceOptionMatchesLanguage(current, preferredLang!);
-    const currentLanguageUnmatched = hasPreferredLang && !activeTrackMatches && !currentSourceMatches;
-
-    // A manual source pick is a provider-family preference. Upgrade only among
-    // that family (or the configured source), never silently hop elsewhere.
-    const requiredSource = this.manualSourceGroup ??
-      (this.input.config.source ? String(this.input.config.source) : null);
-    const now = Date.now();
-    const probeKey = (candidate: SourceOption) => `${candidate.id}\n${candidate.url}`;
-    // Liveness-unverified rows can still carry measured capability metadata.
-    // Compare their capability as if verified, but only admit them when the
-    // browser can preflight the same-origin/backend-owned stream first.
-    const rankCandidate = (candidate: SourceOption): SourceOption => candidate.livenessUnverified
-      ? { ...candidate, livenessUnverified: false }
-      : candidate;
-    const upgradeCandidates = this.sources
-      .filter(candidate =>
-        candidate.id !== current.id &&
-        candidate.url !== current.url &&
-        !(candidate.fingerprint && current.fingerprint && candidate.fingerprint === current.fingerprint) &&
-        candidate.type === 'hls' &&
-        this.canPreProbeViaFetch(candidate) &&
-        !this.isCandidateFailed(candidate) &&
-        !candidate.animeUnverified &&
-        (!candidate.livenessUnverified ||
-          (this.lateSourceUpgradeProbeRetryAfter.get(probeKey(candidate)) ?? 0) <= now) &&
-        (!requiredSource || candidate.sourceId === requiredSource) &&
-        (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!) ||
-          sourceHasRealQualityLadder(candidate)) &&
-        (!currentLanguageUnmatched || sourceHasRealQualityLadder(candidate)) &&
-        (sourceHasRealQualityLadder(candidate) ||
-          this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang)) &&
-        this.compareSourcePriority(rankCandidate(candidate), current, preferredLang) < 0,
-      )
-      .sort((a, b) =>
-        Number(Boolean(a.livenessUnverified)) - Number(Boolean(b.livenessUnverified)) ||
-        this.compareSourcePriority(rankCandidate(a), rankCandidate(b), preferredLang),
-      );
-    const best = upgradeCandidates[0];
+    const best = this.lateSourceUpgradeCandidates(current, preferredLang)[0];
 
     if (!best) {
       this.lateSourceUpgradePending = false;
@@ -1399,6 +1445,7 @@ export class ElfuraPlayer {
 
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
+    const hasPreferredLang = !!preferredLang && canonLang(preferredLang) !== 'und';
     const candidatePreferredLang = hasPreferredLang &&
       !sourceOptionMatchesLanguage(best, preferredLang!)
       ? null
@@ -1407,7 +1454,6 @@ export class ElfuraPlayer {
       this.preflightLateSourceUpgrade(best, candidatePreferredLang);
       return;
     }
-    this.lateSourceUpgradeAttempted = true;
     this.lateSourceUpgradeInFlight = true;
     this.lateSourceUpgradeLoadSeq = 0;
     const warmupSeq = this.lateSourceUpgradeWarmupSeq = (this.lateSourceUpgradeWarmupSeq ?? 0) + 1;
@@ -1419,6 +1465,17 @@ export class ElfuraPlayer {
     // Keep the current stream playing while we warm the target HLS manifest,
     // rendition playlist, selected audio playlist, and playhead fragment. A
     // failed or unsupported warm-up is a veto: never cut over to a cold source.
+    const candidateKey = this.lateSourceUpgradeKey(best);
+    const deferWarmupRetry = () => {
+      if (warmupSeq !== this.lateSourceUpgradeWarmupSeq) return;
+      this.lateSourceUpgradeProbeRetryAfter.set(candidateKey, Date.now() + LATE_SOURCE_UPGRADE_RETRY_MS);
+      this.scheduleLateSourceUpgradeRetry();
+      this.clearLateSourceUpgradeInFlight();
+      this.lateSourceUpgradePending = false;
+      // Skip this temporarily-unready row and try the next ranked ready source.
+      // The timer retries this higher-priority row after its readiness cooldown.
+      this.maybeUpgradeToBetterLateSource();
+    };
     void this.prewarmSourceSwitch(best, candidatePreferredLang).then(prewarmed => {
       if (warmupSeq !== this.lateSourceUpgradeWarmupSeq) return;
       if (this.destroyed ||
@@ -1431,15 +1488,54 @@ export class ElfuraPlayer {
         }
         return;
       }
-      if (!prewarmed || this.qualityMode !== 'auto' || !this.sources.includes(best) || this.isCandidateFailed(best)) {
+      if (!prewarmed) {
+        deferWarmupRetry();
+        return;
+      }
+      if (this.qualityMode !== 'auto' || this.manualSourceAutoUpgradeBlocked) {
         this.clearLateSourceUpgradeInFlight();
         return;
       }
-      void this.activateSourceOption(best, true).catch(() => {
+      if ((this.audioSelectionInFlight ?? 0) > 0 || this.activeProbe || this.exhaustedRecoveryInFlight ||
+          !this.video || this.video.readyState < 3 || this.video.paused || this.video.ended) {
+        this.clearLateSourceUpgradeInFlight();
+        this.lateSourceUpgradePending = true;
+        return;
+      }
+      if (!this.sources.some(source => source.id === best.id && source.url === best.url) ||
+          this.isCandidateFailed(best)) {
+        this.clearLateSourceUpgradeInFlight();
+        this.lateSourceUpgradePending = true;
+        this.maybeUpgradeToBetterLateSource();
+        return;
+      }
+
+      // A better source may have arrived, or capability metadata may have
+      // changed, while the first candidate was being warmed. Never activate a
+      // stale lower-ranked row when the current best has not passed readiness.
+      const latestPreferredLang = this.automaticSourcePriorityLanguage();
+      const latestBest = this.lateSourceUpgradeCandidates(this.currentSource!, latestPreferredLang)[0];
+      const latestHasPreferredLang = !!latestPreferredLang && canonLang(latestPreferredLang) !== 'und';
+      const latestCandidateLang = latestHasPreferredLang && latestBest &&
+        !sourceOptionMatchesLanguage(latestBest, latestPreferredLang!)
+        ? null
+        : latestPreferredLang;
+      if (!latestBest || latestBest.id !== best.id || latestBest.url !== best.url ||
+          latestCandidateLang !== candidatePreferredLang) {
+        this.clearLateSourceUpgradeInFlight();
+        this.lateSourceUpgradePending = !!latestBest;
+        if (latestBest) this.maybeUpgradeToBetterLateSource();
+        return;
+      }
+
+      this.lateSourceUpgradeProbeRetryAfter.delete(candidateKey);
+      if (this.lateSourceUpgradeProbeRetryAfter.size === 0) this.clearLateSourceUpgradeRetryTimer();
+      this.lateSourceUpgradeAttempted = true;
+      void this.activateSourceOption(latestBest, true).catch(() => {
         this.clearLateSourceUpgradeInFlight();
       });
     }).catch(() => {
-      if (warmupSeq === this.lateSourceUpgradeWarmupSeq) this.clearLateSourceUpgradeInFlight();
+      deferWarmupRetry();
     });
   }
 
@@ -1625,7 +1721,7 @@ export class ElfuraPlayer {
     const probeSeq = ++this.lateSourceUpgradeProbeSeq;
     const resolveGeneration = this.resolveGeneration;
     const episodeGeneration = this.episodeGeneration;
-    const key = `${option.id}\n${option.url}`;
+    const key = this.lateSourceUpgradeKey(option);
     this.lateSourceUpgradeProbeInFlight = true;
     this.lateSourceUpgradePending = false;
     this.attemptPulseAt = Date.now();
@@ -1638,7 +1734,13 @@ export class ElfuraPlayer {
       source.id === option.id && source.url === option.url &&
       (!option.fingerprint || source.fingerprint === option.fingerprint),
     );
-    const deferRetry = () => this.lateSourceUpgradeProbeRetryAfter.set(key, Date.now() + 15_000);
+    const deferRetry = () => {
+      this.lateSourceUpgradeProbeRetryAfter.set(key, Date.now() + LATE_SOURCE_UPGRADE_RETRY_MS);
+      this.scheduleLateSourceUpgradeRetry();
+      // Let another eligible, higher-than-current source try now; this row will
+      // become eligible again when its cooldown expires.
+      this.lateSourceUpgradePending = true;
+    };
 
     void this.probeCandidateViaFetch(
       option,
@@ -1654,10 +1756,12 @@ export class ElfuraPlayer {
       }
       if (result.ok && !option.animeUnverified) {
         this.lateSourceUpgradeProbeRetryAfter.delete(key);
+        if (this.lateSourceUpgradeProbeRetryAfter.size === 0) this.clearLateSourceUpgradeRetryTimer();
         this.markSourceLivenessVerified(option);
         this.lateSourceUpgradePending = true;
       } else if (result.loadFailed) {
         this.lateSourceUpgradeProbeRetryAfter.delete(key);
+        if (this.lateSourceUpgradeProbeRetryAfter.size === 0) this.clearLateSourceUpgradeRetryTimer();
         this.markCandidateFailed(option);
         this.emit('sourcesUpdated', this.sources);
         this.lateSourceUpgradePending = true;
@@ -2102,13 +2206,38 @@ export class ElfuraPlayer {
     if (!selected || this.input?.config?.source || !this.isSourceBufferingProne(selected.sourceId)) return selected;
     return this.sources.find(candidate =>
       candidate.id !== selected.id &&
+      !this.isCandidateFailed(candidate) &&
+      !candidate.livenessUnverified && !candidate.animeUnverified && candidate.runtimeMatch !== false &&
       !this.isSourceBufferingProne(candidate.sourceId) &&
       this.compareSourcePriority(candidate, selected, preferredLang) < 0,
     ) ?? selected;
   }
 
-  /** User language orders options within the measured-ladder class. */
-  private sourcePriorityTier(opt: SourceOption, preferredLang?: string | null): number {
+  /**
+   * Reconcile the server primary against the complete first-wave list. Start on
+   * the highest-ranked candidate whose liveness/runtime tier is ready; only use
+   * unverified rows when no ready fallback exists. An explicit source URL keeps
+   * its requested provider family.
+   */
+  private chooseBestStartupSource(primary?: SourceOption | null, preferredLang?: string | null): SourceOption | null {
+    if (this.input?.config?.source) {
+      return primary ?? this.sources.find(source => source.sourceId === this.input.config.source) ?? this.sources[0] ?? null;
+    }
+    const candidates = [...this.sources];
+    if (primary && !candidates.some(source => source.id === primary.id || source.url === primary.url)) {
+      candidates.push(primary);
+    }
+    const notFailed = candidates.filter(source => !this.isCandidateFailed(source));
+    const ready = notFailed.filter(source =>
+      !source.livenessUnverified && !source.animeUnverified && source.runtimeMatch !== false,
+    );
+    const pool = ready.length ? ready : notFailed;
+    pool.sort((a, b) => this.compareSourcePriority(a, b, preferredLang));
+    return pool[0] ?? primary ?? this.sources[0] ?? null;
+  }
+
+  /** User language orders options only after the hard capability hierarchy. */
+  private sourceLanguagePreferenceTier(opt: SourceOption, preferredLang?: string | null): number {
     if (!preferredLang || canonLang(preferredLang) === 'und') return 0;
     return this.selectedLanguageTier(opt, canonLang(preferredLang));
   }
@@ -2123,7 +2252,7 @@ export class ElfuraPlayer {
     return 2;
   }
 
-  /** Compare soft source priorities after hard failure/liveness/runtime gates. */
+  /** Resolve legacy quality/language tiebreakers after the hard capability bucket. */
   private compareWithinSourcePriorityTier(a: SourceOption, b: SourceOption): number {
     const adaptiveDiff = Number(sourceHasRealQualityLadder(b)) - Number(sourceHasRealQualityLadder(a));
     if (adaptiveDiff) return adaptiveDiff;
@@ -2144,22 +2273,31 @@ export class ElfuraPlayer {
   }
 
   private compareSourcePriority(a: SourceOption, b: SourceOption, preferredLang?: string | null): number {
+    // Capability classes are the hard order: failed/runtime/liveness status,
+    // language, quality, and source-specific preferences cannot promote a lower
+    // class. Tier 6 includes every advertised or measured 4K-capable source.
+    const hierarchyDiff = sourcePriorityTier(a) - sourcePriorityTier(b);
+    if (hierarchyDiff) return hierarchyDiff;
+
     const failedDiff = Number(this.isCandidateFailed(a)) - Number(this.isCandidateFailed(b));
     if (failedDiff) return failedDiff;
+
+    // Never promote a known wrong-runtime stream over a correctly-timed source
+    // within the same capability class.
+    const runtimeDiff = Number(a.runtimeMatch === false) - Number(b.runtimeMatch === false);
+    if (runtimeDiff) return runtimeDiff;
+
     const unverifiedDiff = Number(Boolean(a.livenessUnverified || a.animeUnverified)) -
       Number(Boolean(b.livenessUnverified || b.animeUnverified));
     if (unverifiedDiff) return unverifiedDiff;
-    const runtimeDiff = Number(a.runtimeMatch === false) - Number(b.runtimeMatch === false);
-    if (runtimeDiff) return runtimeDiff;
-    const adaptiveDiff = Number(sourceHasRealQualityLadder(b)) - Number(sourceHasRealQualityLadder(a));
-    if (adaptiveDiff) return adaptiveDiff;
+
     const lowResolutionDiff = Number(this.is480pOption(a)) - Number(this.is480pOption(b));
     if (lowResolutionDiff) return lowResolutionDiff;
 
     const lang = canonLang(preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? '');
-    const priorityTierA = this.sourcePriorityTier(a, lang);
-    const priorityTierB = this.sourcePriorityTier(b, lang);
-    const tierDiff = priorityTierA - priorityTierB;
+    const languageTierA = this.sourceLanguagePreferenceTier(a, lang);
+    const languageTierB = this.sourceLanguagePreferenceTier(b, lang);
+    const tierDiff = languageTierA - languageTierB;
     if (tierDiff) return tierDiff;
     const bufferingDiff = Number(this.isSourceBufferingProne(a.sourceId)) -
       Number(this.isSourceBufferingProne(b.sourceId));
@@ -2467,10 +2605,9 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Race candidates without letting a single-rendition source abort a
-   * multi-quality probe. After hard liveness/runtime tiers, measured ladders
-   * outrank every single-rendition candidate; language and quality order
-   * candidates within that ladder class.
+   * Rank playback probes by the same measured capability hierarchy used for
+   * automatic source selection. Higher-priority probes must settle before a
+   * lower-priority success can win; language and RTT only break later ties.
    */
   private async raceCandidatesBatch(
     batch: SourceOption[],
@@ -2512,7 +2649,7 @@ export class ElfuraPlayer {
       };
 
       batch.forEach((opt, idx) => {
-        const optPriorityTier = this.sourcePriorityTier(opt, targetLang);
+        const optPriorityTier = sourcePriorityTier(opt);
         const optConfidence = Number(Boolean(opt.livenessUnverified || opt.animeUnverified));
         const optRuntimeFallback = Number(opt.runtimeMatch === false);
         void this.probeCandidateViaFetch(opt, targetLang, controllers[idx].signal, probeTimeoutMs).then((res) => {
@@ -2529,27 +2666,26 @@ export class ElfuraPlayer {
               !successes.some((success) => success.opt.id === other.id);
             const hasHigherClassInFlight = batch.some((other, j) => {
               if (!hasPendingCandidate(other, j)) return false;
+              const otherPriorityTier = sourcePriorityTier(other);
+              if (otherPriorityTier !== optPriorityTier) return otherPriorityTier < optPriorityTier;
               const otherConfidence = Number(Boolean(other.livenessUnverified || other.animeUnverified));
               if (otherConfidence !== optConfidence) return otherConfidence < optConfidence;
               const otherRuntimeFallback = Number(other.runtimeMatch === false);
               if (otherRuntimeFallback !== optRuntimeFallback) return otherRuntimeFallback < optRuntimeFallback;
-              const otherHasAdaptiveLadder = sourceHasRealQualityLadder(other);
-              const optHasAdaptiveLadder = sourceHasRealQualityLadder(opt);
-              if (otherHasAdaptiveLadder !== optHasAdaptiveLadder) return otherHasAdaptiveLadder;
-              return this.sourcePriorityTier(other, targetLang) < optPriorityTier;
+              return this.sourceLanguagePreferenceTier(other, targetLang) <
+                this.sourceLanguagePreferenceTier(opt, targetLang);
             });
             const hasHigherPriorityInFlight = batch.some((other, j) => {
               if (!hasPendingCandidate(other, j) ||
                   Number(Boolean(other.livenessUnverified || other.animeUnverified)) !== optConfidence ||
-                  Number(other.runtimeMatch === false) !== optRuntimeFallback) return false;
-              const otherTier = this.sourcePriorityTier(other, targetLang);
-              return otherTier === optPriorityTier &&
-                this.compareWithinSourcePriorityTier(other, opt) < 0;
+                  Number(other.runtimeMatch === false) !== optRuntimeFallback ||
+                  sourcePriorityTier(other) !== optPriorityTier) return false;
+              return this.compareSourcePriority(other, opt, targetLang) < 0;
             });
-            // A higher reachability/runtime/ladder/language class must settle
+            // A higher reachability/runtime/hard-priority class must settle
             // before a lower class can win. Within a class, wait for a better
-            // quality/choice offer when the candidate serves the requested
-            // language; unrelated soft-ranking races retain a short grace.
+            // language/quality option when relevant; unrelated races retain a
+            // short grace.
             if (pending === 0 || (!hasHigherClassInFlight && !hasHigherPriorityInFlight)) {
               finish();
               return;
@@ -2945,12 +3081,13 @@ export class ElfuraPlayer {
         // backend's confirmed fallback. It stays available for the bounded
         // setAudio probe below rather than being opened blindly here.
         const languageMatch = this.findLivenessVerifiedLanguageMatch(effectiveBootLang);
+        const bestAvailable = this.chooseBestStartupSource(data.primary, effectiveBootLang);
         const rankedInitial = this.input.config.source
           ? data.primary ?? languageMatch
-          : languageMatch && data.primary &&
-              this.compareSourcePriority(languageMatch, data.primary, effectiveBootLang) < 0
+          : languageMatch && bestAvailable &&
+              this.compareSourcePriority(languageMatch, bestAvailable, effectiveBootLang) < 0
             ? languageMatch
-            : data.primary ?? languageMatch;
+            : bestAvailable ?? data.primary ?? languageMatch;
         const initial = this.chooseInitialSource(rankedInitial, effectiveBootLang) ?? this.sources[0];
         await this.activateSourceOption(initial, false);
         // An explicit/stored language request may have no row-level label in the
@@ -2963,7 +3100,8 @@ export class ElfuraPlayer {
         // primary immediately rather than spending a second network race
         // before hls.js gets the stream at all.
         if (!isCurrent()) return;
-        await this.activateSourceOption(this.chooseInitialSource(data.primary) ?? this.sources[0], false);
+        const initial = this.chooseBestStartupSource(data.primary);
+        await this.activateSourceOption(this.chooseInitialSource(initial) ?? this.sources[0], false);
       }
       this.scheduleSourceMetadataHydration();
     } catch (err) {
@@ -3313,8 +3451,11 @@ export class ElfuraPlayer {
       this.sources.some((source) =>
         source.id !== this.currentSource?.id &&
         !this.isCandidateFailed(source) &&
+        source.runtimeMatch !== false &&
         this.selectedLanguageTier(source, targetLang) === 0 &&
-        this.compareWithinSourcePriorityTier(source, this.currentSource!) < 0,
+        (sourcePriorityTier(source) < sourcePriorityTier(this.currentSource!) ||
+          (sourcePriorityTier(source) === sourcePriorityTier(this.currentSource!) &&
+            this.compareWithinSourcePriorityTier(source, this.currentSource!) < 0)),
       );
 
     // A healthy active source must not short-circuit a search when a measured
@@ -4510,8 +4651,14 @@ export class ElfuraPlayer {
       // Activate an actual source for the new episode first. Calling setAudio
       // while the old episode is active can short-circuit on its tracks or
       // carry its ending timestamp into the new episode's language search.
-      const matches = (s: SourceOption) => Boolean(keepLang && sourceOptionMatchesLanguage(s, keepLang));
-      const initial = (keepLang && keepLang !== 'und' ? this.sources.find(matches) : null) ?? pre.fastest;
+      const preferredSource = keepLang && keepLang !== 'und'
+        ? this.findLivenessVerifiedLanguageMatch(keepLang)
+        : null;
+      const bestAvailable = this.chooseBestStartupSource(pre.fastest, keepLang);
+      const initial = preferredSource && bestAvailable &&
+          this.compareSourcePriority(preferredSource, bestAvailable, keepLang) < 0
+        ? preferredSource
+        : bestAvailable ?? pre.fastest;
       if (keepLang && keepLang !== 'und') {
         this.initialAudioApplied = true;
         this.desiredAudioLang = canonLang(keepLang);
