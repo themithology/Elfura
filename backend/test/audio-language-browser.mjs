@@ -149,10 +149,17 @@ try {
  assert.match(chromeStatus.quality,/Quality & Server: Auto/,'quality should be visible without opening its menu');
  assert.match(chromeStatus.audio,/Audio: Japanese/,'current audio language should be visible in the player chrome');
  assert.match(chromeStatus.subtitles,/Subtitles: Off/,'current subtitle state should be visible in the player chrome');
- const chromeIcons=await page.evaluate(()=>({quality:document.querySelector('.elf-quality-trigger .elf-top-icon svg')?.outerHTML??'',audio:document.querySelector('.elf-top .elf-audio-quick:not(.elf-subtitle-quick) .elf-audio-icon svg')?.outerHTML??'',captions:document.querySelector('.elf-subtitle-quick .elf-audio-icon svg')?.outerHTML??''}));
+ const chromeIcons=await page.evaluate(()=>{
+  const audioIcon=document.querySelector('.elf-top .elf-audio-quick:not(.elf-subtitle-quick) .elf-audio-icon');
+  const subtitleIcon=document.querySelector('.elf-subtitle-quick .elf-audio-icon');
+  return {quality:document.querySelector('.elf-quality-trigger .elf-top-icon svg')?.outerHTML??'',audio:{kind:audioIcon?.getAttribute('data-icon')??'',svg:audioIcon?.querySelector('svg')?.outerHTML??''},captions:{kind:subtitleIcon?.getAttribute('data-icon')??'',svg:subtitleIcon?.querySelector('svg')?.outerHTML??''}};
+ });
  assert.match(chromeIcons.quality,/<rect/,'quality uses the TV/play icon from the reference controls');
- assert.match(chromeIcons.audio,/<path/,'audio uses a dedicated headphone icon');
- assert(chromeIcons.captions.includes('>CC</text>'),'subtitles use the compact closed-caption badge');
+ assert.equal(chromeIcons.audio.kind,'translation','audio uses the language/translation-style icon');
+ assert.match(chromeIcons.audio.svg,/<g/,'the translation icon uses its distinct language glyph');
+ assert.equal(chromeIcons.captions.kind,'subtitles','subtitles use the dedicated rectangular subtitle icon');
+ assert(chromeIcons.captions.svg.includes('opacity=".5"')&&(chromeIcons.captions.svg.match(/<path/g)??[]).length>=6,
+  'the subtitle icon is a rectangle filled with multiple text lines rather than a CC badge');
  assert.equal(await page.locator('.elf-audio-start-picker').getAttribute('data-visible'),'false',
   'startup audio choices do not appear in the inline player');
  assert.equal(await page.locator('.elf-audio-start-picker').getAttribute('aria-hidden'),'true');

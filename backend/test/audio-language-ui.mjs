@@ -114,6 +114,7 @@ Object.assign(reportedSearch,{
  measuredRttByFp:new Map(),desiredAudioLang:null,audioSearchSeq:0,audioRequestSeq:0,
  activeProbe:null,manualSourceGroup:null,languageSearchDeadended:false,destroyed:false,
  video:{currentTime:0,paused:true,readyState:0},shell:{dataset:{}},qualityLevels:[],
+ externalAudio:{deactivate(){},activate:async()=>({ok:true})},
  emit:()=>{},reorderSourcesHierarchy:()=>{},canPreProbeViaFetch:()=>false,
  probeRawCandidateForLanguage:async candidate=>{reportedSearch.currentSource=candidate;return {ok:true};},
 });

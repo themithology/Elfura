@@ -51,6 +51,14 @@ async function browserSnapshot() {
         trackCount: tracks.length,
         selectedLanguage: selectedTrack ? language(selectedTrack.lang) : null,
         languages: [...new Set(tracks.map(track => language(track.lang)))],
+        nativeChoices: (player?.getAudioTracks?.() ?? [])
+          .filter(track => track.kind === 'native')
+          .map(track => ({
+            id: track.id,
+            ref: typeof track.ref === 'number' ? track.ref : null,
+            language: language(track.lang),
+            label: track.label,
+          })),
         hindiFragmentsBuffered: Number(window.__hiAudioFragmentsBuffered ?? 0),
       },
       sourceOptions: options.map(option => ({
@@ -62,6 +70,158 @@ async function browserSnapshot() {
       })),
     };
   });
+}
+
+async function installAudioOutputMeter() {
+  return page.evaluate(async () => {
+    const player = window.__elfura?.player;
+    const video = player?.video;
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!player || !video || !AudioContextClass) return { supported: false };
+
+    const context = new AudioContextClass();
+    const source = context.createMediaElementSource(video);
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0;
+    const silentOutput = context.createGain();
+    silentOutput.gain.value = 0;
+    source.connect(analyser);
+    analyser.connect(silentOutput);
+    silentOutput.connect(context.destination);
+    video.volume = 1;
+    video.muted = false;
+    await context.resume();
+    window.__elfuraAudioMeter = { context, analyser };
+    return { supported: true, state: context.state, sampleRate: context.sampleRate };
+  });
+}
+
+async function sampleAudioOutput(durationMs = 2_600) {
+  return page.evaluate(async (duration) => {
+    const meter = window.__elfuraAudioMeter;
+    const video = window.__elfura?.player?.video;
+    if (!meter || !video) return { activeFrames: 0, rms: 0, spectrum: [] };
+    const { context, analyser } = meter;
+    const timeData = new Float32Array(analyser.fftSize);
+    const frequencyData = new Float32Array(analyser.frequencyBinCount);
+    const bands = 48;
+    const bandPower = Array(bands).fill(0);
+    const binHz = context.sampleRate / analyser.fftSize;
+    const firstBin = Math.max(1, Math.floor(80 / binHz));
+    const lastBin = Math.min(analyser.frequencyBinCount - 1, Math.floor(9_000 / binHz));
+    let activeFrames = 0;
+    let rmsTotal = 0;
+    const mediaTimeStartSec = Math.round(video.currentTime * 10) / 10;
+    const deadline = performance.now() + duration;
+
+    while (performance.now() < deadline) {
+      analyser.getFloatTimeDomainData(timeData);
+      let squareTotal = 0;
+      for (const sample of timeData) squareTotal += sample * sample;
+      const rms = Math.sqrt(squareTotal / timeData.length);
+      if (rms > 0.00015) {
+        analyser.getFloatFrequencyData(frequencyData);
+        for (let band = 0; band < bands; band++) {
+          const low = Math.max(firstBin, Math.floor(firstBin * (lastBin / firstBin) ** (band / bands)));
+          const high = Math.min(lastBin + 1, Math.max(low + 1,
+            Math.floor(firstBin * (lastBin / firstBin) ** ((band + 1) / bands))));
+          let power = 0;
+          let count = 0;
+          for (let bin = low; bin < high; bin++) {
+            const decibels = frequencyData[bin];
+            if (!Number.isFinite(decibels)) continue;
+            power += 10 ** (decibels / 10);
+            count++;
+          }
+          bandPower[band] += Math.sqrt(power / Math.max(1, count));
+        }
+        activeFrames++;
+        rmsTotal += rms;
+      }
+      await new Promise(resolve => setTimeout(resolve, 90));
+    }
+
+    const averaged = bandPower.map(value => value / Math.max(1, activeFrames));
+    const total = averaged.reduce((sum, value) => sum + value, 0);
+    const spectrum = total > 0 ? averaged.map(value => value / total) : averaged;
+    return {
+      activeFrames,
+      rms: activeFrames ? rmsTotal / activeFrames : 0,
+      mediaTimeStartSec,
+      mediaTimeEndSec: Math.round(video.currentTime * 10) / 10,
+      spectrum: spectrum.map(value => Number(value.toFixed(5))),
+    };
+  }, durationMs);
+}
+
+function audioProfileDistance(a, b) {
+  if (!a?.spectrum?.length || a.spectrum.length !== b?.spectrum?.length) return 1;
+  return 0.5 * a.spectrum.reduce((sum, value, index) => sum + Math.abs(value - b.spectrum[index]), 0);
+}
+
+async function captureTrackOutput(track, anchorSec) {
+  const selection = await page.evaluate(async ({ trackId, expectedLanguage, expectedEngineTrackId, anchor }) => {
+    const player = window.__elfura?.player;
+    const video = player?.video;
+    const hls = player?.hls;
+    if (!player || !video || !hls) return { ok: false, reason: 'missing-hls-player' };
+    video.pause();
+    if (Math.abs(video.currentTime - anchor) > 0.12) {
+      await new Promise(resolve => {
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          video.removeEventListener('seeked', done);
+          resolve();
+        };
+        video.addEventListener('seeked', done, { once: true });
+        window.setTimeout(done, 5_000);
+        video.currentTime = anchor;
+      });
+    }
+    if (Math.abs(video.currentTime - anchor) > 0.35) {
+      return { ok: false, reason: 'playhead-not-anchored', mediaTimeSec: Math.round(video.currentTime * 10) / 10 };
+    }
+    const ok = await player.setAudio(trackId);
+    const selectedNative = player.getAudioTracks().find(track => track.id === trackId);
+    const selectedEngineTrack = hls.audioTracks[hls.audioTrack];
+    const selectedLanguage = selectedNative?.lang ?? null;
+    const selectedEngineTrackId = Number(selectedEngineTrack?.id ?? hls.audioTrack);
+    if (!ok || selectedLanguage !== expectedLanguage || selectedEngineTrackId !== expectedEngineTrackId) {
+      return { ok: false, reason: 'requested-track-not-active', selectedLanguage, selectedEngineTrackId };
+    }
+    try {
+      await video.play();
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.name : 'play-rejected', selectedLanguage };
+    }
+    const deadline = performance.now() + 8_000;
+    while (video.currentTime < anchor + 0.8 && performance.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    return {
+      ok: video.currentTime >= anchor + 0.5 && !video.paused,
+      selectedLanguage,
+      audioTrack: hls.audioTrack,
+      mediaTimeSec: Math.round(video.currentTime * 10) / 10,
+    };
+  }, {
+    trackId: track.id,
+    expectedLanguage: track.language,
+    expectedEngineTrackId: track.ref,
+    anchor: anchorSec,
+  });
+  if (!selection.ok) {
+    throw new Error(`real ${track.language} audio track could not be activated (${selection.reason ?? 'no playback advance'})`);
+  }
+  const output = await sampleAudioOutput();
+  await page.evaluate(() => window.__elfura?.player?.video?.pause());
+  if (output.activeFrames < 4 || output.rms < 0.00015) {
+    throw new Error(`real ${track.language} track produced no measurable decoded audio output`);
+  }
+  return { selection, output };
 }
 
 try {
@@ -143,14 +303,68 @@ try {
   const state = await browserSnapshot();
   if (state.currentSource?.sourceId !== 'source-3') throw new Error('playback did not use Source 3');
 
-  report = { success: true, requestedLanguage: 'hi', hindiStartup, switched, ...state };
+  // Track metadata and fragment requests alone do not prove that the element's
+  // decoded audio changed. Capture the real media-element output through a
+  // silent Web Audio analyser, compare a non-Hindi rendition with Hindi at the
+  // same playhead, then repeat Hindi to estimate same-track measurement noise.
+  step = 'real decoded audio output';
+  const meter = await installAudioOutputMeter();
+  if (!meter.supported || meter.state !== 'running') {
+    throw new Error('Chromium could not capture decoded Source 3 audio output');
+  }
+  const hindiChoice = state.audio.nativeChoices.find(choice => /^(hi|hin)(-|$)/i.test(choice.language) && Number.isInteger(choice.ref));
+  const alternateChoice = state.audio.nativeChoices.find(choice =>
+    choice.language !== 'und' && !/^(hi|hin)(-|$)/i.test(choice.language) && Number.isInteger(choice.ref));
+  if (!hindiChoice || !alternateChoice) {
+    throw new Error('Source 3 did not expose both Hindi and a distinct labelled audio rendition for acoustic comparison');
+  }
+  const audioAnchor = await page.evaluate(() => Math.max(1, Math.floor(window.__elfura.player.video.currentTime)));
+  const hindiFirst = await captureTrackOutput(hindiChoice, audioAnchor);
+  const alternate = await captureTrackOutput(alternateChoice, audioAnchor);
+  const hindiAgain = await captureTrackOutput(hindiChoice, audioAnchor);
+  const sameTrackNoise = audioProfileDistance(hindiFirst.output, hindiAgain.output);
+  const languageSwitchDifference = audioProfileDistance(hindiFirst.output, alternate.output);
+  const requiredDifference = Math.max(0.015, sameTrackNoise * 1.5 + 0.005);
+  const acousticSwitch = {
+    anchorSec: audioAnchor,
+    meterSampleRate: meter.sampleRate,
+    hindiTrack: hindiChoice.language,
+    comparisonTrack: alternateChoice.language,
+    hindiTrackId: hindiChoice.id,
+    comparisonTrackId: alternateChoice.id,
+    engineTrackRefs: [hindiChoice.ref, alternateChoice.ref],
+    selectedEngineTrackIds: [hindiFirst.selection.audioTrack, alternate.selection.audioTrack, hindiAgain.selection.audioTrack],
+    sampleMediaTimesSec: [hindiFirst.output.mediaTimeStartSec, alternate.output.mediaTimeStartSec, hindiAgain.output.mediaTimeStartSec],
+    sameTrackNoise: Number(sameTrackNoise.toFixed(4)),
+    switchedOutputDistance: Number(languageSwitchDifference.toFixed(4)),
+    requiredDistance: Number(requiredDifference.toFixed(4)),
+    hindiRms: Number(hindiFirst.output.rms.toFixed(5)),
+    comparisonRms: Number(alternate.output.rms.toFixed(5)),
+    repeatedHindiRms: Number(hindiAgain.output.rms.toFixed(5)),
+    activeFrames: [hindiFirst.output.activeFrames, alternate.output.activeFrames, hindiAgain.output.activeFrames],
+  };
+  report = { success: false, step, requestedLanguage: 'hi', hindiStartup, switched, acousticSwitch, ...state };
+  if (languageSwitchDifference <= requiredDifference) {
+    throw new Error(
+      `Source 3's selected audio did not measurably change decoded output ` +
+      `(switch distance ${languageSwitchDifference.toFixed(4)}, same-track noise ${sameTrackNoise.toFixed(4)})`,
+    );
+  }
+  report.success = true;
   console.log(`::notice title=NxshaBrowser::${JSON.stringify(report)}`);
 } catch (error) {
   const state = page ? await browserSnapshot().catch(() => null) : null;
+  const message = error instanceof Error ? error.message : 'Unknown error';
+  const safeDetail = message
+    .replace(/https?:\/\/[^\s)]+/gi, '[redacted URL]')
+    .replace(/\b(pltoken|token|nonce|ticket)=([^&\s]+)/gi, '$1=[redacted]')
+    .slice(0, 300);
   report = {
+    ...report,
     success: false,
     step,
     error: error instanceof Error ? error.name : 'Error',
+    detail: safeDetail,
     ...(state ? { state } : {}),
   };
   console.log(`::error title=NxshaBrowser::${JSON.stringify(report)}`);

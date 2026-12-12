@@ -193,7 +193,9 @@ Object.assign(searchPlayer, {
   failedSourceIds: new Set(), failedFingerprints: new Set(), measuredRttByFp: new Map(),
   desiredAudioLang: null, initialAudioApplied: false, audioSearchSeq: 0, activeProbe: null,
   destroyed: false, video: { currentTime: 0, paused: true, readyState: 0 }, shell: { dataset: {} },
-  input: { config: { persistAudio: false } }, emit: () => {}, canPreProbeViaFetch: () => false,
+  input: { config: { persistAudio: false } },
+  externalAudio: { deactivate() {}, activate: async () => ({ ok: true }) },
+  emit: () => {}, canPreProbeViaFetch: () => false,
   reorderSourcesHierarchy: () => {}, recordDiscoveredAudioLangs: () => {},
 });
 searchPlayer.probeRawCandidateForLanguage = async (candidate, lang) => {

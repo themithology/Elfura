@@ -69,8 +69,6 @@ const I = {
   volMute: solarIcon('volume-cross-bold'),
   qualityTv: solarIcon('high-definition-bold-duotone'),
   qualityDisplay: '<svg viewBox="0 0 24 24" fill="none"><rect x="2.2" y="4.2" width="19.6" height="14.8" rx="3.2" stroke="currentColor" stroke-width="2"/><path d="M10 8.2 16.2 11.5 10 14.8V8.2Z" fill="currentColor"/><path d="M9 21h6m-3-2v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  audioHeadphones: '<svg viewBox="0 0 24 24" fill="none"><path d="M3.5 13v-1a8.5 8.5 0 0 1 17 0v1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M4 12.2h2.3c.9 0 1.7.8 1.7 1.7v5c0 .9-.8 1.7-1.7 1.7H5.8c-1 0-1.8-.8-1.8-1.8v-6.6Zm16 0h-2.3c-.9 0-1.7.8-1.7 1.7v5c0 .9.8 1.7 1.7 1.7h.5c1 0 1.8-.8 1.8-1.8v-6.6Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
-  closedCaptions: '<svg viewBox="0 0 24 24" fill="none"><rect x="2.4" y="4.4" width="19.2" height="15.2" rx="3.1" stroke="currentColor" stroke-width="1.9"/><text x="12" y="14.8" fill="currentColor" font-family="Arial, sans-serif" font-size="8.2" font-weight="800" letter-spacing="-.5" text-anchor="middle">CC</text></svg>',
   settings: solarIcon('settings-bold'),
   picture: solarIcon('maximize-square-minimalistic-bold-duotone'),
   pip: solarIcon('pip-bold'),
@@ -487,7 +485,7 @@ export class PlayerUI {
     this.audioQuickBtn.setAttribute('aria-label', 'Audio: Unknown. Open audio selector');
     this.audioQuickBtn.setAttribute('aria-haspopup', 'dialog');
     this.audioQuickBtn.setAttribute('aria-expanded', 'false');
-    this.audioQuickBtn.innerHTML = `<span class="elf-audio-icon" aria-hidden="true">${I.audioHeadphones}</span><span class="elf-audio-label">Audio</span><span class="elf-audio-current">Unknown</span>`;
+    this.audioQuickBtn.innerHTML = `<span class="elf-audio-icon" data-icon="translation" aria-hidden="true">${I.langSpark}</span><span class="elf-audio-label">Audio</span><span class="elf-audio-current">Unknown</span>`;
     this.audioCurrentLabel = this.audioQuickBtn.querySelector('.elf-audio-current') as HTMLElement;
     this.audioQuickBtn.onclick = () => this.togglePanel('tracks', 'audio');
 
@@ -497,7 +495,7 @@ export class PlayerUI {
     this.subtitleQuickBtn.setAttribute('aria-label', 'Subtitles: Off. Open subtitle selector');
     this.subtitleQuickBtn.setAttribute('aria-haspopup', 'dialog');
     this.subtitleQuickBtn.setAttribute('aria-expanded', 'false');
-    this.subtitleQuickBtn.innerHTML = `<span class="elf-audio-icon elf-caption-icon" aria-hidden="true">${I.closedCaptions}</span><span class="elf-audio-label">Subtitles</span><span class="elf-audio-current">Off</span>`;
+    this.subtitleQuickBtn.innerHTML = `<span class="elf-audio-icon elf-caption-icon" data-icon="subtitles" aria-hidden="true">${I.subtitlesDuotone}</span><span class="elf-audio-label">Subtitles</span><span class="elf-audio-current">Off</span>`;
     this.subtitleCurrentLabel = this.subtitleQuickBtn.querySelector('.elf-audio-current') as HTMLElement;
     this.subtitleQuickBtn.onclick = () => this.togglePanel('tracks', 'subtitle-tracks');
 

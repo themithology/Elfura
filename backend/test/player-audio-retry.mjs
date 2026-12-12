@@ -35,6 +35,7 @@ player.sources = [english, directHindi, multiAudio];
 player.currentSource = english;
 player.currentAudio = null;
 player.audioTracks = [];
+player.externalAudio = { deactivate() {}, activate: async () => ({ ok: true }) };
 player.failedSourceIds = new Set();
 player.failedFingerprints = new Set();
 player.measuredRttByFp = new Map();
@@ -62,6 +63,11 @@ let retrySucceeds = false;
 player.probeRawCandidateForLanguage = async (option, lang) => {
   attempts.push({ id: option.id, lang });
   player.currentSource = option;
+  if (retrySucceeds && option.id === 'multi-audio') {
+    // A successful measured multi-audio probe must expose the concrete
+    // requested rendition; a language list alone is not a switch.
+    player.audioTracks = [{ id: 'native:1', kind: 'native', lang: 'hi', label: 'Hindi', ref: 1 }];
+  }
   return { ok: retrySucceeds && option.id === 'multi-audio', loadFailed: !retrySucceeds };
 };
 
@@ -99,6 +105,7 @@ Object.assign(manualPlayer, {
   currentSource: null,
   currentAudio: null,
   audioTracks: [],
+  externalAudio: { deactivate() {}, activate: async () => ({ ok: true }) },
   failedSourceIds: new Set(),
   failedFingerprints: new Set(),
   measuredRttByFp: new Map(),
@@ -189,6 +196,7 @@ Object.assign(qualityFallbackPlayer, {
   currentSource: hindi1080,
   currentAudio: null,
   audioTracks: [],
+  externalAudio: { deactivate() {}, activate: async () => ({ ok: true }) },
   failedSourceIds: new Set(),
   failedFingerprints: new Set(),
   measuredRttByFp: new Map(),

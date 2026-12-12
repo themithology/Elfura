@@ -47,7 +47,7 @@ const englishLane = {
 
 const newHindiLane = {
   id: 'hindi-mp4', sourceId: 'source-2', label: 'Source 2 · Hindi', type: 'mp4',
-  url: HI_URL, quality: '1080p', multiAudio: true, availableAudioLangs: ['en', 'hi'],
+  url: HI_URL, quality: '1080p', audioLang: 'hi', availableAudioLangs: ['hi'],
   fingerprint: 'fp-hindi', audioTracks: [], subtitles: [], livenessUnverified: true,
 };
 
@@ -276,8 +276,9 @@ try {
     console.log('✓ T2 unverifiable multiAudio lane keeps English and bans nothing');
   }
 
-  // ── T3: wave 2's evidence merge is what makes a known lane carry Hindi.
-  // The auto-switch must fire on that merge alone (no new lane was pushed).
+  // ── T3: second-wave language metadata makes a measured multi-audio lane a
+  // candidate, but it still must not claim Hindi on a native MP4 element that
+  // exposes no selectable audio track list. Only the actual engine can verify it.
   {
     const upgradedLane = { ...knownButUnverifiedLane, livenessUnverified: false, availableAudioLangs: ['en', 'hi'] };
     const state = { polls: 0, wave1: [englishLane, knownButUnverifiedLane], wave2: () => ({ sources: [upgradedLane], pendingSources: [], waveUpdates: false }) };
@@ -285,17 +286,19 @@ try {
     await player.resolveFromBackend();
     await settle();
     try {
-    assert.equal(player.currentSource?.id, 'hindi-mp4', 'the merged evidence must trigger the Hindi switch');
-    assert.equal(player.currentAudio?.lang, 'hi');
-    assert.ok(env.events.some((e) => e.event === 'audioChange' && e.payload?.lang === 'hi'));
-    assert.equal(hindiCount(env.srcHistory), 2, 'Hindi must be attached exactly twice: boot probe, then the evidence-driven switch');
+    assert.equal(player.currentSource?.id, 'en-mp4', 'English remains active without a matching engine track');
+    assert.notEqual(player.currentAudio?.lang, 'hi', 'source-level language availability is not audible-track confirmation');
+    assert.ok(!env.events.some((e) => e.event === 'audioChange' && e.payload?.lang === 'hi'),
+      'no Hindi audioChange is emitted without an engine-confirmed switch');
+    assert.equal(hindiCount(env.srcHistory), 2,
+      'the second-wave candidate is probed, but each unverified attach restores English');
     assert.deepEqual(
       env.srcHistory.map((u) => (u.includes('id=hi') ? 'hi' : 'en')),
-      ['en', 'hi', 'en', 'hi'],
-      'boot probe attach fails verification, restores English, then the merged evidence selects Hindi',
+      ['en', 'hi', 'en', 'hi', 'en'],
+      'boot and evidence-merge probes each restore the previously working English lane',
     );
     } finally { cleanup(player, restore); }
-    console.log('✓ T3 evidence-merge upgrade fires the auto-switch (Hindi really appears in wave 2)');
+    console.log('✓ T3 second-wave multi-audio metadata never substitutes for an engine track switch');
   }
 
   // ── T4: evidence merges that do NOT add Hindi must not re-fire the switch.
