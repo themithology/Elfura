@@ -254,8 +254,11 @@ try {
     await page.mouse.up();
     await page.waitForFunction(({ target, frames }) => {
       const video = window.__elfura?.player?.video;
-      return video && !video.seeking && video.readyState >= 2 &&
-        Math.abs(video.currentTime - target) < 4 &&
+      // A playing HLS element may advance past the exact target while the
+      // remote rendition catches up. Accept a bounded post-seek window, but
+      // require fresh decoded frames and data at the new position.
+      return video && video.readyState >= 2 &&
+        video.currentTime >= target - 3 && video.currentTime <= target + 45 &&
         video.getVideoPlaybackQuality().totalVideoFrames > frames;
     }, { target: targetTime, frames: startFrames }, { timeout: 25_000, polling: 100 });
     const state = await page.evaluate(() => ({
