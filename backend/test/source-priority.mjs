@@ -179,6 +179,16 @@ const neutral480Priority = [
 ].sort((a, b) => comparePlaybackOptionPriority(a, b)).map(option => option.sourceId);
 assert.deepEqual(neutral480Priority, ['source-1', 'source-8', 'source-7'],
   'a 1080p source leads, while measured 480p language/quality choices remain distinct options');
+const equalQualitySourceOrder = [
+  { sourceId: 'source-1', quality: '1080p', audioLang: 'en', availableAudioLangs: ['en'] },
+  { sourceId: 'source-2', quality: '1080p', audioLang: 'en', availableAudioLangs: ['en'] },
+].sort((a, b) => comparePlaybackOptionPriority(a, b)).map(option => option.sourceId);
+assert.deepEqual(equalQualitySourceOrder, ['source-2', 'source-1'],
+  'Source 1 is the lower-ranked fallback when existing media-priority evidence ties, even without a language preference');
+assert(comparePlaybackOptionPriority(
+  { sourceId: 'source-1', quality: '2160p' },
+  { sourceId: 'source-2', quality: '1080p' },
+) < 0, 'Source 1 keeps its higher position when its media quality is genuinely better');
 const measuredMultilingualWithoutFlag = {
   qualityLadder: [1080, 720],
   availableAudioLangs: ['en', 'hi'],
@@ -282,6 +292,21 @@ const firstSelectedCandidateSingle = selectedCandidates.findIndex(sourceId => !s
 assert(firstSelectedCandidateSingle > 0 &&
   selectedCandidates.slice(0, firstSelectedCandidateSingle).every(sourceId => selectedCandidateLadders.has(sourceId)),
   'backend candidate selection puts standalone, multilingual, and 480p ladders before every single-quality candidate');
+const tiedSourceCandidates = ['source-1', 'source-2'].map(sourceId => ({
+  adapter: { id: sourceId, label: sourceId },
+  candidate: {
+    key: `tie-${sourceId}`,
+    url: `https://${sourceId}.priority.example/tie.m3u8`,
+    type: 'hls',
+    quality: '1080p',
+    measuredThisRequest: { alive: true, confirmedDead: false, discoveredAudioLangs: ['en'] },
+  },
+}));
+assert.deepEqual(
+  selectPlaybackCandidates(tiedSourceCandidates).map(entry => entry.adapter.id),
+  ['source-2', 'source-1'],
+  'backend candidate ordering does not let Source 1 registration order win when media evidence ties',
+);
 
 async function resolve(preferredLang, tmdbId) {
   const registry = new SourceRegistry(config);
@@ -505,6 +530,28 @@ try {
     desiredAudioLang: null,
     emit: () => {},
   });
+
+  const tiedSourceOne = option('source-one-equal', {
+    sourceId: 'source-1', quality: '1080p', audioLang: 'en', availableAudioLangs: ['en'],
+  });
+  const tiedSourceTwo = option('source-two-equal', {
+    sourceId: 'source-2', quality: '1080p', audioLang: 'en', availableAudioLangs: ['en'],
+  });
+  player.sources = [tiedSourceOne, tiedSourceTwo];
+  player.reorderSourcesHierarchy();
+  assert.deepEqual(player.sources.map(source => source.sourceId), ['source-2', 'source-1'],
+    'player hierarchy places Source 1 behind an equal source without a language preference');
+  player.sources = [tiedSourceOne, tiedSourceTwo];
+  player.reorderSourcesHierarchy('hi');
+  assert.deepEqual(player.sources.map(source => source.sourceId), ['source-2', 'source-1'],
+    'the same source fallback order holds when neither source matches the preferred language');
+  player.sources = [
+    option('source-one-better', { sourceId: 'source-1', quality: '2160p' }),
+    option('source-two-lower', { sourceId: 'source-2', quality: '1080p' }),
+  ];
+  player.reorderSourcesHierarchy();
+  assert.deepEqual(player.sources.map(source => source.sourceId), ['source-1', 'source-2'],
+    'the existing media-quality hierarchy still beats the Source 1 fallback tiebreak');
 
   const playerHindiPriorityOptions = [
     option('adaptive-720', {

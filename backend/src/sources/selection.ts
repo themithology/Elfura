@@ -114,7 +114,6 @@ export function comparePlaybackOptionPriority(
   b: PlaybackPriorityOption,
   preferredLang?: string | null,
 ): number {
-  const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
   const adaptiveDiff = Number(hasRealQualityLadder(b)) - Number(hasRealQualityLadder(a));
   if (adaptiveDiff) return adaptiveDiff;
 
@@ -139,13 +138,10 @@ export function comparePlaybackOptionPriority(
   const audioBreadthDiff = measuredLanguageCodes(b).length - measuredLanguageCodes(a).length;
   if (audioBreadthDiff) return audioBreadthDiff;
 
-  // Preserve the existing last-resort Source 1 preference only after genuine
-  // quality and choice evidence are tied; provider id must not beat better media.
-  if (hasPreferredLanguage &&
-      playbackLanguageTier(a, preferredLang) < 2 && playbackLanguageTier(b, preferredLang) < 2) {
-    const sourceOneDiff = Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
-    if (sourceOneDiff) return sourceOneDiff;
-  }
+  // Source identity is only a final tie-break after the existing media rules.
+  // Prefer another eligible lane over Source 1 when the measured evidence is equal.
+  const sourceOneDiff = Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
+  if (sourceOneDiff) return sourceOneDiff;
   return 0;
 }
 

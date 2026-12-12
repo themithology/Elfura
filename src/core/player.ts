@@ -1111,7 +1111,8 @@ export class ElfuraPlayer {
    * runtime-mismatched candidates remain hard fallback tiers. Otherwise a real
    * measured multi-quality ladder leads every single-rendition source before
    * resolution, language, provider/buffering, or other convenience rules.
-   * Provider claims do not inflate measured quality or audio-language breadth.
+   * Provider claims do not inflate measured quality or audio-language breadth;
+   * Source 1 falls behind other eligible sources when media priorities tie.
    */
   reorderSourcesHierarchy(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
@@ -2166,12 +2167,10 @@ export class ElfuraPlayer {
     const capabilityDiff = this.compareWithinSourcePriorityTier(a, b);
     if (capabilityDiff) return capabilityDiff;
 
-    // Preserve the old Source 1 fallback ordering only when measured media
-    // quality, adaptive options, language breadth and user preference all tie.
-    if (lang !== 'und' && this.selectedLanguageTier(a, lang) < 2 && this.selectedLanguageTier(b, lang) < 2) {
-      const sourceOneDiff = Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
-      if (sourceOneDiff) return sourceOneDiff;
-    }
+    // Source identity is only a final media-priority tie-break. Keep Source 1
+    // behind other eligible lanes even when no language preference is active.
+    const sourceOneDiff = Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
+    if (sourceOneDiff) return sourceOneDiff;
 
     const currentDiff = Number(b.id === this.currentSource?.id) - Number(a.id === this.currentSource?.id);
     if (currentDiff) return currentDiff;
