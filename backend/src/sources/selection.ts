@@ -75,19 +75,22 @@ export function is4KPlaybackOption(option: PlaybackPriorityOption): boolean {
  * 2: other multi-quality sources with exactly one measured audio language;
  * 3: other multi-quality multi-audio sources;
  * 4: five-quality multi-audio sources;
- * 5: everything else;
- * 6: every 4K-capable source, unconditionally last.
+ * 5: a measured multi-quality ladder with no measured audio language;
+ * 6: sources without a measured multi-quality ladder, including report-only
+ *    language choices;
+ * 7: every 4K-capable source, unconditionally last.
  *
  * Unknown audio layouts and provider-only quality/language claims never qualify
- * for a measured tier. The final class is intentionally broad and conservative.
+ * for a measured tier. In particular, report-only language matches cannot lift
+ * a fixed/unknown-quality source above a measured adaptive ladder.
  */
 export function playbackPriorityTier(option: PlaybackPriorityOption): number {
-  if (is4KPlaybackOption(option)) return 6;
+  if (is4KPlaybackOption(option)) return 7;
 
   const qualityCount = measuredQualityHeights(option).length;
-  if (qualityCount < 2) return 5;
-
   const languageCount = measuredLanguageCodes(option).length;
+  if (qualityCount < 2) return 6;
+
   if (qualityCount === 2 && languageCount > 1) return 0;
   if (qualityCount === 3 && languageCount > 1) return 1;
   if (languageCount === 1) return 2;

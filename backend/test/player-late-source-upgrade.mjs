@@ -220,6 +220,41 @@ try {
   assert.equal(loadCalls.length, 1, 'a lower-priority 4K row never causes another automatic cutover');
   assert.equal(preparationCalls.length, 1, '4K-last candidates are not warmed while a non-4K source is active');
 
+  // Regression for the Quality & Server screenshot: Source 6 reports Hindi,
+  // but Source 2 has a measured three-quality ladder and no measured audio
+  // metadata. The same hard priority must select Source 2 for a late upgrade.
+  const screenshotSource6 = lane('source-6-reported', 'source-6', '1080p', undefined, {
+    type: 'hls',
+    reportedAudioLangs: ['en', 'hi', 'te'],
+  });
+  const screenshotSource2 = lane('source-2-three-qualities', 'source-2', '1080p', [1080, 720, 480]);
+  player.sources = [screenshotSource6, screenshotSource2];
+  player.currentSource = screenshotSource6;
+  player.currentAudio = null;
+  player.desiredAudioLang = 'hi';
+  player.manualSourceGroup = null;
+  player.manualSourceAutoUpgradeBlocked = false;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.lateSourceUpgradeAttempted = false;
+  player.qualityMode = 'auto';
+  player.video.readyState = 4;
+  player.video.paused = false;
+  player.canPreProbeViaFetch = () => true;
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, screenshotSource2.id,
+    'Source 2’s measured multi-quality ladder outranks Source 6’s report-only Hindi match during a late upgrade');
+  assert.deepEqual(preparationCalls.map(call => call.id), [screenshotSource2.id],
+    'the Source 2 candidate is the only source warmed for the screenshot regression');
+  assert.equal(preparationCalls[0]?.preferredLang, null,
+    'reported Hindi is not passed as a verified target track on Source 2');
+  assert.equal(loadCalls.length, 1, 'the ranked Source 2 source is activated once');
+
   // A source already present in the initial list is considered when playback
   // becomes healthy, even if no source-hydration update happens afterwards.
   player.sources = [active720, laterMultilingual];

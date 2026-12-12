@@ -178,14 +178,18 @@ function sourceHas4KCapability(source: SourceOption): boolean {
     /(?:^|[^a-z0-9])(?:4k|8k|uhd|2160p?|4320p?)(?:$|[^a-z0-9])/i.test(source.quality ?? '');
 }
 
-/** Hard, measured playback hierarchy shared with backend/sources/selection.ts. */
+/**
+ * Hard, measured playback hierarchy shared with backend/sources/selection.ts.
+ * Tier 5 reserves priority for real multi-quality ladders with unknown audio;
+ * report-only language labels stay in the single/unknown-quality tier 6.
+ */
 function sourcePriorityTier(source: SourceOption): number {
-  if (sourceHas4KCapability(source)) return 6;
+  if (sourceHas4KCapability(source)) return 7;
 
   const qualityCount = sourceMeasuredQualityHeights(source).length;
-  if (qualityCount < 2) return 5;
-
   const languageCount = sourceMeasuredLanguageCodes(source).length;
+  if (qualityCount < 2) return 6;
+
   if (qualityCount === 2 && languageCount > 1) return 0;
   if (qualityCount === 3 && languageCount > 1) return 1;
   if (languageCount === 1) return 2;
@@ -2275,7 +2279,9 @@ export class ElfuraPlayer {
   private compareSourcePriority(a: SourceOption, b: SourceOption, preferredLang?: string | null): number {
     // Capability classes are the hard order: failed/runtime/liveness status,
     // language, quality, and source-specific preferences cannot promote a lower
-    // class. Tier 6 includes every advertised or measured 4K-capable source.
+    // class. Tier 5 is a measured multi-quality ladder without measured audio;
+    // report-only claims cannot lift a fixed/unknown-quality row above it. Tier 7
+    // includes every advertised or measured 4K-capable source.
     const hierarchyDiff = sourcePriorityTier(a) - sourcePriorityTier(b);
     if (hierarchyDiff) return hierarchyDiff;
 

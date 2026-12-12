@@ -36,6 +36,20 @@ const multiQualityMaster = [
   '#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1920x1080,AUDIO="aud"',
   'video-1080.m3u8',
 ].join('\n');
+const screenshotSource2Master = [
+  '#EXTM3U',
+  '#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1920x1080',
+  'source-2-1080.m3u8',
+  '#EXT-X-STREAM-INF:BANDWIDTH=950000,RESOLUTION=1280x720',
+  'source-2-720.m3u8',
+  '#EXT-X-STREAM-INF:BANDWIDTH=520000,RESOLUTION=854x480',
+  'source-2-480.m3u8',
+].join('\n');
+const screenshotSource6Master = [
+  '#EXTM3U',
+  '#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1920x1080',
+  'source-6-1080.m3u8',
+].join('\n');
 const hindiMultiAudioMaster = [
   '#EXTM3U',
   '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="en",NAME="English",DEFAULT=YES,URI="audio-en.m3u8"',
@@ -123,6 +137,32 @@ const adapter = {
     })),
   }),
 };
+const screenshotAdapters = [
+  {
+    id: 'source-2',
+    label: 'Source 2',
+    enabled: () => true,
+    resolve: async () => ({
+      candidates: [{
+        key: 'source-2-three-qualities',
+        url: 'https://priority-fixture.example/rank/screenshot-source-2.m3u8',
+        type: 'hls', quality: '1080p',
+      }],
+    }),
+  },
+  {
+    id: 'source-6',
+    label: 'Source 6',
+    enabled: () => true,
+    resolve: async () => ({
+      candidates: [{
+        key: 'source-6-reported-languages',
+        url: 'https://priority-fixture.example/rank/screenshot-source-6.m3u8',
+        type: 'hls', quality: '1080p', claimedAudioLangs: ['en', 'hi', 'te'],
+      }],
+    }),
+  },
+];
 
 function sourceKey(option) {
   if (option.livenessUnverified) return option.quality === '2160p'
@@ -218,7 +258,7 @@ assert.equal(hasRealQualityLadder({ qualityLadder: [1080, 720] }), true,
   'distinct measured heights establish a genuine quality ladder');
 assert.equal(hasRealQualityLadder({ qualityLadder: [1080, 720], qualityLabelsUnreliable: true }), false,
   'unreliable provider labels do not establish a real quality ladder');
-assert.equal(playbackPriorityTier({ qualityLadder: [2160, 1080], multiAudio: true, availableAudioLangs: ['en', 'hi'] }), 6,
+assert.equal(playbackPriorityTier({ qualityLadder: [2160, 1080], multiAudio: true, availableAudioLangs: ['en', 'hi'] }), 7,
   'an adaptive multi-audio ladder containing 2160p is assigned the absolute-last 4K tier');
 assert.equal(is4KPlaybackOption({ qualityLadder: [1080, 2160] }), true,
   'measured 2160p in any position of an adaptive ladder is 4K-capable');
@@ -240,13 +280,16 @@ const hardTierFixtures = [
   ['five-quality-multi-audio', {
     qualityLadder: [1080, 960, 720, 480, 360], multiAudio: true, availableAudioLangs: ['en', 'hi'], quality: '360p',
   }],
+  ['source-2-three-qualities-no-audio-metadata', {
+    sourceId: 'source-2', quality: '1080p', qualityLadder: [1080, 720, 480],
+  }],
   ['remaining', { quality: '1080p', audioLang: 'hi', availableAudioLangs: ['hi'] }],
   ['adaptive-4k', {
     qualityLadder: [2160, 1080], multiAudio: true, availableAudioLangs: ['en', 'hi'], runtimeMatch: true,
   }],
 ].map(([id, option]) => ({ id, ...option }));
-assert.deepEqual(hardTierFixtures.map(playbackPriorityTier), [0, 1, 2, 3, 4, 5, 6],
-  'all seven explicit capability classes use the confirmed hard order');
+assert.deepEqual(hardTierFixtures.map(playbackPriorityTier), [0, 1, 2, 3, 4, 5, 6, 7],
+  'all eight explicit capability classes distinguish an unknown-audio measured ladder from fixed-quality fallback and keep 4K last');
 assert.deepEqual(
   [...hardTierFixtures].reverse().sort((a, b) => comparePlaybackOptionPriority(a, b, 'hi')).map(option => option.id),
   hardTierFixtures.map(option => option.id),
@@ -257,6 +300,24 @@ assert(comparePlaybackOptionPriority(
   { quality: '720p', runtimeMatch: false },
   'hi',
 ) > 0, 'a runtime match cannot pull a 4K-capable source ahead of any non-4K source');
+
+const screenshotSource2 = {
+  sourceId: 'source-2', quality: '1080p', qualityOptions: 3, qualityLadder: [1080, 720, 480],
+};
+const screenshotSource6 = {
+  sourceId: 'source-6', quality: '1080p', reportedAudioLangs: ['en', 'hi', 'te'],
+};
+assert.equal(playbackPriorityTier(screenshotSource2), 5,
+  'Source 2 enters the measured multi-quality class even before its audio layout is known');
+assert.equal(playbackPriorityTier(screenshotSource6), 6,
+  'Source 6 provider-reported languages do not establish a measured audio or quality tier');
+assert.deepEqual(
+  [screenshotSource6, screenshotSource2]
+    .sort((a, b) => comparePlaybackOptionPriority(a, b, 'hi'))
+    .map(option => option.sourceId),
+  ['source-2', 'source-6'],
+  'the screenshot case keeps Source 2 with three measured qualities above Source 6 based only on reported English/Hindi/Telugu claims',
+);
 
 // A measured multi-quality ladder leads regardless of language preference or
 // fixed-stream resolution; the remaining language and quality rules apply only
@@ -347,6 +408,32 @@ assert.deepEqual(
   ['source-2', 'source-1'],
   'backend candidate ordering does not let Source 1 registration order win when media evidence ties',
 );
+const screenshotCandidateEntries = [
+  {
+    adapter: { id: 'source-6', label: 'Source 6' },
+    candidate: {
+      key: 'source-6-reported-languages', url: 'https://source-6.priority.example/reported.m3u8',
+      type: 'hls', quality: '1080p', reportedAudioLangs: ['en', 'hi', 'te'],
+      measuredThisRequest: { alive: true, confirmedDead: false, discoveredAudioLangs: [], qualityLadder: [1080], qualityOptions: 1 },
+    },
+  },
+  {
+    adapter: { id: 'source-2', label: 'Source 2' },
+    candidate: {
+      key: 'source-2-three-qualities', url: 'https://source-2.priority.example/three-qualities.m3u8',
+      type: 'hls', quality: '1080p',
+      measuredThisRequest: {
+        alive: true, confirmedDead: false, discoveredAudioLangs: [],
+        qualityLadder: [1080, 720, 480], qualityOptions: 3,
+      },
+    },
+  },
+];
+assert.deepEqual(
+  selectPlaybackCandidates(screenshotCandidateEntries, 'hi').map(entry => entry.adapter.id),
+  ['source-2', 'source-6'],
+  'the backend selector ranks Source 2 above Source 6 despite Source 6 reporting the requested Hindi among three languages',
+);
 
 async function resolve(preferredLang, tmdbId) {
   const registry = new SourceRegistry(config);
@@ -355,6 +442,16 @@ async function resolve(preferredLang, tmdbId) {
     type: 'movie',
     tmdbId,
     ...(preferredLang ? { preferredLang } : {}),
+  });
+}
+
+async function resolveScreenshotCase() {
+  const registry = new SourceRegistry(config);
+  registry.adapters = screenshotAdapters;
+  return registry.resolvePlayback({
+    type: 'movie',
+    tmdbId: 'source-6-versus-source-2',
+    preferredLang: 'hi',
   });
 }
 
@@ -376,6 +473,8 @@ try {
     if (url.pathname === '/rank/wrong-runtime-multilang.m3u8') return new Response(wrongRuntimeMultiLanguageMaster);
     if (url.pathname === '/rank/wrong-runtime-video.m3u8') return new Response(wrongRuntimePlaylist);
     if (url.pathname === '/rank/multiquality.m3u8') return new Response(multiQualityMaster);
+    if (url.pathname === '/rank/screenshot-source-2.m3u8') return new Response(screenshotSource2Master);
+    if (url.pathname === '/rank/screenshot-source-6.m3u8') return new Response(screenshotSource6Master);
     if (url.pathname === '/rank/multi-audio-hindi.m3u8') return new Response(hindiMultiAudioMaster);
     if (url.pathname === '/rank/multilang-quality.m3u8') return new Response(multiLanguageQualityMaster);
     if (url.pathname === '/rank/fixed-hindi.m3u8') return new Response(fixedHindiMaster);
@@ -393,12 +492,12 @@ try {
   assert(neutral?.sources?.length);
   const neutralKeys = neutral.sources.map(sourceKey);
   const expectedNeutral = [
-    'multi-language-quality', 'multi-quality', 'fixed-1080', 'fixed-720',
-    'reported-hi', 'reported-ja', 'multi-language', 'multi-audio-hindi', 'measured-hi', 'unknown',
-    'wrong-runtime-multilang', 'fixed-hindi', 'fixed-2160', 'partial-provider-ladder', 'unverified-provider-ladder',
+    'multi-language-quality', 'multi-quality', 'fixed-1080', 'fixed-720', 'reported-hi', 'reported-ja',
+    'multi-language', 'multi-audio-hindi', 'measured-hi', 'unknown', 'wrong-runtime-multilang',
+    'fixed-hindi', 'fixed-2160', 'partial-provider-ladder', 'unverified-provider-ladder',
   ];
   for (const key of expectedNeutral) {
-    assert(neutralKeys.includes(key), `${key} should be present in the resolved fixture`);
+    assert(neutralKeys.includes(key), `${key} should be present in the resolved fixture: ${neutralKeys.join(' → ')}`);
   }
   const firstFourK = neutral.sources.findIndex(is4KPlaybackOption);
   assert(firstFourK >= 0 && neutral.sources.slice(firstFourK).every(is4KPlaybackOption),
@@ -513,6 +612,24 @@ try {
   assert(japaneseKeys.indexOf('reported-ja') < japaneseKeys.indexOf('wrong-runtime-multilang'),
     'runtime-mismatched multilingual content remains behind title-matched sources');
 
+  // Reproduce the screenshot through the real registry, HLS manifest probe,
+  // source selection, and final response sort using the actual Source 2/Source 6 IDs.
+  const screenshotResolved = await resolveScreenshotCase();
+  assert.deepEqual(screenshotResolved.sources.map(source => source.sourceId), ['source-2', 'source-6'],
+    'the resolved Quality & Server order puts Source 2 ahead of Source 6 with Hindi preferred');
+  assert.equal(screenshotResolved.primary?.sourceId, 'source-2',
+    'initial backend playback selects Source 2 rather than the report-only Hindi candidate');
+  const resolvedScreenshotSource2 = screenshotResolved.sources.find(source => source.sourceId === 'source-2');
+  const resolvedScreenshotSource6 = screenshotResolved.sources.find(source => source.sourceId === 'source-6');
+  assert.deepEqual(resolvedScreenshotSource2?.qualityLadder, [1080, 720, 480],
+    'the regression Source 2 has three manifest-measured quality choices');
+  assert.equal(resolvedScreenshotSource2?.availableAudioLangs, undefined,
+    'Source 2 needs no measured audio-language metadata to outrank report-only claims');
+  assert.deepEqual(resolvedScreenshotSource6?.reportedAudioLangs, ['en', 'hi', 'te'],
+    'Source 6 keeps its provider language list distinct from measured tracks');
+  assert.equal(resolvedScreenshotSource6?.availableAudioLangs, undefined,
+    'Source 6 reported English/Hindi/Telugu are not treated as verified audio tracks');
+
   // Exercise the live player comparator used by initial ordering, display
   // refreshes, audio-search candidates, and failover.
   const bundled = await build({
@@ -576,6 +693,19 @@ try {
     emit: () => {},
     input: { config: {} },
   });
+
+  const playerSource2ThreeQuality = option('source-2-three-qualities', {
+    sourceId: 'source-2', quality: '1080p', qualityOptions: 3, qualityLadder: [1080, 720, 480],
+  });
+  const playerSource6Reported = option('source-6-reported-languages', {
+    sourceId: 'source-6', quality: '1080p', reportedAudioLangs: ['en', 'hi', 'te'],
+  });
+  player.sources = [playerSource6Reported, playerSource2ThreeQuality];
+  player.reorderSourcesHierarchy('hi');
+  assert.deepEqual(player.getSources().map(source => source.sourceId), ['source-2', 'source-6'],
+    'the Quality & Server list applies the Source 2 versus Source 6 reliability rule');
+  assert.equal(player.chooseBestStartupSource(playerSource6Reported, 'hi')?.id, playerSource2ThreeQuality.id,
+    'initial playback chooses Source 2 despite Source 6’s report-only Hindi match');
 
   const startupBestUnverified = option('startup-best-unverified', {
     qualityLadder: [1080, 720], multiAudio: true, availableAudioLangs: ['en', 'hi'],
