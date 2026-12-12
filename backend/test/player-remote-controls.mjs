@@ -20,6 +20,12 @@ assert.match(controls, /this\.subtitleQuickBtn = el\('button', 'elf-btn elf-audi
 assert.match(controls, /bus\.on\('server:switch',[\s\S]*?Server failed\. Trying another option/);
 assert.match(controls, /row\.classList\.add\('elf-audio-option'\)/);
 assert.match(styles, /\.elf-menu-item\.elf-audio-option\[data-selected='true'\][\s\S]*?border-color: #fff/);
+assert.match(controls, /this\.audioStartPicker = el\('div', 'elf-audio-start-picker'\)/);
+assert.match(controls, /audioStartClose\.onclick = \(\) => this\.hideAudioStartPicker\(true\)/);
+assert.match(controls, /private syncAudioStartPicker\(\): void \{[\s\S]*?this\.player\.getAudioTracks\(\)[\s\S]*?tracks\.length < 2[\s\S]*?this\.hasStartedPlayback/);
+assert.match(controls, /private renderAudioStartPicker\(\): void \{[\s\S]*?this\.player\.getAudioTracks\(\)[\s\S]*?option\.dataset\.selected = String\(selected\)[\s\S]*?this\.player\.setAudio\(track\.id\)/);
+assert.match(styles, /\.elf-audio-start-picker\[data-visible='true'\][\s\S]*?pointer-events: auto/);
+assert.match(styles, /\.elf-audio-start-option\[data-selected='true'\][\s\S]*?background: #f5f5f6/);
 
 assert.match(controls, /import \{ solarIcon \} from '\.\/solar-icons'/);
 assert.match(controls, /button\.dataset\.twist = direction/);

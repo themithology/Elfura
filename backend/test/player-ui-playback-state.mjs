@@ -22,11 +22,13 @@ const playButton = {
   innerHTML: '',
   setAttribute(name, value) { attributes.set(name, value); },
 };
+const audioStartPicker = { dataset: {}, setAttribute() {} };
 const effects = { start: 0, pause: 0, flash: 0 };
 const ui = Object.create(PlayerUI.prototype);
 Object.assign(ui, {
-  player: { video, shell },
+  player: { video, shell, getAudioTracks: () => [] },
   playBtn: playButton,
+  audioStartPicker,
   hasStartedPlayback: true,
   locked: true,
   flashIcon() { effects.flash += 1; },

@@ -286,6 +286,9 @@ export class PlayerUI {
   private ratingIntroMeta!: HTMLElement;
   private ratingIntroTimer = 0;
   private ratingIntroKey = '';
+  private audioStartPicker!: HTMLElement;
+  private audioStartPickerList!: HTMLElement;
+  private audioStartPickerDismissed = false;
   private unavailableScreen!: HTMLElement;
   private unavailableBackdrop!: HTMLImageElement;
   private unavailableTitle!: HTMLElement;
@@ -819,6 +822,22 @@ export class PlayerUI {
     ratingMark.setAttribute('aria-hidden', 'true');
     this.ratingIntro.append(ratingRail, ratingCopy, ratingMark);
     shell.appendChild(this.ratingIntro);
+
+    this.audioStartPicker = el('div', 'elf-audio-start-picker');
+    this.audioStartPicker.dataset.visible = 'false';
+    this.audioStartPicker.setAttribute('role', 'group');
+    this.audioStartPicker.setAttribute('aria-label', 'Choose audio track');
+    this.audioStartPicker.setAttribute('aria-hidden', 'true');
+    this.audioStartPickerList = el('div', 'elf-audio-start-options');
+    this.audioStartPickerList.setAttribute('role', 'group');
+    this.audioStartPickerList.setAttribute('aria-label', 'Available audio tracks');
+    const audioStartClose = el('button', 'elf-audio-start-close', I.close) as HTMLButtonElement;
+    audioStartClose.type = 'button';
+    audioStartClose.title = 'Close audio track choices';
+    audioStartClose.setAttribute('aria-label', 'Close audio track choices');
+    audioStartClose.onclick = () => this.hideAudioStartPicker(true);
+    this.audioStartPicker.append(this.audioStartPickerList, audioStartClose);
+    shell.appendChild(this.audioStartPicker);
   }
 
   private iconBtn(icon: string, label: string): HTMLButtonElement {
@@ -1090,6 +1109,7 @@ export class PlayerUI {
 
   private showUnavailable(message?: string): void {
     this.hideInitialLoading();
+    this.hideAudioStartPicker(false);
     this.hideRatingIntro();
     this.closePanel();
     if (this.epWheelOpen) this.closeEpisodeWheel();
@@ -1290,6 +1310,7 @@ export class PlayerUI {
     this.hasStartedPlayback = true;
     clearTimeout(this.pauseIdleTimer);
     shell.dataset.pauseScreen = 'false';
+    this.syncAudioStartPicker();
 
     // Brand pill: 100% opacity when started, then fades smoothly while playing!
     clearTimeout(this.startWindowTimer);
@@ -1510,6 +1531,8 @@ export class PlayerUI {
     });
     bus.on('sources', () => {
       if (this.loadingActive) this.loadingStatus.textContent = 'Source found. Preparing playback…';
+      this.audioStartPickerDismissed = false;
+      this.hideAudioStartPicker(false);
       this.hasStartedPlayback = false;
       this.hideRatingIntro();
       shell.dataset.pauseScreen = 'false';
@@ -1651,6 +1674,8 @@ export class PlayerUI {
     bus.on('episodeChange', (d) => {
       const ev = d as { season?: number; episode?: number } | undefined;
       this.slowNoticeShown = false;
+      this.audioStartPickerDismissed = false;
+      this.hideAudioStartPicker(false);
       this.showInitialLoading();
       this.nextEpDismissedKey = '';
       this.nextSeasonRequested = 0;
@@ -1687,7 +1712,7 @@ export class PlayerUI {
     if (!(target instanceof Element)) return false;
     return Boolean(
       target.closest(
-        '.elf-brand-cluster, .elf-top-actions, .elf-bottom-dock, .elf-panel, .elf-panel-backdrop, .elf-ep-wheel-overlay, .elf-loading-screen, .elf-unavailable-screen, .elf-skip, .elf-next-ep-wrap, .elf-unlock-pill, .elf-bigplay, .elf-sub-box',
+        '.elf-brand-cluster, .elf-top-actions, .elf-bottom-dock, .elf-panel, .elf-panel-backdrop, .elf-ep-wheel-overlay, .elf-loading-screen, .elf-unavailable-screen, .elf-skip, .elf-next-ep-wrap, .elf-unlock-pill, .elf-bigplay, .elf-audio-start-picker, .elf-sub-box',
       ),
     );
   }
@@ -1966,6 +1991,66 @@ export class PlayerUI {
     this.audioCurrentLabel.dataset.compact = compact;
     this.audioQuickBtn.setAttribute('aria-label', `Audio: ${label}. Open audio selector`);
     this.audioQuickBtn.title = `Audio: ${label}`;
+    this.syncAudioStartPicker();
+  }
+
+  /** Show the compact language row once playback has begun and alternatives exist. */
+  private syncAudioStartPicker(): void {
+    const tracks = this.player.getAudioTracks();
+    if (tracks.length < 2) {
+      this.hideAudioStartPicker(false);
+      return;
+    }
+    if (
+      this.audioStartPickerDismissed ||
+      !this.hasStartedPlayback ||
+      this.player.video.paused ||
+      this.player.video.ended ||
+      this.player.shell.dataset.unavailable === 'true'
+    ) return;
+
+    this.audioStartPicker.dataset.visible = 'true';
+    this.audioStartPicker.setAttribute('aria-hidden', 'false');
+    this.renderAudioStartPicker();
+  }
+
+  private hideAudioStartPicker(dismiss: boolean): void {
+    if (dismiss) this.audioStartPickerDismissed = true;
+    this.audioStartPicker.dataset.visible = 'false';
+    this.audioStartPicker.setAttribute('aria-hidden', 'true');
+  }
+
+  private renderAudioStartPicker(): void {
+    const tracks = this.player.getAudioTracks();
+    const state = this.player.getState();
+    const focusedId = this.audioStartPickerList.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.audioTrackId ?? ''
+      : '';
+    const selectedTrack = tracks.find((track) => state.audioId && track.id === state.audioId)
+      ?? tracks.find((track) => state.audioLang && track.lang === state.audioLang)
+      ?? tracks.find((track) => track.default)
+      ?? tracks[0];
+
+    this.audioStartPickerList.replaceChildren();
+    for (const track of tracks) {
+      const label = track.label?.trim() || (track.lang && track.lang !== 'und' ? languageLabel(track.lang) : 'Audio');
+      const selected = track.id === selectedTrack?.id;
+      const option = el('button', 'elf-audio-start-option') as HTMLButtonElement;
+      option.type = 'button';
+      option.dataset.audioTrackId = track.id;
+      option.dataset.selected = String(selected);
+      option.setAttribute('aria-pressed', String(selected));
+      option.setAttribute('aria-label', selected ? `${label}, selected` : `Select ${label} audio`);
+      option.title = label;
+      option.textContent = label;
+      option.onclick = () => { void this.player.setAudio(track.id); };
+      this.audioStartPickerList.appendChild(option);
+    }
+    if (focusedId) {
+      const focused = Array.from(this.audioStartPickerList.querySelectorAll<HTMLButtonElement>('.elf-audio-start-option'))
+        .find((option) => option.dataset.audioTrackId === focusedId);
+      focused?.focus({ preventScroll: true });
+    }
   }
 
   private syncSubtitleQuickLabel(): void {

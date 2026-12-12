@@ -146,6 +146,21 @@ try {
  assert.match(chromeIcons.quality,/<rect/,'quality uses the TV/play icon from the reference controls');
  assert.match(chromeIcons.audio,/<path/,'audio uses a dedicated headphone icon');
  assert(chromeIcons.captions.includes('>CC</text>'),'subtitles use the compact closed-caption badge');
+ await page.waitForFunction(()=>document.querySelector('.elf-audio-start-picker')?.dataset.visible==='true',null,{timeout:10000});
+ const startPicker=await page.evaluate(()=>{
+  const choices=[...document.querySelectorAll('.elf-audio-start-option')].map(option=>({id:option.dataset.audioTrackId,selected:option.getAttribute('aria-pressed')==='true'}));
+  const tracks=window.__elfura.player.getAudioTracks();
+  const selected=choices.find(choice=>choice.selected);
+  return {visible:document.querySelector('.elf-audio-start-picker')?.getAttribute('aria-hidden')==='false',choiceIds:choices.map(choice=>choice.id),trackIds:tracks.map(track=>track.id),selectedLang:tracks.find(track=>track.id===selected?.id)?.lang};
+ });
+ assert.equal(startPicker.visible,true,'the startup language row appears over playback');
+ assert.deepEqual(startPicker.choiceIds,startPicker.trackIds,'the row is built from the runtime-discovered audio tracks');
+ assert.equal(startPicker.selectedLang,'ja','the active language is highlighted at stream start');
+ await page.locator('.elf-audio-start-option').filter({hasText:'English'}).click();
+ await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='fixture-audio-primary:2'&&p.video.readyState>=2&&p.getState().audioLang==='en'},null,{timeout:20000,polling:100});
+ await page.waitForFunction(()=>document.querySelector('.elf-audio-start-option[data-selected="true"]')?.textContent?.includes('English'));
+ await page.locator('.elf-audio-start-close').click();
+ assert.equal(await page.locator('.elf-audio-start-picker').getAttribute('data-visible'),'false','the close X dismisses the startup row');
  step='menu';await page.locator('.elf-top .elf-audio-quick:not(.elf-subtitle-quick)').evaluate(button=>button.click());
  const splitColumns=await page.locator('.elf-track-grid').evaluate(grid=>({count:grid.querySelectorAll('.elf-track-column').length,columns:getComputedStyle(grid).gridTemplateColumns,headings:[...grid.querySelectorAll('.elf-col-heading')].map(el=>el.textContent)}));
  assert.equal(await page.locator('.elf-panel-sidebar').evaluate(sidebar=>getComputedStyle(sidebar).display),'none',
