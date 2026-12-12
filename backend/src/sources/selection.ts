@@ -104,9 +104,12 @@ function hasMeasuredQuality(option: PlaybackPriorityOption): boolean {
 
 /**
  * Shared Auto-source order: after the caller's liveness/correctness checks, a
- * source capped at 480p is always the final media tier. Other choices rank by
- * language intent, maximum measured/declared resolution, then measured choice
- * breadth. Runtime correctness, liveness and speed stay caller-level signals.
+ * source capped at 480p is always the final media tier. A requested language
+ * is the first tier; within a matching language tier, a measured adaptive
+ * ladder beats a single-rendition source before resolution is compared. With
+ * no requested language (or among unrelated fallbacks), maximum resolution
+ * leads. Provider choice claims never create measured ladder/language breadth.
+ * Runtime correctness, liveness and speed stay caller-level signals.
  */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
@@ -117,16 +120,26 @@ export function comparePlaybackOptionPriority(
   const lowResolutionDiff = Number(is480pOption(a)) - Number(is480pOption(b));
   if (lowResolutionDiff) return lowResolutionDiff;
 
-  const languageDiff = playbackOptionTier(a, preferredLang) - playbackOptionTier(b, preferredLang);
+  const languageTierA = playbackOptionTier(a, preferredLang);
+  const languageTierB = playbackOptionTier(b, preferredLang);
+  const languageDiff = languageTierA - languageTierB;
   if (languageDiff) return languageDiff;
+
+  // When the requested language is available (measured or reported), prefer an
+  // actually measured adaptive ladder over a fixed/single-rendition source,
+  // even when that fixed source advertises a higher resolution. Unrelated
+  // language fallbacks and language-neutral ranking remain resolution-first.
+  if (hasPreferredLanguage && languageTierA < 2 && languageTierB < 2) {
+    const adaptiveDiff = Number(hasRealQualityLadder(b)) - Number(hasRealQualityLadder(a));
+    if (adaptiveDiff) return adaptiveDiff;
+  }
 
   const qualityDiff = playbackQualityRank(b) - playbackQualityRank(a);
   if (qualityDiff) return qualityDiff;
 
-  // For equal claimed heights, prefer a manifest-measured rendition over a
-  // provider label. Then prefer a real ladder and finally measured audio choice
-  // breadth. Provider quality counts and reported language claims never inflate
-  // either count.
+  // For equal heights, prefer manifest-measured renditions over provider
+  // labels. Then compare measured quality choices and measured audio breadth.
+  // Provider counts and reported language claims never inflate either count.
   const evidenceDiff = Number(hasMeasuredQuality(b)) - Number(hasMeasuredQuality(a));
   if (evidenceDiff) return evidenceDiff;
   const ladderDiff = measuredQualityHeights(b).length - measuredQualityHeights(a).length;
@@ -382,9 +395,10 @@ export function selectPlaybackCandidates(
     sourceId: entry.adapter.id,
   });
   // Correctness and liveness precede presentation priority. A requested
-  // language is the first tier; inside it, maximum quality ranks first, then
-  // measured ladder and distinct measured language breadth break ties.
-  // Provider-only choice claims never inflate either capability score.
+  // language is the first tier; among compatible options, a measured adaptive
+  // ladder leads single-rendition sources. Unrelated fallbacks and neutral
+  // ranking remain maximum-quality-first. Provider-only claims do not create
+  // measured ladder or language breadth.
   single.sort((a, b) =>
     Number(b.alive) - Number(a.alive) ||
     a.tier - b.tier ||

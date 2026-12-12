@@ -1,0 +1,44 @@
+name: TGVIDX public embed browser case study
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/tgvidx-case-study.yml'
+      - 'scripts/capture-tgvidx-case-study.mjs'
+      - 'backend/test/tgvidx-case-study.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tgvidx-case-study-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    name: Capture sanitized Chromium network evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install project dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Verify report sanitizer offline
+        run: npm run test:tgvidx-case-study
+      - name: Open the public TGVIDX embed in Chromium and capture request metadata
+        run: node scripts/capture-tgvidx-case-study.mjs "$RUNNER_TEMP/tgvidx-case-study.json"
+      - name: Upload the sanitized browser trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tgvidx-case-study-${{ github.run_id }}
+          path: ${{ runner.temp }}/tgvidx-case-study.json
+          if-no-files-found: warn
+          retention-days: 3

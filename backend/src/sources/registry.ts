@@ -1161,9 +1161,10 @@ export class SourceRegistry {
             }
         }
         // Reachability and title correctness remain hard gates. A selected
-        // language is the first tier; inside it, maximum quality leads, then
-        // measured adaptive and audio choices break ties. Provider reports
-        // never become measured tracks or ABR ladders.
+        // language is the first tier; among options in that language, a real
+        // measured ladder leads before single-rendition resolution. Otherwise,
+        // maximum quality leads. Provider reports never become measured tracks
+        // or ABR ladders.
         const preferredSortLanguage = params.preferredLang && normalizeLang(params.preferredLang).code !== 'und'
             ? params.preferredLang
             : null;
