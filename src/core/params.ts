@@ -534,7 +534,7 @@ export const PARAM_SCHEMA: readonly ParamSpec[] = [
     key: 'nonce',
     type: 'string',
     group: 'security',
-    desc: 'Single-use replay nonce accompanying `pltoken`.',
+    desc: 'Random per-session nonce accompanying `pltoken`; checked when sent and used to derive sealed response envelopes.'
   },
 ] as const;
 

@@ -12,6 +12,12 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const adapter=(id,resolve,traits=[])=>({id,label:`Fixture ${id}`,traits,enabled:()=>true,resolve});
 const cand=(id,more={})=>({key:id,url:`https://fixture-media.example/${id}.mp4`,type:'mp4',quality:'auto',rank:0,...more});
 const animePlaylist=(id,more={})=>cand(id,{type:'hls',url:`https://fixture-media.example/${id}.m3u8`,...more});
+const measuredLanguageMaster=language=>[
+  '#EXTM3U',
+  `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="${language}",NAME="${language}",DEFAULT=YES,URI="audio-${language}.m3u8"`,
+  '#EXT-X-STREAM-INF:BANDWIDTH=500000,AUDIO="aud"',
+  'video.m3u8',
+].join('\n');
 const cfg=loadBackendConfig({ELFURA_SECRET:'test',TMDB_API_BASE:'http://localhost:42424',OPENSUBTITLES_ENABLED:'0'});
 let requests=[];
 globalThis.fetch=async input=>{
@@ -21,6 +27,8 @@ globalThis.fetch=async input=>{
     return Response.json({name:'Fixture',original_language:anime?'ja':'en',genres:[{name:anime?'Animation':'Drama'}],images:{logos:[]},external_ids:{},episode_run_time:[24]});
   }
   requests.push(u.pathname);
+  if(u.pathname==='/measured-hi/master.m3u8')return new Response(measuredLanguageMaster('hi'));
+  if(u.pathname==='/measured-ja/master.m3u8')return new Response(measuredLanguageMaster('ja'));
   if(u.pathname==='/partial/master.m3u8')return new Response([
     '#EXTM3U',
     '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",DEFAULT=YES,URI="audio-hi.m3u8"',
@@ -45,8 +53,11 @@ try {
   assert(result);
   assert(result.sources.some(x=>x.sourceId==='fixture-anime-slow'&&x.animePriority));
   assert(result.sources.some(x=>x.sourceId==='fixture-anime-multi'&&x.animePriority));
-  assert.deepEqual(result.sources.filter(x=>x.sourceId==='fixture-anime-variants').map(x=>x.audioVariant),['dub'],'dead variant must not be listed');
-  const unknown=result.sources.find(x=>x.sourceId==='fixture-anime-variants');
+  const variantOptions=result.sources.filter(x=>x.sourceId==='fixture-anime-variants');
+  assert.equal(variantOptions.length,1,'dead variant must not be listed');
+  assert.equal(variantOptions[0].audioVariant,undefined,'provider SUB/DUB mode is not exposed as confirmed language evidence');
+  assert.doesNotMatch(variantOptions[0].label,/provider|unverified/i);
+  const unknown=variantOptions[0];
   assert(unknown?.animeUnverified && !unknown.animePriority,'unverified variant survives without promotion');
   assert(['fixture-anime-slow','fixture-anime-multi'].includes(result.primary.sourceId));
   assert(result.sources.some(x=>x.sourceId==='fixture-standard-1'),'ordinary fixture lanes remain fallbacks');
@@ -61,7 +72,10 @@ try {
 
   // Language matching beats anime source priority.
   const langReg=new SourceRegistry(cfg);
-  langReg.adapters=[adapter('fixture-standard-1',async()=>({candidates:[cand('hi',{audioLang:'hi'})]})),adapter('fixture-anime-slow',async()=>({candidates:[cand('anime-ja',{audioLang:'ja'})]}),['animeEpisode'])];
+  langReg.adapters=[
+    adapter('fixture-standard-1',async()=>({candidates:[animePlaylist('measured-hi',{url:'https://fixture-media.example/measured-hi/master.m3u8'})]})),
+    adapter('fixture-anime-slow',async()=>({candidates:[animePlaylist('measured-ja',{url:'https://fixture-media.example/measured-ja/master.m3u8'})]}),['animeEpisode']),
+  ];
   const lang=await langReg.resolvePlayback({type:'tv',tmdbId:'13572',season:1,episode:1,preferredLang:'hi'});
   assert.equal(lang.primary.sourceId,'fixture-standard-1');
 
@@ -156,7 +170,7 @@ try {
   p.sortSourcesForDisplay('en');assert.equal(p.sources[0].id,'fallback');
   p.sources=[opt('fallback',{audioLang:'en'}),opt('preferred',{animePriority:true,audioLang:'ja'})];
   p.reorderSourcesHierarchy();assert.equal(p.sources[0].id,'preferred');
-  p.sources=[opt('verified-fallback',{audioLang:'en'}),opt('claimed-hindi',{livenessUnverified:true,claimedAudioLang:'hi'})];
+  p.sources=[opt('verified-fallback',{audioLang:'en'}),opt('catalog-hint-hindi',{livenessUnverified:true})];
   p.sortSourcesForDisplay('hi');assert.equal(p.sources[0].id,'verified-fallback');
   p.reorderSourcesHierarchy('hi');assert.equal(p.sources[0].id,'verified-fallback');
   assert.equal(p.findLivenessVerifiedLanguageMatch('hi'),null,'an unverified label is not opened without probing');

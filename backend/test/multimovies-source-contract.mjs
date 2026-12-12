@@ -6,7 +6,10 @@ import {
   multimoviesCandidates,
   MULTIMOVIES_SOURCE_ID,
 } from '../../dist/backend/sources/multimovies.js';
-import { getStreams as getMultimoviesProviderStreams } from '../../dist/backend/sources/multimovies-provider.js';
+import {
+  getStreams as getMultimoviesProviderStreams,
+  mergeMissingKnownExtractors,
+} from '../../dist/backend/sources/multimovies-provider.js';
 
 const expectedIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
 assert.deepEqual(approvedSourceIds(), expectedIds);
@@ -16,6 +19,54 @@ assert.equal(APPROVED_SOURCES[1].envFlag, 'ELFURA_MULTIMOVIES_ENABLED');
 assert.equal(APPROVED_SOURCES[1].website.name, 'MultiMovies (NAMA)');
 assert.equal(APPROVED_SOURCES[1].website.url, 'https://multimovies.wtf');
 assert.deepEqual(APPROVED_SOURCES.slice(2).map(source => source.id), ['source-3', 'source-4', 'source-5', 'source-6']);
+
+const partialExactServerList = [
+  { name: 'Nexus', url: 'https://www.moviesnexus.fun/movie/27205' },
+  { name: 'VidBolt', url: 'https://vidbolt.xyz/movie/27205' },
+];
+const exactIdFallbacks = [
+  { name: 'Nexus direct', url: 'https://www.moviesnexus.fun/movie/27205?sv=multi-audio' },
+  { name: 'Vidrift', url: 'https://embed.vidrift.net/embed/movie/27205' },
+  { name: 'VIDOUT', url: 'https://vidout.pages.dev/movie/27205' },
+  { name: 'Filmu', url: 'https://embed.filmu.in/movie/27205' },
+  { name: 'VidBolt direct', url: 'https://vidbolt.xyz/movie/27205' },
+];
+const interstellarIdentity = { type: 'movie', tmdbId: '27205', season: 1, episode: 1 };
+assert.deepEqual(
+  mergeMissingKnownExtractors(partialExactServerList, exactIdFallbacks, interstellarIdentity).map(server => server.name),
+  ['Nexus', 'VidBolt', 'Vidrift', 'VIDOUT', 'Filmu'],
+  'a confirmed exact-ID page may advertise a partial server set; fill missing known extractors without duplicating hosts',
+);
+const nonExactVidoutPage = [
+  ...partialExactServerList,
+  { name: 'VIDOUT search link', url: 'https://vidout.pages.dev/watch/interstellar' },
+];
+assert.deepEqual(
+  mergeMissingKnownExtractors(nonExactVidoutPage, exactIdFallbacks, interstellarIdentity).map(server => server.name),
+  ['Nexus', 'VidBolt', 'VIDOUT search link', 'Vidrift', 'VIDOUT', 'Filmu'],
+  'a same-host title/search link does not suppress the provider’s direct TMDB-ID extractor route',
+);
+const wrongMovieIdServer = [{ name: 'VidBolt other movie', url: 'https://vidbolt.xyz/movie/550' }];
+assert.deepEqual(
+  mergeMissingKnownExtractors(
+    wrongMovieIdServer,
+    [{ name: 'VidBolt Interstellar', url: 'https://vidbolt.xyz/movie/27205' }],
+    interstellarIdentity,
+  ).map(server => server.name),
+  ['VidBolt other movie', 'VidBolt Interstellar'],
+  'a same-extractor route for another movie ID does not suppress the requested movie route',
+);
+const narutoEpisodeIdentity = { type: 'tv', tmdbId: '46260', season: 1, episode: 1 };
+const wrongEpisodeServer = [{ name: 'VidBolt S1E2', url: 'https://vidbolt.xyz/tv/46260/1/2' }];
+const narutoEpisodeFallbacks = [
+  { name: 'Nexus S1E1', url: 'https://www.moviesnexus.fun/tv/46260/1/1' },
+  { name: 'VidBolt S1E1', url: 'https://vidbolt.xyz/tv/46260/1/1' },
+];
+assert.deepEqual(
+  mergeMissingKnownExtractors(wrongEpisodeServer, narutoEpisodeFallbacks, narutoEpisodeIdentity).map(server => server.name),
+  ['VidBolt S1E2', 'Nexus S1E1', 'VidBolt S1E1'],
+  'an extractor link for another episode does not suppress the exact requested episode route',
+);
 
 const providerSource = await fs.readFile(new URL('../src/sources/multimovies-provider.ts', import.meta.url), 'utf8');
 const notice = await fs.readFile(new URL('../../THIRD-PARTY-NOTICES.md', import.meta.url), 'utf8');
@@ -86,6 +137,19 @@ for (const header of ['Cookie', 'Authorization', 'X-Api-Key']) {
     `${header} is never copied from provider output`);
 }
 assert.equal(parsed.candidates[1].claimedAudioLang, undefined, 'multi-audio is not asserted from a provider label');
+assert.equal(parsed.candidates[1].audioLayoutHint, 'multi',
+  'a provider Multi-Audio label only prioritizes manifest inspection');
+assert.equal(parsed.candidates[1].multiAudio, undefined,
+  'the source still needs manifest evidence before it is exposed as measured multilingual audio');
+const reportedLanguageList = multimoviesCandidates([{
+  type: 'hls', url: 'https://cdn.fixture.example/hls/reported-languages.m3u8',
+  name: '720p | Hindi, English',
+}]).candidates[0];
+assert.deepEqual(reportedLanguageList.claimedAudioLangs, ['hi', 'en'],
+  'provider-reported language lists remain available for explicitly marked source-row hints');
+assert.equal(reportedLanguageList.availableAudioLangs, undefined);
+assert.equal(reportedLanguageList.multiAudio, undefined,
+  'multiple provider claims do not become measured/native tracks; the report list feeds source-level choices');
 assert.equal(parsed.candidates[2].type, 'mp4');
 assert.equal(parsed.candidates[2].probeMp4Audio, true);
 assert.equal(parsed.rejected.duplicate, 1);
@@ -180,7 +244,9 @@ async function qualifyVidboltMp4Fixture({ type, tmdbId, title, year, season, epi
   const adapter = createMultimoviesAdapter({
     enabled: () => true,
     fetchImpl: fetchFixture,
-    getStreams: getMultimoviesProviderStreams,
+    // Keep optional wreq-js browser traffic behind the fixture's injected fetch;
+    // otherwise network-enabled CI runners can leak live Vidrift streams into this offline test.
+    getStreams: (meta, options) => getMultimoviesProviderStreams(meta, { ...options, browserFetch: null }),
   });
   const result = await adapter.resolve({
     type,
@@ -202,8 +268,11 @@ async function qualifyVidboltMp4Fixture({ type, tmdbId, title, year, season, epi
   }], `${title}: the provider requests the exact movie or episode from VidBolt`);
   assert(result.candidates.length > 0, `${title}: VidBolt MP4-only payloads must produce Source 2 candidates`);
   assert(result.candidates.every(candidate => candidate.type === 'mp4'), `${title}: MP4 fallback retains direct-stream type`);
-  assert(result.candidates.every(candidate => candidate.headers.Referer === 'https://vidbolt.xyz/'),
-    `${title}: MP4 fallback keeps only the sanitized VidBolt referer`);
+  assert.deepEqual(
+    result.candidates.map(candidate => candidate.headers?.Referer ?? null),
+    result.candidates.map(() => 'https://vidbolt.xyz/'),
+    `${title}: MP4 fallback keeps only the sanitized VidBolt referer`,
+  );
   return result;
 }
 

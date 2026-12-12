@@ -10,8 +10,8 @@
 // are failing").
 //
 // Now: after one gauntlet dead-end, failover takes the plain language-ranked
-// chain (multi-audio first, then labelled/claimed Hindi carriers), so the
-// viewer gets a playable lane instead of another verification cycle.
+// chain of measured source lanes, so the viewer gets another playable option
+// instead of another verification cycle.
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 
@@ -37,6 +37,7 @@ const { ElfuraPlayer } = await import(
 
 const EN_URL = '/api/v1/stream?id=en';
 const HI_URL = '/api/v1/stream?id=hi';
+const JA_URL = '/api/v1/stream?id=ja';
 const MULTI_URL = '/api/v1/stream?id=multi';
 
 const enLane = {
@@ -46,13 +47,24 @@ const enLane = {
 };
 const hiLane = {
   id: 'hi-mp4', sourceId: 'source-2', label: 'Source 2 · Hindi', type: 'mp4',
-  url: HI_URL, quality: '1080p', claimedAudioLang: 'hi', fingerprint: 'fp-hi',
+  url: HI_URL, quality: '1080p', audioLang: 'hi', availableAudioLangs: ['hi'], fingerprint: 'fp-hi',
   audioTracks: [], subtitles: [], latencyHintMs: 650,
 };
-const multiLane = {
-  id: 'multi-mp4', sourceId: 'source-3', label: 'Source 3 · Multi', type: 'mp4',
-  url: MULTI_URL, quality: '1080p', multiAudio: true, fingerprint: 'fp-multi',
+const japaneseLane = {
+  id: 'ja-mp4', sourceId: 'source-3', label: 'Source 3 · Japanese', type: 'mp4',
+  url: JA_URL, quality: '1080p', audioLang: 'ja', availableAudioLangs: ['ja'], fingerprint: 'fp-ja',
   audioTracks: [], subtitles: [], latencyHintMs: 700,
+};
+const multiLane = {
+  id: 'multi-mp4', sourceId: 'source-3', label: 'Source 3 · Multi-Audio', type: 'mp4',
+  url: MULTI_URL, quality: '1080p', multiAudio: true, availableAudioLangs: ['en', 'hi'], fingerprint: 'fp-multi',
+  audioTracks: [], subtitles: [], latencyHintMs: 700,
+};
+const adaptiveLane = {
+  ...enLane,
+  id: 'adaptive-mp4', sourceId: 'source-adaptive', label: 'Source 4 · Adaptive',
+  type: 'hls', quality: '1080p', qualityLadder: [1080, 720], fingerprint: 'fp-adaptive',
+  availableAudioLangs: ['en'],
 };
 
 const makeFetchHandler = () => {
@@ -81,7 +93,7 @@ const makeFetchHandler = () => {
   };
 };
 
-const makePlayer = () => {
+const makePlayer = (includeHindiMulti = true) => {
   const env = { events: [], srcHistory: [] };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (url, opts) => makeFetchHandler()(url, opts);
@@ -120,7 +132,7 @@ const makePlayer = () => {
   });
 
   Object.assign(player, {
-    sources: [enLane, hiLane, multiLane],
+    sources: [enLane, hiLane, includeHindiMulti ? multiLane : japaneseLane],
     currentSource: hiLane,
     currentAudio: null,
     audioTracks: [],
@@ -205,7 +217,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
 try {
   // T1: the gauntlet dead-ends once, then lane deaths take the plain chain.
   {
-    const { player, env, video, searches, restore } = makePlayer();
+    const { player, env, video, searches, restore } = makePlayer(false);
     try {
       player.failover(); // Hindi lane died -> gauntlet runs (once)
       await settle();
@@ -217,10 +229,10 @@ try {
       player.failover(); // the restored fallback dies too -> plain chain, no gauntlet
       await settle();
       assert.equal(searches(), 1, 'a dead-ended episode must not re-run the gauntlet');
-      assert.equal(player.currentSource?.id, 'multi-mp4',
+      assert.equal(player.currentSource?.id, 'ja-mp4',
         'the plain chain must move on to the next playable lane instead of re-probing');
 
-      player.failover(); // the multi-audio lane dies too -> recovery, still no gauntlet
+      player.failover(); // the Japanese lane dies too -> recovery, still no gauntlet
       await settle();
       assert.equal(searches(), 1, 'the gauntlet stays disarmed until a user gesture');
       assert.ok(env.events.some((e) => e.event === 'error' && e.payload?.code === 'all-sources-failed'),
@@ -243,12 +255,12 @@ try {
       await settle();
       assert.equal(searches(), 1);
 
-      await player.setSource('multi-mp4'); // user taps a lane in Sources
+      await player.setSource('multi-mp4'); // user taps a measured multi-audio lane in Sources
       player.failover(); // the manual pick dies -> plain chain, NO gauntlet
       await settle();
       assert.equal(searches(), 1, 'a manual pick must not be hijacked by the stored language preference');
       assert.equal(player.currentSource?.id, 'hi-mp4',
-        'the Hindi-claimed lane outranks the English one in the plain chain');
+        'the measured Hindi lane outranks the English one in the plain chain');
 
       player.failover(); // the Hindi lane dies too -> manual group spent, preference reasserts
       await settle();
@@ -258,6 +270,65 @@ try {
       restore();
     }
     console.log('✓ T2 a manual server pick is honored; stored Hindi preference reasserts afterwards');
+  }
+
+  // T3: URL audio language only biases the initial selection. Once a lane
+  // fails, automatic failover uses the normal priority chain instead of
+  // re-running the requested-language gauntlet or keeping the URL hint as a hard tier.
+  {
+    const { player, searches, restore } = makePlayer(false);
+    try {
+      const highQualityEnglish = {
+        ...enLane, id: 'best-en-mp4', fingerprint: 'fp-best-en', quality: '1440p',
+      };
+      const lowerQualityJapanese = {
+        ...japaneseLane, id: 'lower-ja-mp4', fingerprint: 'fp-lower-ja', quality: '720p',
+      };
+      player.sources = [hiLane, highQualityEnglish, lowerQualityJapanese];
+      player.currentSource = hiLane;
+      player.currentAudio = null;
+      player.desiredAudioLang = 'hi';
+      player.input.provenance = { lang: 'url' };
+
+      player.failover();
+      await settle();
+      assert.equal(searches(), 0, 'URL audio must not start a later failover language search');
+      assert.equal(player.currentSource?.id, 'best-en-mp4',
+        'later URL-origin failover uses the measured ladder-first priority order');
+    } finally {
+      try { player.destroy(); } catch { /* best effort */ }
+      restore();
+    }
+    console.log('✓ T3 URL audio is initial-only; later failover uses the normal priority chain');
+  }
+
+  // T4: an eligible measured adaptive lane wins the failover race before a
+  // fixed-quality Hindi lane, even with a stored Hindi preference. This must
+  // also bypass the exhaustive language gauntlet on the automatic path.
+  {
+    const { player, searches, restore } = makePlayer(false);
+    try {
+      const fixedHindi = {
+        ...hiLane, id: 'fixed-hindi-mp4', fingerprint: 'fp-fixed-hindi',
+      };
+      player.sources = [hiLane, fixedHindi, adaptiveLane];
+      player.currentSource = hiLane;
+      player.currentAudio = null;
+      player.desiredAudioLang = 'hi';
+      player.input.provenance = undefined;
+      player.activateSourceOption = async (option) => { player.currentSource = option; };
+
+      player.failover();
+      await settle();
+      assert.equal(searches(), 0,
+        'an eligible adaptive fallback bypasses language re-probing');
+      assert.equal(player.currentSource?.id, adaptiveLane.id,
+        'a measured adaptive lane outranks a fixed Hindi failover choice');
+    } finally {
+      try { player.destroy(); } catch { /* best effort */ }
+      restore();
+    }
+    console.log('✓ T4 measured adaptive failover outranks a fixed Hindi lane without a language gauntlet');
   }
 
   console.log('Failover language dead-end: all regressions pass.');

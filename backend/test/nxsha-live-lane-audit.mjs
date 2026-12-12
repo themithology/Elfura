@@ -25,6 +25,21 @@ const CASES = [
   { key: 'pathaan', type: 'movie', tmdbId: '864692' },
   { key: 'mirzapur-s1e1', type: 'tv', tmdbId: '84105', season: 1, episode: 1 },
   { key: 'sacred-games-s1e1', type: 'tv', tmdbId: '79352', season: 1, episode: 1 },
+  // Popular catalog masters with widely available UHD editions. These cases
+  // make real 2160p advertisements/manifest ladders visible to the audit.
+  { key: 'oppenheimer', type: 'movie', tmdbId: '872585' },
+  { key: 'dune-part-two', type: 'movie', tmdbId: '693134' },
+  { key: 'avatar-way-of-water', type: 'movie', tmdbId: '76600' },
+  { key: 'the-batman', type: 'movie', tmdbId: '414906' },
+  { key: 'top-gun-maverick', type: 'movie', tmdbId: '361743' },
+  { key: 'avengers-endgame', type: 'movie', tmdbId: '299534' },
+  { key: 'interstellar', type: 'movie', tmdbId: '157336' },
+  { key: 'inception', type: 'movie', tmdbId: '27205' },
+  { key: 'john-wick-chapter-four', type: 'movie', tmdbId: '603692' },
+  { key: 'spider-man-across-the-spider-verse', type: 'movie', tmdbId: '569094' },
+  { key: 'mission-impossible-dead-reckoning', type: 'movie', tmdbId: '575264' },
+  { key: 'dune', type: 'movie', tmdbId: '438631' },
+  { key: 'blade-runner-2049', type: 'movie', tmdbId: '335984' },
 ];
 const HASH_SECRET = process.env.ELFURA_SECRET || 'nxsha-live-lane-audit-only';
 const PROBE_BATCH_SIZE = 16;
@@ -306,6 +321,7 @@ function safeProbe(evidence, status) {
     manifestKind: evidence?.manifestKind ?? null,
     audioRenditions: evidence?.manifestAudioRenditions ?? null,
     videoVariants: evidence?.manifestVideoVariants ?? null,
+    qualityHeights: evidence?.qualityLadder ?? [],
     durationSec: evidence?.durationSec ?? null,
     rttMs: evidence?.rttMs ?? null,
   };
@@ -346,6 +362,7 @@ async function runCase(sample) {
   const markerUrlProbesByFingerprint = new Map();
   const seenCompactMarkerRows = new Set();
   const unknownMetadataSamples = [];
+  const fourKProviderLabelSamples = [];
   const unknownRowFieldKeys = new Set();
   const unknownDubSamples = [];
   const unknownDubFingerprints = new Set();
@@ -361,6 +378,19 @@ async function runCase(sample) {
       const providerFields = Object.fromEntries(['label', 'language', 'quality']
         .filter(key => typeof row[key] === 'string')
         .map(key => [key, safeMetadataText(row[key])]));
+      const providerQualityText = [providerFields.label, providerFields.quality].filter(Boolean).join(' ');
+      if (fourKProviderLabelSamples.length < 8 &&
+        /(?:\b(?:4\s*k|uhd|ultra[\s._-]*hd)\b|\b(?:2160|4320)p?\b|\b\d{3,5}\s*[x×]\s*(?:2160|4320)\b)/i.test(providerQualityText)) {
+        const parsed = nxCandidatesDetailed({ sources: [row] }, auditOrigin);
+        fourKProviderLabelSamples.push({
+          lane: laneFingerprint(lane),
+          fields: providerFields,
+          mediaType: safeMetadataText(row.type ?? row.format) ?? null,
+          candidateMatched: !!parsed.candidates[0],
+          candidateQuality: parsed.candidates[0]?.quality ?? null,
+          parseRejections: Object.keys(parsed.rejected).slice(0, 4),
+        });
+      }
       let oneRowParse;
       for (const value of Object.values(providerFields)) {
         if (typeof value !== 'string') continue;
@@ -521,7 +551,8 @@ async function runCase(sample) {
       claimedAudio: candidate.claimedAudioLang ?? null,
       claimedLanguages: candidate.claimedAudioLangs ?? candidate.availableAudioLangs ?? [],
       audioLabel: candidate.audioLabel ?? null,
-      claimedMultiAudio: candidate.audioLabel === 'Multi-Audio',
+      claimedMultiAudio: candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true ||
+        candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1,
       probe: safeProbe(evidence, probe.status),
       selectedForPlayback: selected,
       exclusionReason: selected ? null : probe.status === 'manifest-confirmed-dead'
@@ -652,6 +683,26 @@ async function runCase(sample) {
       manifestStatus: candidate?.probe.status ?? 'candidate-not-returned',
     };
   });
+  const qualityCounts = {};
+  for (const candidate of candidateReports) {
+    const quality = candidate.quality || 'auto';
+    qualityCounts[quality] = (qualityCounts[quality] ?? 0) + 1;
+  }
+  const fourKCandidateSamples = candidateReports
+    .filter(candidate => candidate.quality === '2160p' || candidate.quality === '4320p' ||
+      (candidate.probe.qualityHeights ?? []).some(height => height >= 2160))
+    .slice(0, 12)
+    .map(candidate => ({
+      fingerprint: candidate.fingerprint,
+      lanes: candidate.lanes.map(laneFingerprint),
+      type: candidate.type,
+      quality: candidate.quality,
+      qualityHeights: candidate.probe.qualityHeights ?? [],
+      manifestStatus: candidate.probe.status,
+      selectedForPlayback: candidate.selectedForPlayback,
+      playbackStatus: candidate.playback.status,
+      playbackFailureStage: candidate.playback.failureStage ?? null,
+    }));
   const unknownCandidateAudioLabelCounts = {};
   for (const candidate of unknownClaimCandidates) {
     const label = candidate.audioLabel ?? 'none';
@@ -693,6 +744,11 @@ async function runCase(sample) {
     unknownNeitherRows: unknownModeCounts.neither,
     unknownModeCounts,
     unknownRowFieldKeys: [...unknownRowFieldKeys].sort(),
+    qualityCounts,
+    fourKCandidateCount: candidateReports.filter(candidate => candidate.quality === '2160p' || candidate.quality === '4320p' ||
+      (candidate.probe.qualityHeights ?? []).some(height => height >= 2160)).length,
+    fourKCandidateSamples,
+    fourKProviderLabelSamples,
     compactLanguageMarkerCount: compactLanguageMarkerRows.length,
     compactLanguageMarkerSamples,
     unknownCandidateAudioLabelCounts,

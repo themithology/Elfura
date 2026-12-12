@@ -1,19 +1,123 @@
-name: Audio language menu and fixture trait regression
+name: Audio language UI, fixtures, and live Nxsha regression
 on:
+  workflow_dispatch:
   push:
-    paths: ['src/core/audio.ts', 'src/core/player.ts', 'src/ui/controls.ts', 'backend/test/audio-language*', '.github/workflows/audio-language-ui.yml']
-permissions: {contents: read}
+    paths:
+      - '.github/workflows/audio-language-ui.yml'
+      - 'backend/src/sources/nxsha.ts'
+      - 'backend/src/sources/liveness.ts'
+      - 'backend/src/sources/selection.ts'
+      - 'backend/src/sources/registry.ts'
+      - 'backend/src/sources/types.ts'
+      - 'backend/test/audio-evidence-provenance.mjs'
+      - 'backend/test/audio-language*'
+      - 'backend/test/player-audio-retry.mjs'
+      - 'backend/test/player-audio-autoswitch.mjs'
+      - 'backend/test/player-late-source-upgrade.mjs'
+      - 'backend/test/player-ui-playback-state.mjs'
+      - 'backend/test/player-smooth-switch.mjs'
+      - 'backend/test/player-source-transition.mjs'
+      - 'backend/test/player-transition-cache-browser.mjs'
+      - 'backend/test/source-priority.mjs'
+      - 'backend/test/nxsha-elfura-browser.mjs'
+      - 'src/core/audio.ts'
+      - 'src/core/player.ts'
+      - 'src/ui/controls.ts'
+      - 'package.json'
+      - 'package-lock.json'
+permissions:
+  contents: read
+concurrency:
+  group: audio-language-live-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
-  browser:
+  fixtures:
+    name: deterministic UI and media fixtures
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: {node-version: 22, cache: npm}
-      - run: npm ci
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
+      - run: node backend/test/audio-evidence-provenance.mjs
+      - run: node backend/test/player-audio-retry.mjs
+      - run: node backend/test/player-audio-autoswitch.mjs
+      - run: node backend/test/player-late-source-upgrade.mjs
+      - run: node backend/test/player-ui-playback-state.mjs
+      - name: Verify smooth source re-attach and warmed playhead resources
+        run: node backend/test/player-smooth-switch.mjs && node backend/test/player-source-transition.mjs
+      - run: node backend/test/source-priority.mjs
       - run: node --experimental-strip-types backend/test/audio-language-ui.mjs
       - run: node backend/test/fixture-anime-priority.mjs
-      - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium @ffmpeg-installer/ffmpeg
-      - run: node backend/test/audio-language-browser.mjs
+      - name: Install synthetic media tools
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium @ffmpeg-installer/ffmpeg
+      - name: Verify hls.js reuses prewarmed HTTP-cache resources
+        run: node backend/test/player-transition-cache-browser.mjs
+      - name: Verify browser controls, source metadata discovery, and audio switching against local fixtures
+        run: node backend/test/audio-language-browser.mjs
+  live-nxsha:
+    name: real Nxsha playback and Hindi-track switch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Resolve live Source 3 and install Chromium runtime
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Test live Nxsha playback and Hindi audio track switching
+        run: node backend/test/nxsha-elfura-browser.mjs
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: nxsha-browser-audit-only-not-production
+          ELFURA_NXSHA_ENABLED: '1'
+          ELFURA_RAM_CACHE: 'off'
+          ELFURA_RESOLVE_BUDGET_MS: '15000'
+          RESOLVE_TIMEOUT_MS: '15000'
+          TMDB_TIMEOUT_MS: '10000'
+          OPENSUBTITLES_ENABLED: '0'
+          NXSHA_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/nxsha-browser-audit.json
+      - name: Upload sanitized live Nxsha browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nxsha-live-browser-${{ github.run_id }}
+          path: ${{ runner.temp }}/nxsha-browser-audit.json
+          if-no-files-found: warn
+          retention-days: 14
+  live-audio-priority:
+    name: live multi-quality priority, HLS selection, and manual quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Install Chromium runtime
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Verify multi-quality source priority and adaptive audio choices in Chromium
+        run: node backend/test/audio-language-priority-browser.mjs
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: nxsha-browser-audit-only-not-production
+          ELFURA_NXSHA_ENABLED: '1'
+          ELFURA_RAM_CACHE: 'off'
+          ELFURA_RESOLVE_BUDGET_MS: '15000'
+          RESOLVE_TIMEOUT_MS: '15000'
+          TMDB_TIMEOUT_MS: '10000'
+          OPENSUBTITLES_ENABLED: '0'
+          AUDIO_PRIORITY_BROWSER_AUDIT_OUTPUT: ${{ runner.temp }}/audio-priority-browser-audit.json
+      - name: Upload selected-language priority browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-priority-live-browser-${{ github.run_id }}
+          path: ${{ runner.temp }}/audio-priority-browser-audit.json
+          if-no-files-found: warn
+          retention-days: 14

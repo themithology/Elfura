@@ -15,7 +15,13 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT / "dist"
-OUT_ZIP = ROOT / "elfura-pterodactyl.zip"
+# Keep the deployment artifact path overrideable for safe verification runs:
+# the repository ZIP can be a rollback image and must not be overwritten just
+# to smoke-test a new build.
+_zip_override = os.environ.get("ELFURA_PTERODACTYL_ZIP_OUT")
+OUT_ZIP = Path(_zip_override).expanduser() if _zip_override else ROOT / "elfura-pterodactyl.zip"
+if not OUT_ZIP.is_absolute():
+    OUT_ZIP = ROOT / OUT_ZIP
 ANIMESALT_MAP_LICENSE = ROOT / "backend" / "src" / "sources" / "animesalt-data" / "LICENSE.txt"
 THIRD_PARTY_NOTICES = ROOT / "THIRD-PARTY-NOTICES.md"
 WREQ_JS_ROOT = ROOT / "node_modules" / "wreq-js"
@@ -357,6 +363,11 @@ def build_commit_stamp() -> str:
             ["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT, text=True
         )
         generated_outputs = {OUT_ZIP.name, OUT_ZIP.name + ".tmp"}
+        try:
+            generated_rel = OUT_ZIP.resolve().relative_to(ROOT.resolve()).as_posix()
+            generated_outputs.update({generated_rel, generated_rel + ".tmp"})
+        except ValueError:
+            pass  # outputs outside the checkout never appear in its status
         dirty_entries = []
         for entry in status.splitlines():
             # Porcelain v1 prefixes each path with a two-character status and a
@@ -377,6 +388,7 @@ def main() -> None:
     # itself appears as an untracked change and every generated build is stamped
     # dirty, even from a clean checkout.
     build_info = json.dumps({"commit": build_commit_stamp()}) + "\n"
+    OUT_ZIP.parent.mkdir(parents=True, exist_ok=True)
     tmp_zip = OUT_ZIP.with_suffix(".zip.tmp")
     with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         # Ship `.env.example` ONLY — never write `.env` at the archive root so

@@ -104,8 +104,8 @@ try {
  let requested=0;
  globalThis.fetch=async input=>{assert.equal(new URL(input).searchParams.get('late'),'1');requested++;return Response.json({ok:true,pendingSources:[],sources:[{id:'source-1:2',sourceId:'source-1',fingerprint:'new',url:'/new',quality:'auto',audioLang:'ja',audioTracks:[]}]});};
  p.scheduleLateSourceHydration(x=>x,true);
- await wait(1600);
- assert.equal(requested,1,'the player must poll for partial-source additions');
+ await wait(500);
+ assert.equal(requested,1,'the player must make its first partial-source poll promptly');
  assert(p.sources.some(x=>x.fingerprint==='new'),'late addition must reach the UI list');
  assert.equal(switched,'ja','a newly confirmed preferred language can be selected');
  p.lateHydrationToken++;

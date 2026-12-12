@@ -1,11 +1,11 @@
 /**
  * Deterministic stream tickets.
  *
- * Every viewer of the same lane must seal the identical ticket inside a
- * 5-minute bucket; otherwise no edge/shared cache can dedupe media URLs and
- * the origin box becomes the only thing between every viewer and every byte.
- * Different lanes (or different buckets) must not collide, and the ticket
- * must still round-trip through openStreamTicket.
+ * Unbound tickets for the same lane seal identically inside a 5-minute
+ * bucket, preserving the legacy shared-cache behavior when viewer binding is
+ * disabled. Production playback re-seals at the media edge with a viewer
+ * fingerprint and no-store responses; this test covers only the unbound form.
+ * Different lanes must not collide, and the ticket must round-trip.
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

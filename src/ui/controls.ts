@@ -16,11 +16,12 @@
  *   - Cinema Paused Screen when paused: dark vignette, large Title Logo (or
  *     cartoony title fallback), `PAUSED`, italic `"Tagline"`, `Year • ★ Rating`,
  *     and synopsis paragraph.
- *   - Top-right `Quality` and `Screen Lock`; bottom-navigation Episodes with
- *     thumbnail drawer; integrated current-language Audio & Subtitles; neutral,
- *     cut-marked seekbar with tabular time; Solar Bold controls and Duotone panel
- *     headings; springy Play/Pause, replayable skip twists and sliding segmented
- *     style controls; 4-corner Fullscreen, double-tap skips and hold-for-2×.
+ *   - A quiet OTT action row for Quality & Server, Audio & Subtitles, and the
+ *     available next episode; a separate transport dock for seeking, Episodes,
+ *     settings, and fullscreen.
+ *   - A spacious Playback/Subtitles settings sheet with a scrollable content
+ *     area, verified source choices, language-aware track pickers, and a live
+ *     subtitle style editor; responsive chrome sized to the player surface.
  *
  * Strictly zero hardcoded audio tracks or static language lists.
  */
@@ -28,7 +29,7 @@
 import type { ElfuraPlayer, EpisodeItemInfo, SeasonSummaryInfo, TitleMediaInfo } from '../core/player';
 import type { SubtitleStyle } from '../subs/style';
 import { FONT_CHOICES, opacityToTransparency, transparencyToOpacity } from '../subs/style';
-import { canonLang, languageLabel, sourceLanguageLabel, type AudioTrack } from '../core/audio';
+import { canonLang, languageLabel, sourceLanguageLabel } from '../core/audio';
 import { SubtitleRenderer } from '../subs/renderer';
 import { mountDvdBounce, type DvdBounce } from './dvd-bounce';
 import { solarIcon } from './solar-icons';
@@ -41,6 +42,8 @@ const BRAND_ICON_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABQElEQVR42u3bMW7CQBCFYSf0zg3ScACEuAARUqBC3AIiUTmgdLlBjpGOinNwCwo6SqjQMEix5MKJbbyzsdb/SK+zrH2fLHuLdSQiUZsTAQAAAC4Te1h03FSArmavSQzLjzVHzahpAGn5dBKj8uef+59cIViUt0DIlheXCHUX9vRLeZcIeeWzCL3/fgLW8vckRuVv863pNOEdYIFgXt71V8AlwquP8hb7ABcI3spb7QTrIHgtb7kVvgfBe/kigIHmrUZ2BQhfmWs/CsofNMsaa5loHqsAfEp4s81DyCv/rLlImDMrAzCUcOe9DMBLwAArAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACA1p8SC/mc4FRafFJ0o3mQCmeF+5q5ZhFARnnlhR8nAQCg9QBXIzKsKaB4oWUAAAAASUVORK5CYII=';
 
 const DEFAULT_BRAND_NAME = 'TheOGPirateBot';
+const AUDIO_START_PICKER_AUTO_HIDE_MS = 7_000;
+const AUDIO_START_PICKER_AFTER_SELECTION_MS = 3_500;
 
 /* ---------------------------------------------------------------------- */
 /* Crisp Reference Icons (SVG strings built once, zero hot-path overhead) */
@@ -65,7 +68,11 @@ const I = {
   volHigh: solarIcon('volume-loud-bold'),
   volMute: solarIcon('volume-cross-bold'),
   qualityTv: solarIcon('high-definition-bold-duotone'),
-  audioSubsBox: solarIcon('subtitles-bold-duotone'),
+  qualityDisplay: '<svg viewBox="0 0 24 24" fill="none"><rect x="2.2" y="4.2" width="19.6" height="14.8" rx="3.2" stroke="currentColor" stroke-width="2"/><path d="M10 8.2 16.2 11.5 10 14.8V8.2Z" fill="currentColor"/><path d="M9 21h6m-3-2v2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  audioHeadphones: '<svg viewBox="0 0 24 24" fill="none"><path d="M3.5 13v-1a8.5 8.5 0 0 1 17 0v1" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M4 12.2h2.3c.9 0 1.7.8 1.7 1.7v5c0 .9-.8 1.7-1.7 1.7H5.8c-1 0-1.8-.8-1.8-1.8v-6.6Zm16 0h-2.3c-.9 0-1.7.8-1.7 1.7v5c0 .9.8 1.7 1.7 1.7h.5c1 0 1.8-.8 1.8-1.8v-6.6Z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/></svg>',
+  closedCaptions: '<svg viewBox="0 0 24 24" fill="none"><rect x="2.4" y="4.4" width="19.2" height="15.2" rx="3.1" stroke="currentColor" stroke-width="1.9"/><text x="12" y="14.8" fill="currentColor" font-family="Arial, sans-serif" font-size="8.2" font-weight="800" letter-spacing="-.5" text-anchor="middle">CC</text></svg>',
+  settings: solarIcon('settings-bold'),
+  picture: solarIcon('maximize-square-minimalistic-bold-duotone'),
   pip: solarIcon('pip-bold'),
   lockOpen: solarIcon('lock-keyhole-minimalistic-unlocked-bold'),
   lockClosed: solarIcon('lock-keyhole-minimalistic-bold'),
@@ -97,6 +104,19 @@ const I = {
   positionDuotone: solarIcon('maximize-square-minimalistic-bold-duotone'),
 };
 
+const SUBTITLE_COLOR_SWATCHES = [
+  { label: 'White', value: '#ffffff' },
+  { label: 'Silver', value: '#d8d8de' },
+  { label: 'Yellow', value: '#ffe147' },
+  { label: 'Cyan', value: '#5bddea' },
+  { label: 'Mint', value: '#7ce6a6' },
+  { label: 'Pink', value: '#f39aa9' },
+] as const;
+const SUBTITLE_DARK_SWATCHES = [
+  { label: 'Black', value: '#000000' },
+  ...SUBTITLE_COLOR_SWATCHES,
+] as const;
+
 const rewindIcon = (direction: 'back' | 'forward', step: number): string => {
   const rewind = {
     back: { 5: I.rewindBack5, 10: I.rewindBack10, 15: I.rewindBack15 },
@@ -124,7 +144,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, html?: 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
 
-type PanelMode = 'audiosubs' | 'quality' | 'sources' | 'speed' | 'style';
+type PanelMode = 'playback' | 'subtitles' | 'style' | 'tracks' | 'quality';
 
 const FALLBACK_LOADING_QUOTES: { quote: string; author: string }[] = [
   { quote: 'Every great story begins with a single scene.', author: '' },
@@ -184,11 +204,15 @@ export class PlayerUI {
 
   /* Top-right chrome (visible only when UI is on) */
   private topEl!: HTMLElement;
+  private topTitleEl!: HTMLElement;
   private episodesBtn!: HTMLButtonElement;
   private qualityTopBtn!: HTMLButtonElement;
   private qualitySubText!: HTMLElement;
-  private audioSubsBtn!: HTMLButtonElement;
+  private settingsBtn!: HTMLButtonElement;
+  private audioQuickBtn!: HTMLButtonElement;
   private audioCurrentLabel!: HTMLElement;
+  private subtitleQuickBtn!: HTMLButtonElement;
+  private subtitleCurrentLabel!: HTMLElement;
   private lockBtn!: HTMLButtonElement;
 
   /* Right-Hand Curved/Fading Scroll-Wheel Episode Selector (TV only) */
@@ -237,10 +261,7 @@ export class PlayerUI {
   private nextEpDismissBtn!: HTMLButtonElement;
   private nextEpDismissedKey = '';
 
-  /* Bottom dock: Title Logo / Cartoony Title + Submeta (left) & Source Pill (right) */
-  private dockIdentityEl!: HTMLElement;
-  private dockLogoSlot!: HTMLElement;
-  private dockSubmetaEl!: HTMLElement;
+  /* Bottom dock: active source switcher, timeline, and transport controls */
   private sourceSwitchWrap!: HTMLElement;
 
   /* Branded startup / unavailable states */
@@ -267,6 +288,11 @@ export class PlayerUI {
   private ratingIntroMeta!: HTMLElement;
   private ratingIntroTimer = 0;
   private ratingIntroKey = '';
+  private audioStartPicker!: HTMLElement;
+  private audioStartPickerList!: HTMLElement;
+  private audioStartPickerTimer = 0;
+  private audioStartPickerSessionSignature = '';
+  private audioStartPickerDismissed = false;
   private unavailableScreen!: HTMLElement;
   private unavailableBackdrop!: HTMLImageElement;
   private unavailableTitle!: HTMLElement;
@@ -299,14 +325,17 @@ export class PlayerUI {
   /* Unified overlay sheet / panel */
   private panelBackdrop!: HTMLElement;
   private panel!: HTMLElement;
+  private panelNavEl!: HTMLElement;
   private panelHeaderTitle!: HTMLElement;
-  private panelTabsEl!: HTMLElement;
   private panelBody!: HTMLElement;
   private previewRenderer: SubtitleRenderer | null = null;
-  private panelMode: PanelMode = 'audiosubs';
+  private panelMode: PanelMode = 'playback';
+  private pictureBrightnessPct = 100;
 
   /* Timers & state */
-  private raf = 0;
+  private playbackUiTimer = 0;
+  private playbackUiListeners: { event: string; listener: EventListener }[] = [];
+  private playbackUiVisibilityListener: EventListener | null = null;
   private hideTimer = 0;
   private toastTimer = 0;
   private toastWarnUntil = 0;
@@ -350,6 +379,7 @@ export class PlayerUI {
   private lastSourceSig = '';
   private lastMediaSig = '';
   private skipRanges: { kind: string; start: number; end: number; label: string }[] = [];
+  private activeSkipRange: { kind: string; start: number; end: number; label: string } | null = null;
 
   constructor(player: ElfuraPlayer) {
     this.player = player;
@@ -375,6 +405,7 @@ export class PlayerUI {
     const cfg = this.player.config;
     shell.dataset.controls = String(cfg.controls !== false);
     shell.dataset.playing = 'false';
+    shell.dataset.paused = 'true';
     shell.dataset.fullscreen = 'false';
     shell.dataset.locked = 'false';
     shell.dataset.pauseScreen = 'false';
@@ -410,13 +441,16 @@ export class PlayerUI {
     this.brandTextEl.textContent = String(cfg.brand || DEFAULT_BRAND_NAME);
     this.brandPill.append(brandIconWrap, this.brandTextEl);
 
+    this.topTitleEl = el('div', 'elf-top-title');
+    this.topTitleEl.hidden = true;
+
     this.topEpisodeEl = el('div', 'elf-top-episode');
     this.topEpisodeEl.hidden = true;
 
-    this.topBrandCluster.append(this.backPillBtn, this.brandPill, this.topEpisodeEl);
+    this.topBrandCluster.append(this.backPillBtn, this.brandPill, this.topTitleEl, this.topEpisodeEl);
     shell.appendChild(this.topBrandCluster);
 
-    /* 1B. Top-right chrome stays intentionally small; primary navigation lives below. */
+    /* 1B. Top-right actions: current quality, separate Audio/Subtitles selectors, next episode, and lock. */
     this.topEl = el('div', 'elf-top');
     const topSpacer = el('div', 'elf-top-spacer');
     const topRight = el('div', 'elf-top-actions');
@@ -431,27 +465,48 @@ export class PlayerUI {
     this.episodesBtn.onclick = () => this.toggleEpisodeWheel();
 
     this.qualityTopBtn = el('button', 'elf-top-btn elf-quality-trigger') as HTMLButtonElement;
-    this.qualityTopBtn.setAttribute('aria-label', 'Quality');
-    const qIcon = el('span', 'elf-top-icon', I.qualityTv);
-    const qLabel = el('span', 'elf-top-label', 'Quality');
+    this.qualityTopBtn.setAttribute('aria-label', 'Quality & Server');
+    this.qualityTopBtn.setAttribute('aria-haspopup', 'dialog');
+    this.qualityTopBtn.setAttribute('aria-expanded', 'false');
+    this.qualityTopBtn.title = 'Quality & Server settings';
+    const qIcon = el('span', 'elf-top-icon', I.qualityDisplay);
+    const qLabel = el('span', 'elf-top-label', 'Quality & Server');
     this.qualitySubText = el('span', 'elf-top-meta', 'Auto');
     this.qualityTopBtn.append(qIcon, qLabel, this.qualitySubText);
 
-    this.audioSubsBtn = el('button', 'elf-btn elf-audio-quick') as HTMLButtonElement;
-    this.audioSubsBtn.type = 'button';
-    this.audioSubsBtn.title = 'Audio & subtitles';
-    this.audioSubsBtn.setAttribute('aria-label', 'Change audio and subtitles');
-    this.audioSubsBtn.setAttribute('aria-haspopup', 'dialog');
-    this.audioSubsBtn.innerHTML = `<span class="elf-audio-icon" aria-hidden="true">${I.headphonesDuotone}</span><span class="elf-audio-current">Audio</span>`;
-    this.audioCurrentLabel = this.audioSubsBtn.querySelector('.elf-audio-current') as HTMLElement;
-    this.audioSubsBtn.onclick = () => this.togglePanel('audiosubs');
+    this.settingsBtn = el('button', 'elf-btn elf-settings-trigger', I.settings) as HTMLButtonElement;
+    this.settingsBtn.type = 'button';
+    this.settingsBtn.title = 'Player settings';
+    this.settingsBtn.setAttribute('aria-label', 'Settings');
+    this.settingsBtn.setAttribute('aria-haspopup', 'dialog');
+    this.settingsBtn.setAttribute('aria-expanded', 'false');
+
+    this.audioQuickBtn = el('button', 'elf-btn elf-audio-quick') as HTMLButtonElement;
+    this.audioQuickBtn.type = 'button';
+    this.audioQuickBtn.title = 'Audio track';
+    this.audioQuickBtn.setAttribute('aria-label', 'Audio: Unknown. Open audio selector');
+    this.audioQuickBtn.setAttribute('aria-haspopup', 'dialog');
+    this.audioQuickBtn.setAttribute('aria-expanded', 'false');
+    this.audioQuickBtn.innerHTML = `<span class="elf-audio-icon" aria-hidden="true">${I.audioHeadphones}</span><span class="elf-audio-label">Audio</span><span class="elf-audio-current">Unknown</span>`;
+    this.audioCurrentLabel = this.audioQuickBtn.querySelector('.elf-audio-current') as HTMLElement;
+    this.audioQuickBtn.onclick = () => this.togglePanel('tracks', 'audio');
+
+    this.subtitleQuickBtn = el('button', 'elf-btn elf-audio-quick elf-subtitle-quick') as HTMLButtonElement;
+    this.subtitleQuickBtn.type = 'button';
+    this.subtitleQuickBtn.title = 'Subtitle track';
+    this.subtitleQuickBtn.setAttribute('aria-label', 'Subtitles: Off. Open subtitle selector');
+    this.subtitleQuickBtn.setAttribute('aria-haspopup', 'dialog');
+    this.subtitleQuickBtn.setAttribute('aria-expanded', 'false');
+    this.subtitleQuickBtn.innerHTML = `<span class="elf-audio-icon elf-caption-icon" aria-hidden="true">${I.closedCaptions}</span><span class="elf-audio-label">Subtitles</span><span class="elf-audio-current">Off</span>`;
+    this.subtitleCurrentLabel = this.subtitleQuickBtn.querySelector('.elf-audio-current') as HTMLElement;
+    this.subtitleQuickBtn.onclick = () => this.togglePanel('tracks', 'subtitle-tracks');
 
     this.lockBtn = el('button', 'elf-top-btn elf-lock-trigger') as HTMLButtonElement;
     this.lockBtn.title = 'Lock screen';
     this.lockBtn.setAttribute('aria-label', 'Lock controls');
     this.lockBtn.appendChild(el('span', 'elf-top-icon', I.lockOpen));
 
-    topRight.append(this.qualityTopBtn, this.lockBtn);
+    topRight.append(this.qualityTopBtn, this.audioQuickBtn, this.subtitleQuickBtn, this.lockBtn);
     this.topEl.append(topSpacer, topRight);
     shell.appendChild(this.topEl);
 
@@ -524,16 +579,20 @@ export class PlayerUI {
     center.append(this.flash, this.spinner, this.bigPlay);
     shell.appendChild(center);
 
-    /* 7. Toast, Progressing Intro/Outro Skip Pill & Instant Next-Episode Binge Pill */
+    /* 7. Toast, Intro/Outro Skip Control & Instant Next-Episode Binge Pill */
     this.toastEl = el('div', 'elf-toast');
     this.toastEl.dataset.show = 'false';
     shell.appendChild(this.toastEl);
 
     this.skipBtn = el('button', 'elf-skip') as HTMLButtonElement;
+    this.skipBtn.type = 'button';
     this.skipBtn.dataset.visible = 'false';
     const skipProg = el('span', 'elf-skip-prog');
     this.skipLabelEl = el('span', 'elf-skip-label', 'Skip Intro');
-    this.skipBtn.append(skipProg, this.skipLabelEl);
+    const skipArrow = el('span', 'elf-skip-arrow',
+      '<svg viewBox="0 0 20 20" fill="none"><path d="M3.5 10h12M10 4.5l5.5 5.5-5.5 5.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+    skipArrow.setAttribute('aria-hidden', 'true');
+    this.skipBtn.append(skipProg, this.skipLabelEl, skipArrow);
     shell.appendChild(this.skipBtn);
 
     this.nextEpWrap = el('div', 'elf-next-ep-wrap');
@@ -555,20 +614,15 @@ export class PlayerUI {
     this.nextEpDismissBtn.title = 'Dismiss';
     this.nextEpDismissBtn.setAttribute('aria-label', 'Dismiss next episode');
     this.nextEpWrap.append(this.nextEpBtn, this.nextEpDismissBtn);
-    shell.appendChild(this.nextEpWrap);
+    topRight.insertBefore(this.nextEpWrap, this.lockBtn);
 
-    /* 9. Bottom dock: [Title Logo / Cartoony Title + Submeta | Source Pill] + Inline Timeline + Control Bar */
+    /* 9. Bottom dock: source pill above the timeline and uncluttered transport controls. */
     const bottomDock = el('div', 'elf-bottom-dock');
 
     const dockUpper = el('div', 'elf-dock-upper');
-    this.dockIdentityEl = el('div', 'elf-dock-identity');
-    this.dockLogoSlot = el('div', 'elf-dock-logo-slot');
-    this.dockSubmetaEl = el('div', 'elf-dock-submeta');
-    this.dockIdentityEl.append(this.dockLogoSlot, this.dockSubmetaEl);
-
     this.sourceSwitchWrap = el('div', 'elf-source-row');
     this.sourceSwitchWrap.hidden = true;
-    dockUpper.append(this.dockIdentityEl, this.sourceSwitchWrap);
+    dockUpper.appendChild(this.sourceSwitchWrap);
     bottomDock.appendChild(dockUpper);
 
     this.timelineRow = el('div', 'elf-timeline-row');
@@ -641,9 +695,9 @@ export class PlayerUI {
     barEnd.append(
       this.endsAtBtn,
       this.episodesBtn,
-      this.audioSubsBtn,
       this.speedBtn,
       this.pipBtn,
+      this.settingsBtn,
       this.fsBtn,
     );
     this.bar.append(barStart, el('div', 'elf-spacer'), barEnd);
@@ -672,17 +726,33 @@ export class PlayerUI {
 
     this.panel = el('div', 'elf-panel');
     this.panel.dataset.open = 'false';
+    this.panel.setAttribute('role', 'dialog');
+    this.panel.setAttribute('aria-modal', 'true');
+    this.panel.setAttribute('aria-label', 'Player settings');
+    this.panel.setAttribute('aria-hidden', 'true');
 
+    const sidebar = el('aside', 'elf-panel-sidebar');
+    const sidebarHead = el('div', 'elf-panel-sidebar-head');
+    sidebarHead.appendChild(el('div', 'elf-panel-sidebar-title', 'Settings'));
+    const sidebarClose = this.iconBtn(I.close, 'Close settings');
+    sidebarClose.classList.add('elf-panel-sidebar-close');
+    sidebarClose.onclick = () => this.closePanel();
+    sidebarHead.appendChild(sidebarClose);
+    this.panelNavEl = el('nav', 'elf-panel-nav');
+    this.panelNavEl.setAttribute('aria-label', 'Settings sections');
+    sidebar.append(sidebarHead, this.panelNavEl);
+
+    const main = el('div', 'elf-panel-main');
     const panelHead = el('div', 'elf-panel-head');
-    this.panelHeaderTitle = el('div', 'elf-panel-title', 'Audio & Subtitles');
-    this.panelTabsEl = el('div', 'elf-tabs');
-    const closeBtn = this.iconBtn(I.close, 'Close');
+    this.panelHeaderTitle = el('div', 'elf-panel-title', 'Playback');
+    const closeBtn = this.iconBtn(I.close, 'Close settings');
     closeBtn.classList.add('elf-panel-close');
     closeBtn.onclick = () => this.closePanel();
-    panelHead.append(this.panelHeaderTitle, this.panelTabsEl, closeBtn);
+    panelHead.append(this.panelHeaderTitle, closeBtn);
 
     this.panelBody = el('div', 'elf-panel-body');
-    this.panel.append(panelHead, this.panelBody);
+    main.append(panelHead, this.panelBody);
+    this.panel.append(sidebar, main);
     shell.append(this.panelBackdrop, this.panel);
 
     /* 11. Startup artwork, delayed progress feedback, and a terminal unavailable state. */
@@ -756,6 +826,24 @@ export class PlayerUI {
     ratingMark.setAttribute('aria-hidden', 'true');
     this.ratingIntro.append(ratingRail, ratingCopy, ratingMark);
     shell.appendChild(this.ratingIntro);
+
+    this.audioStartPicker = el('div', 'elf-audio-start-picker');
+    this.audioStartPicker.dataset.visible = 'false';
+    this.audioStartPicker.setAttribute('role', 'group');
+    this.audioStartPicker.setAttribute('aria-label', 'Choose audio track');
+    this.audioStartPicker.setAttribute('aria-hidden', 'true');
+    this.audioStartPickerList = el('div', 'elf-audio-start-options');
+    this.audioStartPickerList.setAttribute('role', 'group');
+    this.audioStartPickerList.setAttribute('aria-label', 'Available audio tracks');
+    const audioStartClose = el('button', 'elf-audio-start-close', I.close) as HTMLButtonElement;
+    audioStartClose.type = 'button';
+    audioStartClose.title = 'Close audio track choices';
+    audioStartClose.setAttribute('aria-label', 'Close audio track choices');
+    audioStartClose.onclick = () => this.hideAudioStartPicker(true);
+    this.audioStartPicker.append(this.audioStartPickerList, audioStartClose);
+    // Keep the startup choice row in the dock flow, directly above the timeline.
+    // It must never overlay the scrub/progress rail.
+    bottomDock.insertBefore(this.audioStartPicker, this.timelineRow);
   }
 
   private iconBtn(icon: string, label: string): HTMLButtonElement {
@@ -890,6 +978,10 @@ export class PlayerUI {
   }
 
   private showInitialLoading(): void {
+    this.audioStartPickerSessionSignature = '';
+    this.audioStartPickerDismissed = false;
+    this.hasStartedPlayback = false;
+    this.hideAudioStartPicker(false);
     this.loadingActive = true;
     this.slowLoadingActive = false;
     const session = ++this.loadingQuoteSession;
@@ -1027,6 +1119,7 @@ export class PlayerUI {
 
   private showUnavailable(message?: string): void {
     this.hideInitialLoading();
+    this.hideAudioStartPicker(false);
     this.hideRatingIntro();
     this.closePanel();
     if (this.epWheelOpen) this.closeEpisodeWheel();
@@ -1075,7 +1168,9 @@ export class PlayerUI {
     this.lastMediaSig = sig;
     this.syncStateArtwork(dm);
 
-    /* A. Top bar TV Episode indicator + Bottom-navigation Episode trigger */
+    /* A. Top-line title context + episode navigation trigger */
+    this.topTitleEl.textContent = dm.mainTitle;
+    this.topTitleEl.hidden = !dm.mainTitle;
     this.episodesBtn.hidden = dm.mediaType !== 'tv';
     if (dm.mediaType === 'tv' && dm.season && dm.episode) {
       const epCode = `S${dm.season} · E${dm.episode}`;
@@ -1087,26 +1182,7 @@ export class PlayerUI {
       if (this.epWheelOpen) this.closeEpisodeWheel();
     }
 
-    /* B. Bottom-dock Title Logo (or Cartoony Font fallback) + `Movie · Genre · Year` */
-    this.dockLogoSlot.replaceChildren();
-    const dockVisual = this.createTitleVisual(dm, 'dock');
-    if (dockVisual) this.dockLogoSlot.appendChild(dockVisual);
-
-    const dockParts: string[] = [];
-    if (dm.mainTitle || dm.logo) {
-      dockParts.push(dm.mediaType === 'tv' ? 'Series' : 'Movie');
-    }
-    if (dm.mediaType === 'tv' && dm.season && dm.episode) {
-      dockParts.push(`S${dm.season} E${dm.episode}`);
-    } else if (dm.genres.length > 0) {
-      dockParts.push(dm.genres[0]);
-    }
-    if (dm.year) dockParts.push(dm.year);
-    this.dockSubmetaEl.textContent = dockParts.join(' · ');
-    this.dockSubmetaEl.hidden = dockParts.length === 0;
-    this.dockIdentityEl.hidden = !dockVisual && dockParts.length === 0;
-
-    /* C. Cinema Paused Screen (Title Logo / Cartoony Title + PAUSED + "Tagline" + Year • ★ Rating + Overview) */
+    /* B. Cinema Paused Screen (Title Logo / Cartoony Title + PAUSED + "Tagline" + Year • ★ Rating + Overview) */
     this.pauseTitleSlot.replaceChildren();
     const pauseVisual = this.createTitleVisual(dm, 'pause');
     if (pauseVisual) this.pauseTitleSlot.appendChild(pauseVisual);
@@ -1226,6 +1302,65 @@ export class PlayerUI {
   /* Wiring & Gestures                                                   */
   /* ------------------------------------------------------------------ */
 
+  /** Treat the media element as the source of truth, not the event name. A stale
+   * play/pause event can arrive while a replacement source is attaching. */
+  private syncPlaybackStateFromMedia(): boolean {
+    const playing = !this.player.video.paused && !this.player.video.ended;
+    this.player.shell.dataset.playing = String(playing);
+    this.player.shell.dataset.paused = String(!playing);
+    this.playBtn.innerHTML = playing ? I.pauseSolid : I.playSolid;
+    this.playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    return playing;
+  }
+
+  private handleVideoPlay(): void {
+    if (!this.syncPlaybackStateFromMedia()) return;
+    const shell = this.player.shell;
+    const firstStart = !this.hasStartedPlayback;
+    this.hasStartedPlayback = true;
+    clearTimeout(this.pauseIdleTimer);
+    shell.dataset.pauseScreen = 'false';
+    this.syncAudioStartPicker();
+
+    // Brand pill: 100% opacity when started, then fades smoothly while playing!
+    clearTimeout(this.startWindowTimer);
+    if (firstStart) {
+      shell.dataset.brandFull = 'true';
+      this.startWindowTimer = window.setTimeout(() => {
+        if (!this.player.video.paused) {
+          shell.dataset.brandFull = 'false';
+        }
+      }, 3600);
+    } else {
+      shell.dataset.brandFull = 'false';
+    }
+
+    this.flashIcon(I.playSolid);
+    this.scheduleHide();
+    this.showRatingIntroIfReady();
+  }
+
+  private handleVideoPause(): void {
+    if (this.syncPlaybackStateFromMedia()) return;
+    const v = this.player.video;
+    const shell = this.player.shell;
+    this.stopHold2x();
+    this.hideRatingIntro();
+    clearTimeout(this.startWindowTimer);
+    // When paused: brand logo & TheOGPirateBot opacity is 100%!
+    shell.dataset.brandFull = 'true';
+    this.flashIcon(I.pauseSolid);
+
+    if (!this.locked) {
+      if (this.hasStartedPlayback || v.currentTime > 0) {
+        this.hasStartedPlayback = true;
+        this.enterPauseScreen();
+      } else {
+        this.showUI();
+      }
+    }
+  }
+
   private wire(): void {
     const v = this.player.video;
     const shell = this.player.shell;
@@ -1263,9 +1398,11 @@ export class PlayerUI {
     this.volSlider.oninput = () => this.player.setVolume(Number(this.volSlider.value));
 
     this.episodesBtn.onclick = () => this.toggleEpisodeWheel();
-    this.qualityTopBtn.onclick = () => this.togglePanel('quality');
-    this.audioSubsBtn.onclick = () => this.togglePanel('audiosubs');
-    this.speedBtn.onclick = () => this.togglePanel('speed');
+    this.qualityTopBtn.onclick = () => this.togglePanel('quality', 'quality');
+    this.settingsBtn.onclick = () => this.togglePanel('playback');
+    this.audioQuickBtn.onclick = () => this.togglePanel('tracks', 'audio');
+    this.subtitleQuickBtn.onclick = () => this.togglePanel('tracks', 'subtitle-tracks');
+    this.speedBtn.onclick = () => this.togglePanel('playback', 'speed');
 
     const toggleRemTime = (e: Event) => {
       e.stopPropagation();
@@ -1349,7 +1486,7 @@ export class PlayerUI {
     };
     this.fsBtn.onclick = () => {
       this.triggerBtnPop(this.fsBtn);
-      void this.player.fullscreen(document.fullscreenElement !== shell);
+      void this.player.fullscreen(!this.player.getState().fullscreen);
     };
 
     this.panelBackdrop.onclick = () => this.closePanel();
@@ -1373,56 +1510,10 @@ export class PlayerUI {
       window.setTimeout(() => this.scheduleHide(), 0);
     });
 
-    v.addEventListener('play', () => {
-      const firstStart = !this.hasStartedPlayback;
-      this.hasStartedPlayback = true;
-      clearTimeout(this.pauseIdleTimer);
-      shell.dataset.pauseScreen = 'false';
-      shell.dataset.playing = 'true';
-      shell.dataset.paused = 'false';
-      this.playBtn.innerHTML = I.pauseSolid;
-      this.playBtn.setAttribute('aria-label', 'Pause');
-
-      // Brand pill: 100% opacity when started, then fades smoothly while playing!
-      clearTimeout(this.startWindowTimer);
-      if (firstStart) {
-        shell.dataset.brandFull = 'true';
-        this.startWindowTimer = window.setTimeout(() => {
-          if (!this.player.video.paused) {
-            shell.dataset.brandFull = 'false';
-          }
-        }, 3600);
-      } else {
-        shell.dataset.brandFull = 'false';
-      }
-
-      this.flashIcon(I.playSolid);
-      this.scheduleHide();
-      this.showRatingIntroIfReady();
-    });
-
-    v.addEventListener('pause', () => {
-      this.stopHold2x();
-      this.hideRatingIntro();
-      clearTimeout(this.startWindowTimer);
-      shell.dataset.playing = 'false';
-      shell.dataset.paused = 'true';
-      // When paused: brand logo & TheOGPirateBot opacity is 100%!
-      shell.dataset.brandFull = 'true';
-      this.playBtn.innerHTML = I.playSolid;
-      this.playBtn.setAttribute('aria-label', 'Play');
-      this.flashIcon(I.pauseSolid);
-
-      if (!this.locked) {
-        if (this.hasStartedPlayback || v.currentTime > 0) {
-          this.hasStartedPlayback = true;
-          this.enterPauseScreen();
-        } else {
-          this.showUI();
-        }
-      }
-    });
-
+    v.addEventListener('play', () => this.handleVideoPlay());
+    v.addEventListener('pause', () => this.handleVideoPause());
+    v.addEventListener('ended', () => this.syncPlaybackStateFromMedia());
+    v.addEventListener('emptied', () => this.syncPlaybackStateFromMedia());
     v.addEventListener('waiting', () => (shell.dataset.buffering = 'true'));
     const markPlaybackReady = () => {
       // Ignore late media events from an attempt already declared unavailable.
@@ -1434,6 +1525,7 @@ export class PlayerUI {
       this.hideInitialLoading();
     };
     v.addEventListener('playing', () => {
+      this.syncPlaybackStateFromMedia();
       markPlaybackReady();
       this.showRatingIntroIfReady();
     });
@@ -1449,10 +1541,25 @@ export class PlayerUI {
     });
     bus.on('sources', () => {
       if (this.loadingActive) this.loadingStatus.textContent = 'Source found. Preparing playback…';
-      this.hasStartedPlayback = false;
-      this.hideRatingIntro();
-      shell.dataset.pauseScreen = 'false';
-      shell.dataset.brandFull = 'true';
+      const cfg = this.player.config;
+      const sessionSignature = JSON.stringify([
+        cfg.tmdb ?? '', cfg.anilist ?? '', cfg.anilistEpisode ?? '',
+        cfg.mediaType ?? '', cfg.season ?? '', cfg.episode ?? '',
+      ]);
+      const sessionChanged = sessionSignature !== this.audioStartPickerSessionSignature;
+      this.audioStartPickerSessionSignature = sessionSignature;
+      if (sessionChanged || !this.hasStartedPlayback) {
+        this.audioStartPickerDismissed = false;
+        this.hideAudioStartPicker(false);
+        this.hasStartedPlayback = false;
+        this.hideRatingIntro();
+        shell.dataset.pauseScreen = 'false';
+        shell.dataset.brandFull = 'true';
+      } else {
+        // Audio selection can reorder the same source list. Keep playback
+        // chrome and the startup chooser alive; this is not a new playback.
+        this.syncAudioQuickLabel();
+      }
       this.syncMediaMetadata();
       this.syncCapabilities();
       this.rebuildPanelIfOpen();
@@ -1483,7 +1590,7 @@ export class PlayerUI {
     });
     bus.on('audioChange', (d) => {
       clearTimeout(this.searchingTimer);
-      this.audioSubsBtn.dataset.switching = 'false';
+      this.audioQuickBtn.dataset.switching = 'false';
       this.syncAudioQuickLabel();
       this.rebuildPanelIfOpen();
       const label = (d as { label?: string })?.label ?? '';
@@ -1494,7 +1601,7 @@ export class PlayerUI {
     });
     bus.on('audio:searching', (d) => {
       clearTimeout(this.searchingTimer);
-      this.audioSubsBtn.dataset.switching = 'true';
+      this.audioQuickBtn.dataset.switching = 'true';
       const label = (d as { label?: string })?.label ?? '';
       this.searchingTimer = window.setTimeout(() => {
         if (label) this.showToast(`Switching to ${label}…`, 3500);
@@ -1502,7 +1609,7 @@ export class PlayerUI {
     });
     bus.on('audio:unavailable', (d) => {
       clearTimeout(this.searchingTimer);
-      this.audioSubsBtn.dataset.switching = 'false';
+      this.audioQuickBtn.dataset.switching = 'false';
       this.syncAudioQuickLabel();
       const msg =
         (d as { message?: string })?.message ??
@@ -1517,6 +1624,10 @@ export class PlayerUI {
     bus.on('subtitleChange', () => {
       this.syncCapabilities();
       this.rebuildPanelIfOpen();
+    });
+    bus.on('subtitleError', (d) => {
+      const message = (d as { message?: string })?.message ?? 'Subtitle track could not be loaded';
+      this.showToast(`${message}. Try another track.`, 6000, 'warn');
     });
     bus.on('volumechange', (d) => this.syncVolume(d as { volume: number; muted: boolean }));
     bus.on('speedchange', (d) => {
@@ -1534,6 +1645,13 @@ export class PlayerUI {
     });
     v.addEventListener('loadedmetadata', () => this.renderSegments());
     bus.on('autoplay:blocked', () => this.showToast('Tap to play with sound'));
+    bus.on('playRejected', (d) => {
+      const reason = (d as { reason?: string })?.reason;
+      const message = reason === 'blocked'
+        ? 'Your browser blocked playback. Tap Play to try again.'
+        : 'Playback was interrupted. Tap Play to try again.';
+      this.showToast(message, 4500, 'warn');
+    });
     bus.on('error', (d) => {
       const code = (d as { code?: string })?.code ?? '';
       if (code === 'no-sources' || code === 'all-sources-failed' || code.startsWith('resolve-')) {
@@ -1599,6 +1717,7 @@ export class PlayerUI {
       shell.dataset.fullscreen = String(on);
       this.fsBtn.title = on ? 'Exit fullscreen' : 'Fullscreen';
       this.fsBtn.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Fullscreen');
+      this.syncAudioStartPicker();
     });
 
     this.wireScrub();
@@ -1615,7 +1734,7 @@ export class PlayerUI {
     if (!(target instanceof Element)) return false;
     return Boolean(
       target.closest(
-        '.elf-brand-cluster, .elf-top-actions, .elf-bottom-dock, .elf-panel, .elf-panel-backdrop, .elf-ep-wheel-overlay, .elf-loading-screen, .elf-unavailable-screen, .elf-skip, .elf-next-ep-wrap, .elf-unlock-pill, .elf-bigplay, .elf-sub-box',
+        '.elf-brand-cluster, .elf-top-actions, .elf-bottom-dock, .elf-panel, .elf-panel-backdrop, .elf-ep-wheel-overlay, .elf-loading-screen, .elf-unavailable-screen, .elf-skip, .elf-next-ep-wrap, .elf-unlock-pill, .elf-bigplay, .elf-audio-start-picker, .elf-sub-box',
       ),
     );
   }
@@ -1759,7 +1878,7 @@ export class PlayerUI {
       if (zone === 'left' || zone === 'right') {
         this.triggerDoubleTapSkip(zone, step);
       } else if (pointerType === 'mouse') {
-        void this.player.fullscreen(document.fullscreenElement !== shell);
+        void this.player.fullscreen(!this.player.getState().fullscreen);
       } else {
         this.player.toggle();
       }
@@ -1878,7 +1997,7 @@ export class PlayerUI {
   }
 
   /* ------------------------------------------------------------------ */
-  /* Integrated current-audio navigation (no floating language pills)          */
+  /* Live Audio/Subtitles quick states and split track picker                     */
   /* ------------------------------------------------------------------ */
 
   private syncAudioQuickLabel(): void {
@@ -1887,13 +2006,112 @@ export class PlayerUI {
     const selected = tracks.find((t) => (st.audioId ? t.id === st.audioId : t.lang === st.audioLang));
     const source = this.player.getSources().find((s) => s.id === st.source);
     const lang = selected?.lang ?? st.audioLang ?? source?.audioLang ?? null;
-    const label = selected?.label ?? (lang && lang !== 'und' ? languageLabel(lang) : 'Audio');
+    const label = selected?.label?.trim() || (lang && lang !== 'und' ? languageLabel(lang) : 'Unknown');
+    const compact = lang && lang !== 'und' ? lang.slice(0, 2).toUpperCase() : label.slice(0, 3).toUpperCase();
+    this.audioQuickBtn.dataset.langKnown = String(Boolean(lang && lang !== 'und'));
     this.audioCurrentLabel.textContent = label;
-    this.audioSubsBtn.setAttribute(
-      'aria-label',
-      lang && lang !== 'und' ? `Audio: ${label}. Change audio and subtitles` : 'Change audio and subtitles',
-    );
-    this.audioSubsBtn.title = lang && lang !== 'und' ? `Audio: ${label}` : 'Audio & subtitles';
+    this.audioCurrentLabel.dataset.compact = compact;
+    this.audioQuickBtn.setAttribute('aria-label', `Audio: ${label}. Open audio selector`);
+    this.audioQuickBtn.title = `Audio: ${label}`;
+    this.syncAudioStartPicker();
+  }
+
+  /** Show the startup language row once playback has begun and alternatives exist. */
+  private syncAudioStartPicker(): void {
+    const tracks = this.player.getAudioTracks();
+    if (tracks.length < 2 || !this.player.getState().fullscreen) {
+      this.hideAudioStartPicker(false);
+      return;
+    }
+    if (
+      this.audioStartPickerDismissed ||
+      !this.hasStartedPlayback ||
+      this.player.video.paused ||
+      this.player.video.ended ||
+      this.player.shell.dataset.unavailable === 'true'
+    ) return;
+
+    const wasVisible = this.audioStartPicker.dataset.visible === 'true';
+    this.audioStartPicker.dataset.visible = 'true';
+    this.audioStartPicker.setAttribute('aria-hidden', 'false');
+    if (!wasVisible) this.scheduleAudioStartPickerAutoHide();
+    this.renderAudioStartPicker();
+  }
+
+  private scheduleAudioStartPickerAutoHide(delayMs = AUDIO_START_PICKER_AUTO_HIDE_MS): void {
+    clearTimeout(this.audioStartPickerTimer);
+    this.audioStartPickerTimer = window.setTimeout(() => {
+      this.audioStartPickerTimer = 0;
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && this.audioStartPicker.contains(focused)) focused.blur();
+      this.hideAudioStartPicker(true);
+    }, delayMs);
+  }
+
+  private hideAudioStartPicker(dismiss: boolean): void {
+    clearTimeout(this.audioStartPickerTimer);
+    this.audioStartPickerTimer = 0;
+    if (dismiss) this.audioStartPickerDismissed = true;
+    this.audioStartPicker.dataset.visible = 'false';
+    this.audioStartPicker.setAttribute('aria-hidden', 'true');
+  }
+
+  private renderAudioStartPicker(): void {
+    const tracks = this.player.getAudioTracks();
+    const state = this.player.getState();
+    const focusedId = this.audioStartPickerList.contains(document.activeElement)
+      ? (document.activeElement as HTMLElement).dataset.audioTrackId ?? ''
+      : '';
+    const selectedTrack = tracks.find((track) => state.audioId && track.id === state.audioId)
+      ?? tracks.find((track) => state.audioLang && track.lang === state.audioLang)
+      ?? tracks.find((track) => track.default)
+      ?? tracks[0];
+
+    this.audioStartPickerList.replaceChildren();
+    for (const track of tracks) {
+      const label = track.label?.trim() || (track.lang && track.lang !== 'und' ? languageLabel(track.lang) : 'Audio');
+      const selected = track.id === selectedTrack?.id;
+      const option = el('button', 'elf-audio-start-option') as HTMLButtonElement;
+      option.type = 'button';
+      option.dataset.audioTrackId = track.id;
+      option.dataset.selected = String(selected);
+      option.setAttribute('aria-pressed', String(selected));
+      option.setAttribute('aria-label', selected ? `${label}, selected` : `Select ${label} audio`);
+      option.title = label;
+      option.textContent = label;
+      option.onclick = () => {
+        option.blur();
+        this.scheduleAudioStartPickerAutoHide(AUDIO_START_PICKER_AFTER_SELECTION_MS);
+        void this.player.setAudio(track.id);
+      };
+      this.audioStartPickerList.appendChild(option);
+    }
+    if (focusedId) {
+      const focused = Array.from(this.audioStartPickerList.querySelectorAll<HTMLButtonElement>('.elf-audio-start-option'))
+        .find((option) => option.dataset.audioTrackId === focusedId);
+      focused?.focus({ preventScroll: true });
+    }
+  }
+
+  private syncSubtitleQuickLabel(): void {
+    const st = this.player.getState();
+    const tracks = this.player.getSubtitleTracks();
+    const enabled = st.subtitlesOn && Boolean(st.subtitleId || st.subtitleLang);
+    const selected = enabled
+      ? tracks.find((t) => (st.subtitleId ? t.id === st.subtitleId : t.lang === st.subtitleLang))
+      : undefined;
+    const lang = selected?.lang ?? (enabled ? st.subtitleLang : null);
+    const label = !enabled
+      ? 'Off'
+      : selected?.label?.trim() || (lang && lang !== 'und' ? languageLabel(lang) : 'Unknown');
+    const compact = !enabled
+      ? 'Off'
+      : lang && lang !== 'und' ? lang.slice(0, 2).toUpperCase() : label.slice(0, 3).toUpperCase();
+    this.subtitleQuickBtn.dataset.langKnown = String(Boolean(lang && lang !== 'und'));
+    this.subtitleCurrentLabel.textContent = label;
+    this.subtitleCurrentLabel.dataset.compact = compact;
+    this.subtitleQuickBtn.setAttribute('aria-label', `Subtitles: ${label}. Open subtitle selector`);
+    this.subtitleQuickBtn.title = `Subtitles: ${label}`;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1902,14 +2120,14 @@ export class PlayerUI {
 
   private syncCapabilities(): void {
     const st = this.player.getState();
-    const sources = this.player.getSources();
-    const ql = this.player.getQualityLevels();
 
     this.pipBtn.hidden = !st.canPip;
     this.fsBtn.hidden = !st.canFullscreen;
-    this.qualityTopBtn.hidden = ql.length === 0 && sources.length < 2;
-    this.audioSubsBtn.hidden = false;
+    this.qualityTopBtn.hidden = false;
+    this.audioQuickBtn.hidden = false;
+    this.subtitleQuickBtn.hidden = false;
     this.syncAudioQuickLabel();
+    this.syncSubtitleQuickLabel();
 
     const d = st.duration;
     this.endsAtBtn.hidden = !(Number.isFinite(d) && d > 0);
@@ -1926,12 +2144,25 @@ export class PlayerUI {
   private syncQualityBadge(d?: { mode?: string; height?: number }): void {
     const st = this.player.getState();
     const mode = d?.mode ?? st.qualityMode ?? 'auto';
-    const eff = d?.height ?? st.effectiveHeight;
-    const summary = mode === 'auto' ? (eff ? `Auto · ${eff}p` : 'Auto') : `${mode}p`;
+    const eventHeight = Number(d?.height);
+    const effectiveHeight = Number.isFinite(eventHeight) && eventHeight > 0
+      ? eventHeight
+      : st.effectiveHeight;
+    const requestedHeight = Number.parseInt(mode, 10);
+    const requested = mode === 'auto' ? 'Auto' : `${mode.replace(/p$/i, '')}p`;
+    const summary = mode === 'auto'
+      ? effectiveHeight > 0 ? `Auto · ${effectiveHeight}p` : 'Auto'
+      : effectiveHeight > 0
+        ? `${effectiveHeight}p${requestedHeight > 0 && requestedHeight !== effectiveHeight ? ` · target ${requested}` : ''}`
+        : requested;
+    const compact = effectiveHeight > 0 ? `${effectiveHeight}p` : requested;
     if (summary !== this.lastQualitySummary) {
       this.qualitySubText.textContent = summary;
       this.lastQualitySummary = summary;
     }
+    this.qualitySubText.dataset.compact = compact;
+    this.qualityTopBtn.setAttribute('aria-label', `Quality & Server: ${summary}. Open quality settings`);
+    this.qualityTopBtn.title = `Current quality: ${summary}`;
   }
 
   private syncSourceToggle(): void {
@@ -1970,7 +2201,7 @@ export class PlayerUI {
         b.dataset.on = String(g.sourceId === activeGroup);
         b.onclick = () => {
           if (g.sourceId === activeGroup) {
-            this.togglePanel('sources');
+            this.togglePanel('quality', 'sources');
           } else {
             void this.player.setSource(g.firstOptionId);
           }
@@ -1980,7 +2211,7 @@ export class PlayerUI {
     } else {
       const b = el('button', 'elf-source-seg', 'Servers') as HTMLButtonElement;
       b.dataset.on = 'true';
-      b.onclick = () => this.togglePanel('sources');
+      b.onclick = () => this.togglePanel('quality', 'sources');
       pillWrap.appendChild(b);
     }
 
@@ -2022,7 +2253,7 @@ export class PlayerUI {
   }
 
   /* ------------------------------------------------------------------ */
-  /* Smooth 60fps rAF Timeline Loop                                      */
+  /* Event-driven playback UI updates                                   */
   /* ------------------------------------------------------------------ */
 
   private formatClientFinishTime(remainingSec: number): string {
@@ -2072,11 +2303,11 @@ export class PlayerUI {
   }
 
   private startLoop(): void {
-    const tick = () => {
-      this.raf = requestAnimationFrame(tick);
-      const v = this.player.video;
+    const v = this.player.video;
+    // Second-resolution readouts need no frame loop; 4 Hz keeps seek/buffer UI responsive.
+    const refreshMs = 250;
+    const update = () => {
       const d = Number.isFinite(v.duration) ? v.duration : 0;
-
       const pct = d ? (v.currentTime / d) * 100 : 0;
       if (Math.abs(pct - this.lastPct) > 0.04) {
         this.lastPct = pct;
@@ -2097,7 +2328,43 @@ export class PlayerUI {
       this.refreshTimeReadouts();
       this.updateSkip();
     };
-    this.raf = requestAnimationFrame(tick);
+
+    const playbackUiCanTick = () =>
+      !v.paused && !document.hidden && this.player.shell.dataset.buffering !== 'true';
+
+    const tick = () => {
+      this.playbackUiTimer = 0;
+      if (!playbackUiCanTick()) {
+        update();
+        return;
+      }
+      update();
+      this.playbackUiTimer = window.setTimeout(tick, refreshMs);
+    };
+
+    const refresh = () => {
+      if (!playbackUiCanTick()) {
+        clearTimeout(this.playbackUiTimer);
+        this.playbackUiTimer = 0;
+        update();
+        return;
+      }
+      if (!this.playbackUiTimer) {
+        update();
+        this.playbackUiTimer = window.setTimeout(tick, refreshMs);
+      }
+    };
+
+    for (const event of [
+      'play', 'playing', 'pause', 'ended', 'timeupdate', 'progress',
+      'durationchange', 'loadedmetadata', 'emptied', 'seeking', 'seeked', 'ratechange',
+    ]) {
+      v.addEventListener(event, refresh);
+      this.playbackUiListeners.push({ event, listener: refresh });
+    }
+    this.playbackUiVisibilityListener = refresh;
+    document.addEventListener('visibilitychange', refresh);
+    refresh();
   }
 
   /* ------------------------------------------------------------------ */
@@ -2191,6 +2458,7 @@ export class PlayerUI {
     if (this.locked || this.epWheelOpen) {
       if (this.skipBtn.dataset.visible !== 'false') this.skipBtn.dataset.visible = 'false';
       if (this.nextEpWrap.dataset.visible !== 'false') this.nextEpWrap.dataset.visible = 'false';
+      this.activeSkipRange = null;
       return;
     }
     const v = this.player.video;
@@ -2198,6 +2466,15 @@ export class PlayerUI {
     const d = Number.isFinite(v.duration) ? v.duration : 0;
     const hit = this.skipRanges.find((r) => t >= r.start && t < r.end);
     const visible = !!hit;
+    const wasVisible = this.skipBtn.dataset.visible === 'true';
+    if (!visible && wasVisible && this.activeSkipRange && t >= this.activeSkipRange.end) {
+      this.lastSkipPct = '100.0';
+      this.skipBtn.style.setProperty('--elf-skip-pct', '100%');
+    } else if (!visible && !wasVisible && this.lastSkipPct !== '0.0') {
+      this.lastSkipPct = '0.0';
+      this.skipBtn.style.setProperty('--elf-skip-pct', '0%');
+    }
+    this.activeSkipRange = hit ?? null;
     if (this.skipBtn.dataset.visible !== String(visible)) {
       this.skipBtn.dataset.visible = String(visible);
     }
@@ -2218,11 +2495,11 @@ export class PlayerUI {
       }
 
       if (hit.kind === 'outro' && nextTarget) {
-        const nextTxt = `Next Episode · E${nextTarget.episode} »`;
+        const nextTxt = `Next Episode · E${nextTarget.episode}`;
         if (this.skipLabelEl.textContent !== nextTxt) this.skipLabelEl.textContent = nextTxt;
         this.skipBtn.onclick = () => void this.player.nextEpisode();
       } else {
-        const skipTxt = `${hit.label} »`;
+        const skipTxt = hit.label;
         if (this.skipLabelEl.textContent !== skipTxt) this.skipLabelEl.textContent = skipTxt;
         this.skipBtn.onclick = () => this.player.seek(hit.end);
       }
@@ -2342,7 +2619,7 @@ export class PlayerUI {
           this.player.setMuted(!this.player.getState().muted);
           break;
         case 'f':
-          void this.player.fullscreen(document.fullscreenElement !== shell);
+          void this.player.fullscreen(!this.player.getState().fullscreen);
           break;
         case 'c':
           void this.player.setSubtitle(
@@ -2351,7 +2628,7 @@ export class PlayerUI {
           break;
         case 'a':
         case 's':
-          this.togglePanel('audiosubs');
+          this.togglePanel('tracks', 'audio');
           break;
         case 'escape':
           if (this.epWheelOpen) {
@@ -2390,51 +2667,63 @@ export class PlayerUI {
   /* Unified OTT Overlay Panel (Audio & Subtitles, Quality, Sources...)  */
   /* ------------------------------------------------------------------ */
 
-  private availableModes(): { id: PanelMode; icon: string; label: string }[] {
-    const modes: { id: PanelMode; icon: string; label: string }[] = [
-      { id: 'audiosubs', icon: I.audioSubsBox, label: 'Audio & Subtitles' },
-    ];
-    if (this.player.getQualityLevels().length > 0) {
-      modes.push({ id: 'quality', icon: I.qualityTv, label: 'Quality' });
-    }
-    if (this.player.getSources().length > 1) {
-      modes.push({ id: 'sources', icon: I.layers, label: 'Servers' });
-    }
-    modes.push({ id: 'speed', icon: I.gauge, label: 'Speed' });
-    return modes;
-  }
-
-  private togglePanel(mode: PanelMode): void {
+  private togglePanel(mode: PanelMode, focusSection?: string): void {
     if (this.locked) return;
     if (this.epWheelOpen) this.closeEpisodeWheel();
-    if (this.panel.dataset.open === 'true' && this.panelMode === mode) {
+    const isOpen = this.panel.dataset.open === 'true';
+    const sameMode = this.panelMode === mode;
+    const sameQuickAction = (mode === 'quality' && focusSection === 'quality' && this.qualityTopBtn.dataset.active === 'true')
+      || (mode === 'tracks' && focusSection === 'audio' && this.audioQuickBtn.dataset.active === 'true')
+      || (mode === 'tracks' && focusSection === 'subtitle-tracks' && this.subtitleQuickBtn.dataset.active === 'true');
+    if (isOpen && sameMode && (!focusSection || sameQuickAction)) {
       this.closePanel();
     } else {
-      this.openPanel(mode);
+      this.openPanel(mode, focusSection);
     }
   }
 
-  private openPanel(mode: PanelMode): void {
-    const modes = this.availableModes();
-    this.panelMode =
-      mode === 'style' || modes.some((m) => m.id === mode) ? mode : (modes[0]?.id ?? 'speed');
+  private syncPanelTriggerStates(mode: PanelMode, focusSection?: string): void {
+    const settingsOpen = mode === 'playback' || mode === 'subtitles' || mode === 'style';
+    const qualityOpen = mode === 'quality';
+    const audioOpen = mode === 'tracks' && focusSection === 'audio';
+    const subtitlesOpen = mode === 'tracks' && focusSection === 'subtitle-tracks';
+    this.settingsBtn.dataset.active = String(settingsOpen);
+    this.settingsBtn.setAttribute('aria-expanded', String(settingsOpen));
+    this.qualityTopBtn.dataset.active = String(qualityOpen);
+    this.qualityTopBtn.setAttribute('aria-expanded', String(qualityOpen));
+    this.audioQuickBtn.dataset.active = String(audioOpen);
+    this.audioQuickBtn.setAttribute('aria-expanded', String(audioOpen));
+    this.subtitleQuickBtn.dataset.active = String(subtitlesOpen);
+    this.subtitleQuickBtn.setAttribute('aria-expanded', String(subtitlesOpen));
+  }
+
+  private openPanel(mode: PanelMode, focusSection?: string): void {
+    this.panelMode = mode;
     clearTimeout(this.pauseIdleTimer);
     this.player.shell.dataset.pauseScreen = 'false';
     this.panel.dataset.open = 'true';
-    this.panel.dataset.wide = String(this.panelMode === 'audiosubs' || this.panelMode === 'speed');
+    this.panel.dataset.wide = 'true';
+    this.panel.setAttribute('aria-hidden', 'false');
     this.panelBackdrop.dataset.open = 'true';
-    this.qualityTopBtn.dataset.active = String(this.panelMode === 'quality');
-    this.audioSubsBtn.dataset.active = String(this.panelMode === 'audiosubs' || this.panelMode === 'style');
+    this.syncPanelTriggerStates(mode, focusSection);
     this.buildPanelHeader();
     this.renderPanelBody();
     this.showUI();
+    if (focusSection) this.focusPanelSection(focusSection);
   }
 
   private closePanel(): void {
     this.panel.dataset.open = 'false';
+    this.panel.setAttribute('aria-hidden', 'true');
     this.panelBackdrop.dataset.open = 'false';
+    this.settingsBtn.dataset.active = 'false';
+    this.settingsBtn.setAttribute('aria-expanded', 'false');
     this.qualityTopBtn.dataset.active = 'false';
-    this.audioSubsBtn.dataset.active = 'false';
+    this.qualityTopBtn.setAttribute('aria-expanded', 'false');
+    this.audioQuickBtn.dataset.active = 'false';
+    this.audioQuickBtn.setAttribute('aria-expanded', 'false');
+    this.subtitleQuickBtn.dataset.active = 'false';
+    this.subtitleQuickBtn.setAttribute('aria-expanded', 'false');
     this.previewRenderer?.destroy();
     this.previewRenderer = null;
     if (this.player.video.paused && this.hasStartedPlayback) {
@@ -2446,95 +2735,167 @@ export class PlayerUI {
 
   private rebuildPanelIfOpen(): void {
     if (this.panel.dataset.open !== 'true') return;
-    const modes = this.availableModes();
-    if (this.panelMode !== 'style' && !modes.some((m) => m.id === this.panelMode)) {
-      this.panelMode = modes[0]?.id ?? 'speed';
-    }
-    this.panel.dataset.wide = String(this.panelMode === 'audiosubs' || this.panelMode === 'speed');
     this.buildPanelHeader();
-    this.renderPanelBody();
+    this.renderPanelBody(true);
   }
 
   private buildPanelHeader(): void {
-    const modes = this.availableModes();
-    const titles: Record<PanelMode, string> = {
-      audiosubs: 'Audio & Subtitles',
-      quality: 'Video Quality',
-      sources: 'Servers',
-      speed: 'Playback',
-      style: 'Subtitle Appearance',
-    };
-    this.panelHeaderTitle.textContent = titles[this.panelMode];
+    const inSubtitles = this.panelMode === 'subtitles' || this.panelMode === 'style';
+    const quickPanel = this.panelMode === 'tracks' || this.panelMode === 'quality';
+    this.panel.dataset.mode = this.panelMode;
+    this.panel.setAttribute(
+      'aria-label',
+      this.panelMode === 'tracks' ? 'Audio and subtitles' : this.panelMode === 'quality' ? 'Quality and server' : 'Player settings',
+    );
+    this.panelHeaderTitle.textContent = this.panelMode === 'tracks'
+      ? 'Audio & Subtitles'
+      : this.panelMode === 'quality' ? 'Quality & Server'
+        : inSubtitles ? 'Subtitles' : 'Playback';
+    this.panelNavEl.hidden = quickPanel;
+    this.panelNavEl.replaceChildren();
 
-    this.panelTabsEl.replaceChildren();
-    for (const m of modes) {
-      const b = this.iconBtn(m.icon, m.label);
-      b.dataset.on = String(this.panelMode === m.id || (this.panelMode === 'style' && m.id === 'audiosubs'));
-      b.onclick = () => {
-        this.panelMode = m.id;
-        this.panel.dataset.wide = String(this.panelMode === 'audiosubs' || this.panelMode === 'speed');
-        this.qualityTopBtn.dataset.active = String(this.panelMode === 'quality');
-        this.audioSubsBtn.dataset.active = String(this.panelMode === 'audiosubs');
+    const sections: { id: PanelMode; label: string; detail: string; icon: string }[] = [
+      { id: 'playback', label: 'Playback', detail: 'Speed, picture, sound', icon: I.gauge },
+      { id: 'subtitles', label: 'Subtitles', detail: 'Style & sync', icon: I.subtitlesDuotone },
+    ];
+    for (const section of sections) {
+      const selected = section.id === (inSubtitles ? 'subtitles' : 'playback');
+      const button = el('button', 'elf-panel-nav-item') as HTMLButtonElement;
+      button.type = 'button';
+      button.dataset.on = String(selected);
+      button.setAttribute('aria-label', section.label);
+      button.setAttribute('aria-current', selected ? 'page' : 'false');
+      const icon = el('span', 'elf-panel-nav-icon', section.icon);
+      const copy = el('span', 'elf-panel-nav-copy');
+      copy.append(el('span', 'elf-panel-nav-label', section.label));
+      copy.append(el('span', 'elf-panel-nav-detail', section.detail));
+      button.append(icon, copy);
+      button.onclick = () => {
+        const nextMode: PanelMode = section.id;
+        if (this.panelMode === nextMode) return;
+        this.panelMode = nextMode;
+        this.syncPanelTriggerStates(nextMode);
         this.buildPanelHeader();
         this.renderPanelBody();
       };
-      this.panelTabsEl.appendChild(b);
+      this.panelNavEl.appendChild(button);
     }
   }
 
-  private renderPanelBody(): void {
+  private focusPanelSection(name: string): void {
+    window.requestAnimationFrame(() => {
+      const section = this.panelBody.querySelector<HTMLElement>(`[data-settings-section="${name}"]`);
+      if (!section) return;
+      const bodyRect = this.panelBody.getBoundingClientRect();
+      const sectionRect = section.getBoundingClientRect();
+      const top = this.panelBody.scrollTop + sectionRect.top - bodyRect.top - 8;
+      this.panelBody.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    });
+  }
+
+  private renderPanelBody(preserveScrollTop = false): void {
+    const scrollTop = preserveScrollTop ? this.panelBody.scrollTop : 0;
     this.previewRenderer?.destroy();
     this.previewRenderer = null;
     this.clearSegmentObservers();
     this.panelBody.replaceChildren();
 
     switch (this.panelMode) {
-      case 'audiosubs':
-        this.renderAudioAndSubs();
+      case 'playback':
+        this.renderPlayback();
+        break;
+      case 'subtitles':
+        this.renderSubtitles();
+        break;
+      case 'tracks':
+        this.renderTracks();
         break;
       case 'quality':
-        this.renderQuality();
-        break;
-      case 'sources':
-        this.renderSources();
-        break;
-      case 'speed':
-        this.renderSpeed();
+        this.renderQualityPanel();
         break;
       case 'style':
         this.renderStyle();
         break;
     }
-    this.panelBody.scrollTop = 0;
+    this.panelBody.scrollTop = scrollTop;
   }
 
-  private renderAudioAndSubs(): void {
-    const st = this.player.getState();
-    const audioTracks: AudioTrack[] = this.player.getAudioTracks();
-    const subTracks = this.player.getSubtitleTracks();
+  private renderPlayback(): void {
+    this.renderSpeed();
+    this.renderPicture();
+    this.renderSound();
+  }
 
-    const grid = el('div', 'elf-as-grid');
-    grid.dataset.dual = 'true';
+  private renderQualityPanel(): void {
+    this.player.discoverSourceMetadata();
+    this.renderQuality();
+    this.renderSources();
+  }
 
-    /* ---- Column 1: Dynamic Audio Tracks + Phone Speaker Boost (200%) ---- */
-    const colAudio = el('div', 'elf-as-col');
-    colAudio.appendChild(this.drawerHeading('Audio', I.headphonesDuotone));
-    const listAudio = el('div', 'elf-col-list');
-    if (audioTracks.length > 0) {
-      for (const t of audioTracks) {
-        const selected = st.audioId ? t.id === st.audioId : t.lang === st.audioLang;
-        const row = this.row(t.label, selected ? 'Selected' : '', selected, () => {
-          this.hasRenderedAudioSelection = true;
-          void this.player.setAudio(t.id);
-          this.renderPanelBody();
-        }, audioBadgeLabel(t.lang));
-        row.classList.add('elf-audio-option');
-        listAudio.appendChild(row);
-      }
-    } else {
-      listAudio.appendChild(this.row('Original', '', true, () => {}));
+  private renderSpeed(): void {
+    const current = this.player.getState().speed;
+    const presets = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+    const hasCurrentPreset = presets.some((speed) => Math.abs(speed - current) < 0.005);
+    const speeds = hasCurrentPreset ? presets : [...presets, current].sort((a, b) => a - b);
+
+    const section = el('section', 'elf-settings-section elf-speed-settings');
+    section.dataset.settingsSection = 'speed';
+    section.appendChild(this.drawerHeading('Playback speed', I.gauge));
+
+    const segmented = el('div', 'elf-speed-segments');
+    segmented.setAttribute('role', 'group');
+    segmented.setAttribute('aria-label', 'Playback speed');
+    for (const speed of speeds) {
+      const selected = Math.abs(speed - current) < 0.005;
+      const option = el('button', 'elf-speed-option', `${trim(speed)}×`) as HTMLButtonElement;
+      option.type = 'button';
+      option.dataset.selected = String(selected);
+      option.setAttribute('aria-pressed', String(selected));
+      option.setAttribute('aria-label', speed === 1 ? 'Normal speed' : `${trim(speed)} times speed`);
+      option.onclick = () => {
+        this.player.setSpeed(speed);
+        this.renderPanelBody(true);
+      };
+      segmented.appendChild(option);
     }
-    colAudio.appendChild(listAudio);
+
+    section.appendChild(segmented);
+    this.panelBody.appendChild(section);
+  }
+
+  private renderPicture(): void {
+    const section = el('section', 'elf-settings-section elf-picture-settings');
+    section.dataset.settingsSection = 'picture';
+    section.appendChild(this.drawerHeading('Picture', I.picture));
+    section.appendChild(this.segmented(
+      'Screen fit',
+      [
+        { value: 'fit', label: 'Fit' },
+        { value: 'cover', label: 'Fill' },
+        { value: 'stretch', label: 'Stretch' },
+      ],
+      this.player.getZoomMode(),
+      (mode) => this.player.setZoomMode(mode),
+    ));
+    section.appendChild(this.slider(
+      'Brightness',
+      this.pictureBrightnessPct,
+      50,
+      150,
+      1,
+      '%',
+      (value) => {
+        this.pictureBrightnessPct = value;
+        this.player.shell.style.setProperty('--elf-picture-brightness', String(value / 100));
+      },
+    ));
+    this.panelBody.appendChild(section);
+  }
+
+  private renderSound(): void {
+    const section = el('section', 'elf-settings-section elf-sound-settings');
+    section.dataset.settingsSection = 'sound';
+    section.appendChild(this.drawerHeading('Sound', I.headphonesDuotone));
 
     const boostPct = this.player.getAudioBoost();
     const boostCard = el('div', 'elf-qol-card');
@@ -2559,13 +2920,12 @@ export class PlayerUI {
       boostSlider.value = String(actual);
       boostVal.textContent = `${actual}%`;
       boostVal.dataset.active = String(actual > 100);
-      boostChips.querySelectorAll('button').forEach((b) => {
-        b.dataset.on = String(Number((b as HTMLButtonElement).dataset.pct) === actual);
+      boostChips.querySelectorAll('button').forEach((button) => {
+        button.dataset.on = String(Number((button as HTMLButtonElement).dataset.pct) === actual);
       });
     };
 
     boostSlider.oninput = () => syncBoostUI(Number(boostSlider.value));
-
     for (const preset of [100, 150, 200]) {
       const chip = el('button', 'elf-qol-chip', `${preset}%`) as HTMLButtonElement;
       chip.dataset.pct = String(preset);
@@ -2578,154 +2938,276 @@ export class PlayerUI {
     }
 
     boostCard.append(boostHead, boostSlider, boostChips);
-    colAudio.appendChild(boostCard);
-    grid.appendChild(colAudio);
+    section.appendChild(boostCard);
+    this.panelBody.appendChild(section);
+  }
 
-    /* ---- Column 2: Dynamic Subtitles + Subtitle Sync Fixer (-0.5s / +0.5s) ---- */
-    const colSubs = el('div', 'elf-as-col');
-    colSubs.appendChild(this.drawerHeading('Subtitles', I.subtitlesDuotone));
-    const listSubs = el('div', 'elf-col-list');
-    listSubs.appendChild(
-      this.row('Off', '', !st.subtitleId && !st.subtitleLang, () => {
-        void this.player.setSubtitle(null);
-        this.renderPanelBody();
-      }),
-    );
-    for (const t of subTracks) {
-      const selected = st.subtitleId ? t.id === st.subtitleId : t.lang === st.subtitleLang;
-      listSubs.appendChild(
-        this.row(t.label, '', selected, () => {
-          void this.player.setSubtitle(t.id);
-          this.renderPanelBody();
-        }),
-      );
-    }
-    if (subTracks.length > 0) {
-      const styleBtn = el('button', 'elf-sub-style-link', 'Customize subtitle style ›') as HTMLButtonElement;
-      styleBtn.onclick = () => {
-        this.panelMode = 'style';
-        this.panel.dataset.wide = 'false';
-        this.buildPanelHeader();
-        this.renderPanelBody();
-      };
-      listSubs.appendChild(styleBtn);
-    }
-    colSubs.appendChild(listSubs);
+  private renderTracks(): void {
+    const st = this.player.getState();
+    const subtitleActive = st.subtitlesOn && Boolean(st.subtitleId || st.subtitleLang);
+    const grid = el('div', 'elf-as-grid elf-track-grid');
+    grid.dataset.dual = 'true';
 
-    const fmtOffset = (sec: number) =>
-      sec === 0 ? '0.0s' : `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
+    const audioSection = el('section', 'elf-as-col elf-track-column');
+    audioSection.dataset.settingsSection = 'audio';
+    audioSection.appendChild(this.drawerHeading('Audio', I.headphonesDuotone));
+    const audioList = el('div', 'elf-col-list');
+    const audioTracks = this.player.getAudioTracks();
+    if (audioTracks.length > 0) {
+      for (const track of audioTracks) {
+        const selected = st.audioId ? track.id === st.audioId : track.lang === st.audioLang;
+        const row = this.row(track.label, selected ? 'Selected' : '', selected, () => {
+          this.hasRenderedAudioSelection = true;
+          void this.player.setAudio(track.id);
+          this.renderPanelBody(true);
+        }, audioBadgeLabel(track.lang));
+        row.classList.add('elf-audio-option');
+        audioList.appendChild(row);
+      }
+    } else {
+      audioList.appendChild(this.row('Original', '', true, () => {}));
+    }
+    audioSection.appendChild(audioList);
+
+    const subtitleSection = el('section', 'elf-as-col elf-track-column');
+    subtitleSection.dataset.settingsSection = 'subtitle-tracks';
+    subtitleSection.appendChild(this.drawerHeading('Subtitles', I.subtitlesDuotone));
+    const subtitleList = el('div', 'elf-col-list');
+    subtitleList.appendChild(this.row('Off', '', !subtitleActive, () => {
+      void this.player.setSubtitle(null);
+      this.renderPanelBody(true);
+    }));
+    for (const track of this.player.getSubtitleTracks()) {
+      const selected = subtitleActive && (st.subtitleId ? track.id === st.subtitleId : track.lang === st.subtitleLang);
+      subtitleList.appendChild(this.row(track.label, '', selected, () => {
+        void this.player.setSubtitle(track.id);
+        this.renderPanelBody(true);
+      }));
+    }
+    const styleLink = el('button', 'elf-sub-style-link', 'Customize subtitle style') as HTMLButtonElement;
+    styleLink.type = 'button';
+    styleLink.appendChild(el('span', 'elf-sub-style-chevron', '›'));
+    styleLink.onclick = () => {
+      this.panelMode = 'style';
+      this.syncPanelTriggerStates('style');
+      this.buildPanelHeader();
+      this.renderPanelBody();
+    };
+    subtitleList.appendChild(styleLink);
+    subtitleSection.appendChild(subtitleList);
+
+    grid.append(audioSection, subtitleSection);
+    this.panelBody.appendChild(grid);
+  }
+
+  private subtitlePreview(style: SubtitleStyle): HTMLElement {
+    const preview = el('div', 'elf-sub-preview');
+    preview.setAttribute('role', 'img');
+    preview.setAttribute('aria-label', 'Subtitle preview: This is how subtitles look');
+    this.previewRenderer = new SubtitleRenderer({ host: preview, baselineHeight: 200 }, style);
+    this.previewRenderer.bindClock(() => 1.5);
+    this.previewRenderer.setCues([
+      {
+        id: 'subtitle-preview',
+        start: 0,
+        end: 9999,
+        spans: [{ text: 'This is how subtitles look' }],
+        text: 'This is how subtitles look',
+      },
+    ]);
+    return preview;
+  }
+
+  private renderSubtitles(): void {
+    const subtitleStyle = this.player.getSubtitleStyle();
+    const appearance = el('section', 'elf-settings-section elf-as-col elf-subtitle-settings');
+    appearance.dataset.settingsSection = 'subtitle-style';
+    appearance.appendChild(this.subtitlePreview(subtitleStyle));
+
+    const live = (patch: Partial<SubtitleStyle>) => {
+      this.previewRenderer?.setStyle(patch, { silent: true });
+      this.player.setSubtitleStyle(patch);
+    };
+    appearance.appendChild(this.slider('Text size', subtitleStyle.fontSizePct, 40, 220, 1, '%', (value) => {
+      live({ fontSizePct: value });
+    }));
+    appearance.appendChild(this.color('Colour', subtitleStyle.color, (value) => live({ color: value })));
+    const textEdge = subtitleStyle.outline ? 'outline' : subtitleStyle.shadow ? 'shadow' : 'none';
+    appearance.appendChild(this.segmented(
+      'Text edge',
+      [
+        { value: 'none', label: 'None' },
+        { value: 'shadow', label: 'Shadow' },
+        { value: 'outline', label: 'Outline' },
+      ],
+      textEdge,
+      (value) => live({ outline: value === 'outline', shadow: value === 'shadow' }),
+    ));
+    appearance.appendChild(this.toggle('Bold text', subtitleStyle.fontWeight >= 700, (enabled) => {
+      live({ fontWeight: enabled ? 700 : 500 });
+    }));
+    appearance.appendChild(this.color('Background', subtitleStyle.backgroundColor, (value) => live({ backgroundColor: value }), SUBTITLE_DARK_SWATCHES));
+    appearance.appendChild(this.slider(
+      'Background transparency',
+      opacityToTransparency(subtitleStyle.backgroundOpacity),
+      0,
+      100,
+      1,
+      '%',
+      (value) => live({ backgroundOpacity: transparencyToOpacity(value) }),
+    ));
+    appearance.appendChild(this.slider('Vertical position', subtitleStyle.verticalPct, 0, 45, 1, '%', (value) => {
+      live({ verticalPct: value });
+    }));
+
+    const styleBtn = el('button', 'elf-sub-style-link', 'Customize subtitle style') as HTMLButtonElement;
+    styleBtn.type = 'button';
+    styleBtn.appendChild(el('span', 'elf-sub-style-chevron', '›'));
+    styleBtn.onclick = () => {
+      this.panelMode = 'style';
+      this.syncPanelTriggerStates('style');
+      this.buildPanelHeader();
+      this.renderPanelBody();
+    };
+    appearance.appendChild(styleBtn);
+    this.panelBody.appendChild(appearance);
+
+    const fmtOffset = (sec: number) => sec === 0 ? '0.0s' : `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
     const curOffset = this.player.getSubtitleOffset();
+    const syncSection = el('section', 'elf-settings-section elf-subtitle-sync');
+    syncSection.dataset.settingsSection = 'subtitle-sync';
+    syncSection.appendChild(this.drawerHeading('Sync offset', I.gauge));
     const syncCard = el('div', 'elf-qol-card');
     const syncHead = el('div', 'elf-qol-head');
-    syncHead.appendChild(el('span', 'elf-qol-title', 'Subtitle Sync'));
+    syncHead.appendChild(el('span', 'elf-qol-title', 'Subtitle timing'));
     const syncVal = el('span', 'elf-qol-badge', fmtOffset(curOffset));
     syncVal.dataset.active = String(curOffset !== 0);
+    syncVal.setAttribute('aria-live', 'polite');
     syncHead.appendChild(syncVal);
 
-    const syncChips = el('div', 'elf-qol-chips');
+    const syncRange = el('input', 'elf-sync-range') as HTMLInputElement;
+    syncRange.type = 'range';
+    syncRange.min = '-30';
+    syncRange.max = '30';
+    syncRange.step = '0.1';
+    syncRange.value = String(curOffset);
+    syncRange.setAttribute('aria-label', 'Subtitle sync offset');
+    const resetButton = el('button', 'elf-qol-chip elf-sync-reset', 'Reset to default') as HTMLButtonElement;
+    resetButton.disabled = curOffset === 0;
+
     const updateSync = (nextSec: number) => {
       this.player.setSubtitleOffset(nextSec);
       const actual = this.player.getSubtitleOffset();
-      const txt = fmtOffset(actual);
-      syncVal.textContent = txt;
+      const percent = ((actual + 30) / 60) * 100;
+      const label = fmtOffset(actual);
+      syncRange.value = String(actual);
+      syncRange.style.background = `linear-gradient(90deg, #fff 0%, #fff ${percent}%, rgba(255,255,255,.2) ${percent}%, rgba(255,255,255,.2) 100%)`;
+      syncRange.setAttribute('aria-valuetext', label);
+      syncVal.textContent = label;
       syncVal.dataset.active = String(actual !== 0);
-      resetChip.disabled = actual === 0;
-      this.showToast(`Subtitle sync · ${txt}`);
+      resetButton.disabled = actual === 0;
     };
-
-    const minusChip = el('button', 'elf-qol-chip', '−0.5s') as HTMLButtonElement;
-    minusChip.onclick = () => updateSync(this.player.getSubtitleOffset() - 0.5);
-
-    const resetChip = el('button', 'elf-qol-chip', 'Reset') as HTMLButtonElement;
-    resetChip.disabled = curOffset === 0;
-    resetChip.onclick = () => updateSync(0);
-
-    const plusChip = el('button', 'elf-qol-chip', '+0.5s') as HTMLButtonElement;
-    plusChip.onclick = () => updateSync(this.player.getSubtitleOffset() + 0.5);
-
-    syncChips.append(minusChip, resetChip, plusChip);
-    syncCard.append(syncHead, syncChips);
-    colSubs.appendChild(syncCard);
-
-    grid.appendChild(colSubs);
-    this.panelBody.appendChild(grid);
+    syncRange.oninput = () => updateSync(Number(syncRange.value));
+    syncRange.onchange = () => this.showToast(`Subtitle sync · ${fmtOffset(this.player.getSubtitleOffset())}`);
+    resetButton.onclick = () => {
+      updateSync(0);
+      this.showToast('Subtitle sync · 0.0s');
+    };
+    const initialPercent = ((curOffset + 30) / 60) * 100;
+    syncRange.style.background = `linear-gradient(90deg, #fff 0%, #fff ${initialPercent}%, rgba(255,255,255,.2) ${initialPercent}%, rgba(255,255,255,.2) 100%)`;
+    syncRange.setAttribute('aria-valuetext', fmtOffset(curOffset));
+    const syncActions = el('div', 'elf-subtitle-sync-actions');
+    syncActions.appendChild(resetButton);
+    syncCard.append(syncHead, syncRange, syncActions);
+    syncSection.appendChild(syncCard);
+    this.panelBody.appendChild(syncSection);
   }
 
   private renderQuality(): void {
     const st = this.player.getState();
-    this.panelBody.appendChild(
-      this.row('Auto', st.effectiveHeight ? `${st.effectiveHeight}p` : '', st.qualityMode === 'auto', () => {
-        this.player.setQuality('auto');
-        this.renderPanelBody();
-      }),
-    );
-    // Only real, selectable renditions get a row: height-less levels are a
-    // single fixed rendition already covered by "Auto" (never a "0k" row).
+    const section = el('section', 'elf-settings-section elf-quality-settings');
+    section.dataset.settingsSection = 'quality';
+    section.appendChild(this.drawerHeading('Quality', I.qualityTv));
+    const list = el('div', 'elf-col-list');
+    list.appendChild(this.row('Auto', st.effectiveHeight ? `${st.effectiveHeight}p` : '', st.qualityMode === 'auto', () => {
+      this.player.setQuality('auto');
+      this.renderPanelBody(true);
+    }));
+
+    // Prefer the browser engine's levels; use the measured source ladder only
+    // while a slow manifest is still being parsed.
+    const engineLevels = this.player.getQualityLevels().filter((level) => level.height > 0);
+    const activeSource = this.player.getSources().find((source) => source.id === st.source);
+    const measuredHeights = activeSource?.qualityLabelsUnreliable
+      ? []
+      : [...new Set((activeSource?.qualityLadder ?? []).filter((height) => Number.isFinite(height) && height > 0))]
+        .sort((a, b) => b - a);
+    const choices = engineLevels.length ? engineLevels : measuredHeights.map((height) => ({ height, label: `${height}p` }));
     const seenHeights = new Set<number>();
-    for (const l of this.player.getQualityLevels()) {
-      if (!l.height || l.height <= 0 || seenHeights.has(l.height)) continue;
-      seenHeights.add(l.height);
-      this.panelBody.appendChild(
-        this.row(l.label || `${l.height}p`, '', st.qualityMode === String(l.height), () => {
-          this.player.setQuality(l.height);
-          this.renderPanelBody();
-        }),
-      );
+    for (const level of choices) {
+      if (!level.height || level.height <= 0 || seenHeights.has(level.height)) continue;
+      seenHeights.add(level.height);
+      list.appendChild(this.row(level.label || `${level.height}p`, '', st.qualityMode === String(level.height), () => {
+        this.player.setQuality(level.height);
+        this.renderPanelBody(true);
+      }));
     }
+    section.appendChild(list);
+    this.panelBody.appendChild(section);
   }
 
   private renderSources(): void {
+    const sources = this.player.getSources();
+    if (sources.length === 0) return;
     const st = this.player.getState();
-    for (const s of this.player.getSources()) {
-      const qualityBadge = s.quality && s.quality !== 'auto' && !s.label.toUpperCase().includes(s.quality.toUpperCase()) ? s.quality.toUpperCase() : '';
-      const audioBadge = sourceLanguageLabel(s);
-      const languageSuffix = audioBadge && !s.label.toLowerCase().includes(audioBadge.toLowerCase()) ? audioBadge : '';
-      // Only the active engine knows which manifest representations the
-      // current browser can actually select. Do not promise a ladder for an
-      // unloaded source based solely on backend manifest metadata.
-      const optionCount = s.id === st.source
-        ? new Set(this.player.getQualityLevels().map((level) => level.height).filter((height) => height > 0)).size
-        : 0;
+    const section = el('section', 'elf-settings-section elf-source-settings');
+    section.dataset.settingsSection = 'sources';
+    section.appendChild(this.drawerHeading('Server', I.layers));
+    const list = el('div', 'elf-col-list');
+
+    for (const source of sources) {
+      const qualityBadge = source.quality && source.quality !== 'auto' && !source.label.toUpperCase().includes(source.quality.toUpperCase())
+        ? source.quality.toUpperCase()
+        : '';
+      const audioBadge = sourceLanguageLabel(source);
+      const languageSuffix = audioBadge && !source.label.toLowerCase().includes(audioBadge.toLowerCase()) ? audioBadge : '';
+      // Show only verified manifest ladders; provider counts do not imply
+      // engine-selectable quality choices.
+      const measuredHeights = new Set(
+        (source.qualityLabelsUnreliable ? [] : source.qualityLadder ?? [])
+          .filter((height) => Number.isFinite(height) && height > 0),
+      );
+      const engineHeights = new Set(
+        source.id === st.source
+          ? this.player.getQualityLevels().map((level) => level.height).filter((height) => height > 0)
+          : [],
+      );
+      const optionCount = new Set([...engineHeights, ...measuredHeights]).size;
       const quality = optionCount > 1
         ? `${qualityBadge ? `${qualityBadge} · ` : ''}${optionCount} QUALITIES`
         : qualityBadge;
-      const badge = [languageSuffix, quality].filter(Boolean).join(' · ');
-      this.panelBody.appendChild(
-        this.row(s.label, badge, s.id === st.source, () => {
-          void this.player.setSource(s.id);
-          this.renderPanelBody();
-        }),
-      );
+      const bufferingBadge = this.player.isSourceBufferingProne(source.sourceId) ? 'OFTEN BUFFERS' : '';
+      const badge = [languageSuffix, quality, bufferingBadge].filter(Boolean).join(' · ');
+      const selected = source.id === st.source;
+      const option = this.row(source.label, badge, selected, () => {
+        void this.player.setSource(source.id);
+        this.renderPanelBody(true);
+      });
+      option.classList.add('elf-source-option');
+      const detail = option.querySelector<HTMLElement>('.elf-mi-sub');
+      if (detail) detail.textContent = ` ${badge}`;
+      option.dataset.sourceId = source.sourceId;
+      option.dataset.sourceOptionId = source.id;
+      option.setAttribute('aria-label', [
+        source.label,
+        audioBadge ? `Audio: ${audioBadge}` : '',
+        quality ? `Video: ${quality}` : '',
+        bufferingBadge ? 'Often buffers on this browser' : '',
+        selected ? 'Currently selected' : '',
+      ].filter(Boolean).join('. '));
+      list.appendChild(option);
     }
-  }
-
-  private renderSpeed(): void {
-    const current = this.player.getState().speed;
-    const presets = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
-    const hasCurrentPreset = presets.some((speed) => Math.abs(speed - current) < 0.005);
-    const speeds = hasCurrentPreset ? presets : [...presets, current].sort((a, b) => a - b);
-
-    const section = el('section', 'elf-speed-settings');
-    section.appendChild(el('div', 'elf-speed-label', 'Playback speed'));
-
-    const segmented = el('div', 'elf-speed-segments');
-    segmented.setAttribute('role', 'group');
-    segmented.setAttribute('aria-label', 'Playback speed');
-    for (const speed of speeds) {
-      const selected = Math.abs(speed - current) < 0.005;
-      const option = el('button', 'elf-speed-option', `${trim(speed)}×`) as HTMLButtonElement;
-      option.type = 'button';
-      option.dataset.selected = String(selected);
-      option.setAttribute('aria-pressed', String(selected));
-      option.setAttribute('aria-label', speed === 1 ? 'Normal speed' : `${trim(speed)} times speed`);
-      option.onclick = () => {
-        this.player.setSpeed(speed);
-        this.renderPanelBody();
-      };
-      segmented.appendChild(option);
-    }
-
-    section.appendChild(segmented);
+    section.appendChild(list);
     this.panelBody.appendChild(section);
   }
 
@@ -2745,28 +3227,15 @@ export class PlayerUI {
   private renderStyle(): void {
     const style = this.player.getSubtitleStyle();
 
-    const back = el('button', 'elf-style-back', `${I.back}<span>Back to Audio & Subtitles</span>`) as HTMLButtonElement;
+    const back = el('button', 'elf-style-back', `${I.back}<span>Back to Subtitles</span>`) as HTMLButtonElement;
     back.onclick = () => {
-      this.panelMode = 'audiosubs';
-      this.panel.dataset.wide = 'true';
+      this.panelMode = 'subtitles';
       this.buildPanelHeader();
       this.renderPanelBody();
     };
     this.panelBody.appendChild(back);
 
-    const preview = el('div', 'elf-sub-preview');
-    this.panelBody.appendChild(preview);
-    this.previewRenderer = new SubtitleRenderer({ host: preview, baselineHeight: 720 }, style);
-    this.previewRenderer.bindClock(() => 1.5);
-    this.previewRenderer.setCues([
-      {
-        id: 'p',
-        start: 0,
-        end: 9999,
-        spans: [{ text: 'The quick brown fox' }, { text: '\njumps over the lazy dog', italic: true }],
-        text: 'preview',
-      },
-    ]);
+    this.panelBody.appendChild(this.subtitlePreview(style));
 
     const live = (patch: Partial<SubtitleStyle>) => {
       this.previewRenderer?.setStyle(patch, { silent: true });
@@ -2796,7 +3265,6 @@ export class PlayerUI {
         (v) => live({ fontFamily: v }),
       ),
     );
-    this.panelBody.appendChild(this.slider('Size', style.fontSizePct, 40, 220, 1, '%', (v) => live({ fontSizePct: v })));
     this.panelBody.appendChild(
       this.segmented(
         'Weight',
@@ -2836,9 +3304,6 @@ export class PlayerUI {
         style.edge,
         (v) => live({ edge: v as SubtitleStyle['edge'] }),
       ),
-    );
-    this.panelBody.appendChild(
-      this.slider('Distance from edge', style.verticalPct, 0, 45, 1, '%', (v) => live({ verticalPct: v })),
     );
 
     const actions = el('div', 'elf-panel-actions');
@@ -2895,6 +3360,7 @@ export class PlayerUI {
     head.appendChild(out);
     const input = el('input') as HTMLInputElement;
     input.type = 'range';
+    input.setAttribute('aria-label', label);
     input.min = String(min);
     input.max = String(max);
     input.step = String(step);
@@ -2915,6 +3381,7 @@ export class PlayerUI {
     const input = el('input') as HTMLInputElement;
     input.type = 'checkbox';
     input.checked = value;
+    input.setAttribute('aria-label', label);
     input.onchange = () => onChange(input.checked);
     sw.append(input, el('i'));
     row.appendChild(sw);
@@ -2975,14 +3442,80 @@ export class PlayerUI {
     return wrap;
   }
 
-  private color(label: string, value: string, onChange: (hex: string) => void) {
+  private color(
+    label: string,
+    value: string,
+    onChange: (hex: string) => void,
+    swatches: readonly { label: string; value: string }[] = SUBTITLE_COLOR_SWATCHES,
+  ) {
     const row = el('div', 'elf-color-row');
-    row.appendChild(el('label', '', esc(label)));
-    const input = el('input') as HTMLInputElement;
+    row.appendChild(el('span', 'elf-color-label', esc(label)));
+    const palette = el('div', 'elf-color-swatches');
+    palette.setAttribute('role', 'group');
+    palette.setAttribute('aria-label', `${label} color choices`);
+
+    const normalize = (hex: string) => /^#[0-9a-f]{6}$/i.test(hex) ? hex.toLowerCase() : '#ffffff';
+    const selectedColor = normalize(value);
+    const presetButtons: { button: HTMLButtonElement; color: string }[] = [];
+    for (const swatch of swatches) {
+      const color = normalize(swatch.value);
+      const button = el('button', 'elf-color-swatch') as HTMLButtonElement;
+      button.type = 'button';
+      button.style.setProperty('--elf-swatch-color', color);
+      button.title = `${label}: ${swatch.label}`;
+      button.setAttribute('aria-label', `${label}: ${swatch.label}`);
+      button.setAttribute('aria-pressed', String(color === selectedColor));
+      button.dataset.selected = String(color === selectedColor);
+      button.onclick = () => {
+        setSelected(color);
+        onChange(color);
+      };
+      presetButtons.push({ button, color });
+      palette.appendChild(button);
+    }
+
+    const customWrap = el('span', 'elf-color-custom-wrap');
+    const customButton = el('button', 'elf-color-custom') as HTMLButtonElement;
+    customButton.type = 'button';
+    customButton.innerHTML = '<span aria-hidden="true">+</span>';
+    customButton.title = `${label}: Choose a custom color`;
+    customWrap.appendChild(customButton);
+    const input = el('input', 'elf-color-custom-input') as HTMLInputElement;
     input.type = 'color';
-    input.value = value;
-    input.oninput = () => onChange(input.value);
-    row.appendChild(input);
+    input.value = selectedColor;
+    input.tabIndex = -1;
+    input.setAttribute('aria-hidden', 'true');
+    customWrap.appendChild(input);
+    palette.appendChild(customWrap);
+
+    const setSelected = (rawColor: string) => {
+      const color = normalize(rawColor);
+      const isPreset = presetButtons.some((item) => item.color === color);
+      for (const item of presetButtons) {
+        const selected = item.color === color;
+        item.button.dataset.selected = String(selected);
+        item.button.setAttribute('aria-pressed', String(selected));
+      }
+      customButton.dataset.selected = String(!isPreset);
+      customButton.setAttribute('aria-pressed', String(!isPreset));
+      customButton.setAttribute('aria-label', `${label}: Custom color ${color.toUpperCase()}`);
+      input.value = color;
+    };
+    customButton.onclick = () => {
+      try {
+        const pickerInput = input as HTMLInputElement & { showPicker?: () => void };
+        if (typeof pickerInput.showPicker === 'function') pickerInput.showPicker();
+        else input.click();
+      } catch {
+        input.click();
+      }
+    };
+    input.oninput = () => {
+      setSelected(input.value);
+      onChange(input.value);
+    };
+    setSelected(selectedColor);
+    row.appendChild(palette);
     return row;
   }
 
@@ -3260,7 +3793,16 @@ export class PlayerUI {
   }
 
   destroy(): void {
-    cancelAnimationFrame(this.raf);
+    clearTimeout(this.playbackUiTimer);
+    this.playbackUiTimer = 0;
+    for (const { event, listener } of this.playbackUiListeners) {
+      this.player.video.removeEventListener(event, listener);
+    }
+    this.playbackUiListeners = [];
+    if (this.playbackUiVisibilityListener) {
+      document.removeEventListener('visibilitychange', this.playbackUiVisibilityListener);
+      this.playbackUiVisibilityListener = null;
+    }
     clearTimeout(this.hideTimer);
     clearTimeout(this.pauseIdleTimer);
     clearTimeout(this.startWindowTimer);

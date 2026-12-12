@@ -93,8 +93,8 @@ export function parseCitadelRow(row, rank, now = Date.now()) {
 }
 /**
  * Pick every safe candidate from the bounded API payload. Duplicate renditions
- * with conflicting language labels are kept once as unknown so their own manifest
- * can establish the truth; no candidate is lost just because labels disagree.
+ * with conflicting language labels are kept once with separate report fields so
+ * they can remain useful source choices while their own manifest establishes truth.
  */
 export function citadelCandidates(body, now = Date.now()) {
     if (!body || typeof body !== 'object' || Array.isArray(body))
@@ -123,15 +123,23 @@ export function citadelCandidates(body, now = Date.now()) {
     }
     const kept = [];
     for (const [renditionKey, group] of byRendition) {
-        const languages = new Set(group.map(row => row.lang).filter(lang => lang !== 'und'));
-        const languageCode = languages.size === 1 ? [...languages][0] : 'und';
+        const languages = [...new Set(group.map(row => row.lang).filter(lang => lang !== 'und'))];
+        const languageCode = languages.length === 1 ? languages[0] : 'und';
         const row = group.find(item => item.lang === languageCode) ?? group[0];
         const candidate = {
             ...row.candidate,
             key: `${renditionKey}:${languageCode}`,
             fingerprint: `${renditionKey}:${languageCode}:${row.candidate.quality}`,
         };
-        if (languageCode === 'und') {
+        if (languages.length > 1) {
+            // Conflicting catalogue rows can be useful source-level choices, but
+            // they do not prove that this URL carries multiple manifest tracks.
+            // Preserve the reports separately so liveness can inspect the one
+            // rendition and replace them with measured evidence when available.
+            candidate.claimedAudioLangs = languages;
+            delete candidate.claimedAudioLang;
+            delete candidate.audioLabel;
+        } else if (languageCode === 'und') {
             delete candidate.claimedAudioLang;
             delete candidate.audioLabel;
         } else {
@@ -180,7 +188,8 @@ export function citadelCandidatesDetailed(body, now = Date.now()) {
         unlabelledRows: parsedRows.filter(row => row.lang === 'und').length,
         duplicateRows: parsedRows.length - candidates.length,
         conflictingLanguageRenditions: [...renditionLanguages.values()].filter(languages => languages.size > 1).length,
-        unknownLanguageCandidates: candidates.filter(candidate => !candidate.claimedAudioLang).length,
+        unknownLanguageCandidates: candidates.filter(candidate =>
+            !candidate.claimedAudioLang && !(candidate.claimedAudioLangs?.length)).length,
         rowsBeyondFormerCap: Math.max(0, rows.length - 40),
         candidatesAddedBeyondFormerCap: candidates.filter(candidate => !firstFortyKeys.has(candidate.key)).length,
         languages: [...new Set(parsedRows.map(row => row.lang).filter(lang => lang !== 'und'))],

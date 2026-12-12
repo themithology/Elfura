@@ -47,7 +47,45 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
-      - run: npm run test:zip
+      # Keep this sequence in sync with package.json's test:zip script. Separate steps expose the exact failing contract in the Actions API even when raw logs cannot be downloaded.
+      - name: Build Pterodactyl bundle
+        run: npm run build:pterodactyl
+      - name: ZIP contract — playback analytics
+        run: node --experimental-strip-types backend/test/playback-analytics.mjs
+      - name: ZIP contract — Dumb Broker
+        run: node backend/test/dumb-broker.mjs
+      - name: ZIP contract — public upstream fetch
+        run: node backend/test/public-upstream-fetch.mjs
+      - name: ZIP contract — approved sources
+        run: node backend/test/approved-source-contract.mjs
+      - name: ZIP contract — MultiMovies identity and candidate safety
+        run: node scripts/run-ci-fixture.mjs backend/test/multimovies-source-contract.mjs
+      - name: ZIP contract — MultiMovies research utilities
+        run: node backend/test/multimovies-research-utils.mjs
+      - name: ZIP contract — language labels
+        run: node backend/test/language-label-extraction.mjs
+      - name: ZIP contract — audio evidence provenance
+        run: node backend/test/audio-evidence-provenance.mjs
+      - name: ZIP contract — Nxsha lane accounting
+        run: node backend/test/nxsha-lane-accounting.mjs
+      - name: ZIP contract — Source 3 language recovery
+        run: node backend/test/source3-language-recovery.mjs
+      - name: ZIP contract — Nxsha Referer fallback
+        run: node backend/test/nxsha-referer-fallback.mjs
+      - name: ZIP contract — AnimeSalt source contract
+        run: node backend/test/animesalt-source-contract.mjs
+      - name: ZIP contract — single-language source
+        run: node backend/test/solo-language-source.mjs
+      - name: ZIP contract — Vidly restricted-origin HLS
+        run: node backend/test/vidly-restricted-origin.mjs
+      - name: ZIP contract — Roxy operator fixtures
+        run: node backend/test/roxy.mjs
+      - name: ZIP contract — resolver balance integration
+        run: node backend/test/resolver-balance-integration.mjs
+      - name: ZIP contract — startup budget
+        run: node backend/test/startup-budget.mjs
+      - name: ZIP contract — deployment archive smoke test
+        run: python3 scripts/test-pterodactyl-zip.py
       - run: npm test
       - run: node backend/test/resolver-balance.mjs
       - run: node backend/test/resolver-balance-integration.mjs

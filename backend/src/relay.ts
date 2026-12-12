@@ -15,6 +15,7 @@
  */
 
 import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pipeline } from 'node:stream/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -27,10 +28,11 @@ import {
   openStreamTicket,
   sealStreamTicket,
   setCloudflareCache,
+  verifyStreamTicketBinding,
 } from './security.js';
 import { restrictedFetchWithRedirects } from './restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './sources/lang.js';
-import { isImageContentType, isPng, unwrapPngTransportStream } from './sources/media-sniff.js';
+import { isImageContentType, isPng, sniffMediaBytes, unwrapPngTransportStream } from './sources/media-sniff.js';
 import { PolicyCache } from './memory-policy.js';
 
 const DEFAULT_RELAY_UA =
@@ -328,12 +330,92 @@ export function normalizeManifestUriReference(rawRef: string): string {
   return rawRef.trim().replace(/\\([/_])/g, '$1');
 }
 
+function hlsAttribute(line: string, name: string): string | undefined {
+  const colon = line.indexOf(':');
+  if (colon < 0) return undefined;
+  const wanted = name.toUpperCase();
+  let cursor = colon + 1;
+  while (cursor < line.length) {
+    while (cursor < line.length && (line[cursor] === ',' || line[cursor].trim() === '')) cursor++;
+    const keyStart = cursor;
+    while (cursor < line.length && /[A-Za-z0-9-]/.test(line[cursor])) cursor++;
+    if (cursor === keyStart) {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    const key = line.slice(keyStart, cursor).toUpperCase();
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    if (line[cursor] !== '=') {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    cursor++;
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    let value = '';
+    const quote = line[cursor] === '"' || line[cursor] === "'" ? line[cursor] : '';
+    if (quote) {
+      cursor++;
+      while (cursor < line.length && line[cursor] !== quote) value += line[cursor++];
+      if (line[cursor] === quote) cursor++;
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+    } else {
+      const valueStart = cursor;
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      value = line.slice(valueStart, cursor).trim();
+    }
+    if (key === wanted) return value;
+  }
+  return undefined;
+}
+
+function isHlsMediaType(line: string, type: string): boolean {
+  return line.trimStart().toUpperCase().startsWith('#EXT-X-MEDIA:') &&
+    hlsAttribute(line, 'TYPE')?.toUpperCase() === type;
+}
+
+function replaceHlsAttribute(line: string, name: string, value: string): string {
+  const colon = line.indexOf(':');
+  if (colon < 0) return line;
+  const wanted = name.toUpperCase();
+  let cursor = colon + 1;
+  while (cursor < line.length) {
+    while (cursor < line.length && (line[cursor] === ',' || line[cursor].trim() === '')) cursor++;
+    const keyStart = cursor;
+    while (cursor < line.length && /[A-Za-z0-9-]/.test(line[cursor])) cursor++;
+    if (cursor === keyStart) {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    const key = line.slice(keyStart, cursor).toUpperCase();
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    if (line[cursor] !== '=') {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    cursor++;
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    const valueStart = cursor;
+    const quote = line[cursor] === '"' || line[cursor] === "'" ? line[cursor] : '';
+    if (quote) {
+      cursor++;
+      while (cursor < line.length && line[cursor] !== quote) cursor++;
+      if (line[cursor] === quote) cursor++;
+    } else {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      while (cursor > valueStart && line[cursor - 1].trim() === '') cursor--;
+    }
+    if (key === wanted) return `${line.slice(0, valueStart)}"${value}"${line.slice(cursor)}`;
+    while (cursor < line.length && line[cursor] !== ',') cursor++;
+  }
+  return `${line},${name}="${value}"`;
+}
+
 function inferChildKind(tagLine: string, resolvedUrl: string, expectVariantPlaylist: boolean): 'm' | 's' | 'a' | 'k' {
   if (expectVariantPlaylist) return 'm';
   if (/^#EXT-X-KEY:/i.test(tagLine)) return 'k';
   if (/^#EXT-X-I-FRAME-STREAM-INF/i.test(tagLine)) return 'm';
   if (/^#EXT-X-MEDIA:/i.test(tagLine)) {
-    if (/TYPE=SUBTITLES/i.test(tagLine) && /\.(?:vtt|srt|ass|ssa)(?:[?#]|$)/i.test(resolvedUrl)) return 's';
+    if (isHlsMediaType(tagLine, 'SUBTITLES') && /\.(?:vtt|srt|ass|ssa)(?:[?#]|$)/i.test(resolvedUrl)) return 's';
     return 'm';
   }
   if (/\.m3u8(?:[?#]|$)/i.test(resolvedUrl) || /[?&](?:m=1|p=)(?:&|$|[^&])/.test(resolvedUrl)) {
@@ -344,38 +426,52 @@ function inferChildKind(tagLine: string, resolvedUrl: string, expectVariantPlayl
   return 'a';
 }
 
-export function extractManifestAudioLangs(manifestText: string): string[] {
-  const out: string[] = [];
+export interface ManifestAudioRendition {
+  language?: string;
+  name?: string;
+  uri?: string;
+  default: boolean;
+}
+
+/** Parse each HLS audio rendition once, including quoted/whitespace-tolerant attributes. */
+export function extractManifestAudioRenditions(manifestText: string): ManifestAudioRendition[] {
+  const tracks: ManifestAudioRendition[] = [];
   for (const rawLine of manifestText.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
-    if (!/^#EXT-X-MEDIA:/i.test(trimmed) || !/TYPE=AUDIO\b/i.test(trimmed)) continue;
-    const langMatch = trimmed.match(/LANGUAGE=(?:"([^"]+)"|([^,\s]+))/i);
-    const rawLang = (langMatch?.[1] ?? langMatch?.[2] ?? '')
-      .trim()
-      .replace(/[.\-_]*\[[^\]]*\]/g, '');
-    const nameMatch = trimmed.match(/NAME="([^"]*)"/i);
-    const rawName = (nameMatch?.[1] ?? '').trim();
-    const unnumberedName = rawName.replace(/^\d+\s*[.)\-:]\s*/, '').trim();
+    if (!isHlsMediaType(trimmed, 'AUDIO')) continue;
+    const rawLang = hlsAttribute(trimmed, 'LANGUAGE') ?? '';
+    const name = hlsAttribute(trimmed, 'NAME')?.trim() ?? '';
     const languageCodes = extractLanguageCodes(rawLang);
-    const nameCodes = extractLanguageCodes(unnumberedName);
-    const code = languageCodes.length === 1 ? languageCodes[0] : nameCodes.length === 1 ? nameCodes[0] : null;
-    if (code && !out.includes(code)) out.push(code);
+    const nameCodes = extractLanguageCodes(name);
+    const language = languageCodes.length === 1 ? languageCodes[0] : nameCodes.length === 1 ? nameCodes[0] : undefined;
+    const uri = hlsAttribute(trimmed, 'URI')?.trim() || undefined;
+    tracks.push({
+      ...(language ? { language } : {}),
+      ...(name ? { name } : {}),
+      ...(uri ? { uri } : {}),
+      default: hlsAttribute(trimmed, 'DEFAULT')?.toUpperCase() === 'YES',
+    });
   }
-  return out;
+  return tracks;
+}
+
+export function extractManifestAudioLangs(manifestText: string): string[] {
+  return [...new Set(extractManifestAudioRenditions(manifestText)
+    .map(track => track.language)
+    .filter((language): language is string => !!language))];
 }
 
 function sanitizeExtXMediaLines(lines: string[], hintAudioLang?: string): string[] {
-  // First pass: check which AUDIO GROUP-IDs already have a DEFAULT=YES track + count total AUDIO renditions
+  // First pass: check which AUDIO GROUP-IDs already have a DEFAULT=YES track + count total AUDIO renditions.
   const audioGroupHasDefault = new Map<string, boolean>();
   let totalAudioTracks = 0;
   for (const rawLine of lines) {
     const t = rawLine.trim();
-    if (!/^#EXT-X-MEDIA:/i.test(t) || !/TYPE=AUDIO\b/i.test(t)) continue;
+    if (!isHlsMediaType(t, 'AUDIO')) continue;
     totalAudioTracks++;
-    const gMatch = t.match(/GROUP-ID="([^"]+)"/i);
-    const gid = gMatch?.[1] ?? 'default';
+    const gid = hlsAttribute(t, 'GROUP-ID') ?? 'default';
     if (!audioGroupHasDefault.has(gid)) audioGroupHasDefault.set(gid, false);
-    if (/DEFAULT=YES\b/i.test(t)) audioGroupHasDefault.set(gid, true);
+    if (hlsAttribute(t, 'DEFAULT')?.toUpperCase() === 'YES') audioGroupHasDefault.set(gid, true);
   }
 
   const singleTrackHint =
@@ -388,39 +484,32 @@ function sanitizeExtXMediaLines(lines: string[], hintAudioLang?: string): string
 
   return lines.map((line) => {
     const trimmed = line.trim();
-    if (!/^#EXT-X-MEDIA:/i.test(trimmed)) return line;
-    const isAudio = /TYPE=AUDIO\b/i.test(trimmed);
-    const isSubs = /TYPE=SUBTITLES\b/i.test(trimmed);
+    if (!trimmed.toUpperCase().startsWith('#EXT-X-MEDIA:')) return line;
+    const isAudio = hlsAttribute(trimmed, 'TYPE')?.toUpperCase() === 'AUDIO';
+    const isSubs = hlsAttribute(trimmed, 'TYPE')?.toUpperCase() === 'SUBTITLES';
     if (!isAudio && !isSubs) return line;
 
-    const groupMatch = trimmed.match(/GROUP-ID="([^"]+)"/i);
-    const groupId = groupMatch?.[1] ?? 'default';
-    const langMatch = trimmed.match(/LANGUAGE=(?:"([^"]+)"|([^,\s]+))/i);
-    const rawLang = (langMatch?.[1] ?? langMatch?.[2] ?? '')
-      .trim()
-      .replace(/[.\-_]*\[[^\]]*\]/g, '');
-    const nameMatch = trimmed.match(/NAME="([^"]*)"/i);
-    const rawName = (nameMatch?.[1] ?? '').trim();
-    const unnumberedName = rawName.replace(/^\d+\s*[.)\-:]\s*/, '').trim();
-
+    const groupId = hlsAttribute(trimmed, 'GROUP-ID') ?? 'default';
+    const rawLang = hlsAttribute(trimmed, 'LANGUAGE') ?? '';
+    const rawName = hlsAttribute(trimmed, 'NAME')?.trim() ?? '';
     const languageCodes = extractLanguageCodes(rawLang);
-    const nameCodes = extractLanguageCodes(unnumberedName);
+    const nameCodes = extractLanguageCodes(rawName);
     const detectedCode = languageCodes.length === 1 ? languageCodes[0] : nameCodes.length === 1 ? nameCodes[0] : null;
-    let norm = detectedCode ? normalizeLang(detectedCode) : normalizeLang(rawLang || unnumberedName, unnumberedName);
+    let norm = detectedCode ? normalizeLang(detectedCode) : normalizeLang(rawLang || rawName, rawName);
     if (isAudio && norm.code === 'und' && singleTrackHint && singleTrackHint.code !== 'und') {
       norm = singleTrackHint;
     }
 
-    // Preserve meaningful subtitle qualifiers like Forced / SDH / CC
+    // Preserve meaningful subtitle qualifiers like Forced / SDH / CC.
     let qualifier = '';
-    if (/\bforced\b/i.test(rawName) || /FORCED=YES\b/i.test(trimmed)) qualifier = ' (Forced)';
+    if (/\bforced\b/i.test(rawName) || hlsAttribute(trimmed, 'FORCED')?.toUpperCase() === 'YES') qualifier = ' (Forced)';
     else if (/\bsdh\b|\bcc\b|\[cc\]/i.test(rawName)) qualifier = ' (SDH)';
 
     const baseCleanName =
       norm.code !== 'und'
         ? `${norm.label}${qualifier}`
-        : unnumberedName && !UPSTREAM_TRACK_WATERMARK_RE.test(unnumberedName)
-          ? unnumberedName
+        : rawName && !UPSTREAM_TRACK_WATERMARK_RE.test(rawName)
+          ? rawName
           : isAudio
             ? 'Original'
             : 'Subtitles';
@@ -431,32 +520,18 @@ function sanitizeExtXMediaLines(lines: string[], hintAudioLang?: string): string
     const finalName = nextIdx > 1 ? `${baseCleanName} #${nextIdx}` : baseCleanName;
 
     let updated = trimmed;
-
-    // Normalize LANGUAGE attribute to quoted canonical code (e.g. LANGUAGE=hin -> LANGUAGE="hi")
     if (norm.code && norm.code !== 'und') {
-      if (langMatch) {
-        updated = updated.replace(/LANGUAGE=(?:"[^"]*"|[^,\s]+)/i, `LANGUAGE="${norm.code}"`);
-      } else {
-        updated += `,LANGUAGE="${norm.code}"`;
-      }
+      updated = replaceHlsAttribute(updated, 'LANGUAGE', norm.code);
     }
-
-    // Replace watermark / inconsistent NAME with clean standardized label
     const safeName = finalName.replace(/"/g, '');
-    if (nameMatch) {
-      updated = updated.replace(/NAME="[^"]*"/i, `NAME="${safeName}"`);
-    } else {
-      updated += `,NAME="${safeName}"`;
-    }
+    updated = replaceHlsAttribute(updated, 'NAME', safeName);
 
     // Ensure every AUDIO group has at least one DEFAULT=YES track for browser compatibility.
     if (isAudio && !audioGroupHasDefault.get(groupId) && !promotedGroups.has(groupId)) {
       promotedGroups.add(groupId);
-      if (/DEFAULT=NO\b/i.test(updated)) {
-        updated = updated.replace(/DEFAULT=NO\b/i, 'DEFAULT=YES');
-      } else if (!/DEFAULT=/i.test(updated)) {
-        updated += ',DEFAULT=YES';
-      }
+      const defaultValue = hlsAttribute(updated, 'DEFAULT')?.toUpperCase();
+      if (defaultValue === 'NO') updated = replaceHlsAttribute(updated, 'DEFAULT', 'YES');
+      else if (defaultValue === undefined) updated += ',DEFAULT=YES';
     }
 
     return updated;
@@ -488,7 +563,8 @@ export interface RewriteManifestOptions {
   restrictedOrigin?: string;
   /** Do not extend the lifetime of restricted child tickets. */
   restrictedExpiry?: number;
-  /** Private signed-ticket context for refreshing this provider's HLS paths. */
+  /** Viewer fingerprint copied into every child ticket; disables direct CDN offload. */
+  viewerBinding?: string;
   /** Plain-data allowlist of CDN origin buckets whose anonymous binary segments may be served direct. */
   allowedOffloadBuckets?: string[];
   /** Whether offloaded segment URLs must be https (defaults to true; mirrors relayOpts.requireHttpsOffload). */
@@ -518,6 +594,7 @@ export interface RewriteHlsCoreOptions {
   forceProxy?: boolean;
   restrictedOrigin?: string;
   restrictedExpiry?: number;
+  viewerBinding?: string;
   allowedOffloadBuckets?: string[];
   offloadRequireHttps?: boolean;
   /** Test-only escape hatch mirrored from NODE_ENV/ELFURA_ALLOW_HTTP_OFFLOAD_TEST at call time. */
@@ -528,7 +605,7 @@ export interface RewriteHlsCoreOptions {
 
 /** Viewer may fetch this anonymous binary segment directly from the CDN bucket. */
 function offloadSegmentAllowed(absUrl: string, options: RewriteManifestOptions | undefined): boolean {
-  if (!options || options.forceProxy) return false;
+  if (!options || options.forceProxy || options.viewerBinding !== undefined) return false;
   const buckets = options.allowedOffloadBuckets;
   if (!buckets || buckets.length === 0) return false;
   if (!isAnonymousSegmentUrl(absUrl, options.offloadRequireHttps)) return false;
@@ -571,6 +648,7 @@ export function rewriteHlsCore(
       u: abs,
       ...(childHeaders ? { h: childHeaders } : {}),
       k: kind,
+      ...(options?.viewerBinding !== undefined ? { vb: options.viewerBinding } : {}),
       ...(options?.restrictedOrigin ? { ro: options.restrictedOrigin, exp: options.restrictedExpiry } : {}),
       ...(options?.forceProxy && kind === 'm' ? { fp: 1 } : {}),
     });
@@ -640,6 +718,8 @@ interface NativeFastRelay {
     streamPath: string,
     options: RewriteHlsCoreOptions | null,
   ): string;
+  /** Old deployment binaries omit this capability and must use the safe TS fallback. */
+  supportsViewerBinding?: () => boolean;
 }
 
 let nativeFastRelay: NativeFastRelay | null = null;
@@ -653,11 +733,12 @@ try {
 
 export const coreOptionsFrom = (options?: RewriteManifestOptions): RewriteHlsCoreOptions | null => {
   if (!options) return null;
-  const { forceProxy, restrictedOrigin, restrictedExpiry, allowedOffloadBuckets, offloadRequireHttps } = options;
+  const { forceProxy, restrictedOrigin, restrictedExpiry, viewerBinding, allowedOffloadBuckets, offloadRequireHttps } = options;
   return {
     forceProxy,
     restrictedOrigin,
     restrictedExpiry,
+    viewerBinding,
     allowedOffloadBuckets,
     offloadRequireHttps,
     allowTestHttp:
@@ -688,7 +769,7 @@ export function prepareHlsManifestLines(manifestText: string, hintAudioLang?: st
   // Provider subtitle renditions must never be offered or fetched. Subtitle
   // tracks are supplied exclusively by OpenSubtitles at the registry layer.
   const noProviderSubs = dedupedHeaderLines
-    .filter(line => !/^\s*#EXT-X-MEDIA:.*\bTYPE=SUBTITLES\b/i.test(line))
+    .filter(line => !isHlsMediaType(line, 'SUBTITLES'))
     .map(line => /^\s*#EXT-X-(?:I-FRAME-)?STREAM-INF:/i.test(line)
       ? line.replace(/,SUBTITLES=(?:"[^"]*"|[^,]*)/gi, '').replace(/(:)SUBTITLES=(?:"[^"]*"|[^,]*),?/i, '$1')
       : line);
@@ -706,7 +787,7 @@ export function rewriteHlsManifest(
 ): string {
   const lines = prepareHlsManifestLines(manifestText, hintAudioLang);
 
-  if (nativeFastRelay) {
+  if (nativeFastRelay && (options?.viewerBinding === undefined || nativeFastRelay.supportsViewerBinding?.() === true)) {
     try {
       return nativeFastRelay.rewriteHlsCore(
         lines,
@@ -756,6 +837,7 @@ function sealDashTemplateUrl(
   secret: Buffer,
   streamPath: string,
   manifestUrl: string,
+  viewerBinding?: string,
 ): string {
   const abs = new URL(xmlUnescape(rawTemplate), baseUrl).toString();
   if (!isSafeUpstreamUrl(abs)) throw new Error('unsafe DASH template');
@@ -764,6 +846,7 @@ function sealDashTemplateUrl(
     u: abs,
     ...(childHeaders ? { h: childHeaders } : {}),
     k: 'a',
+    ...(viewerBinding !== undefined ? { vb: viewerBinding } : {}),
   });
   const params = [`t=${encodeURIComponent(ticket)}`];
   for (const token of DASH_TEMPLATE_PARAMS) {
@@ -819,6 +902,7 @@ export function rewriteDashManifest(
       u: abs,
       ...(childHeaders ? { h: childHeaders } : {}),
       k: 'a',
+      ...(options?.viewerBinding !== undefined ? { vb: options.viewerBinding } : {}),
     });
     return `${streamPath}?t=${encodeURIComponent(ticket)}`;
   };
@@ -861,7 +945,7 @@ export function rewriteDashManifest(
         rewritten = rewritten.replace(attrPattern, (whole, prefix: string, quote: string, raw: string) => {
           try {
             const value = dynamic
-              ? sealDashTemplateUrl(raw, frame.base, headers, secret, streamPath, baseUrl)
+              ? sealDashTemplateUrl(raw, frame.base, headers, secret, streamPath, baseUrl, options?.viewerBinding)
               : staticUrl(raw, frame.base);
             return `${prefix}${quote}${xmlAttributeEscape(value)}${quote}`;
           } catch {
@@ -1021,6 +1105,36 @@ function setCachedManifest(key: string, entry: Omit<CachedUpstreamManifest, 'exp
   });
 }
 
+const MAX_ASSET_REFERER_FALLBACK_ENTRIES = 256;
+const ASSET_REFERER_FALLBACK_TTL_MS = 120_000;
+interface CachedAssetRefererFallback { expiresAt: number; referer: string }
+const assetRefererFallbackCache = new PolicyCache<CachedAssetRefererFallback>(MAX_ASSET_REFERER_FALLBACK_ENTRIES);
+
+function assetRefererFallbackKey(ticket: StreamTicketPayload, fallbackReferer: string): string {
+  return createHash('sha256')
+    .update(ticket.u).update('\0')
+    .update(JSON.stringify(ticket.h ?? {})).update('\0')
+    .update(fallbackReferer)
+    .digest('hex');
+}
+
+function cachedAssetRefererFallback(key: string): string | null {
+  const hit = assetRefererFallbackCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    assetRefererFallbackCache.delete(key);
+    return null;
+  }
+  assetRefererFallbackCache.delete(key);
+  assetRefererFallbackCache.set(key, hit);
+  return hit.referer;
+}
+
+function rememberAssetRefererFallback(key: string, referer: string, ticketExpiry: number): void {
+  const expiresAt = Math.min(Date.now() + ASSET_REFERER_FALLBACK_TTL_MS, ticketExpiry * 1000);
+  if (expiresAt > Date.now()) assetRefererFallbackCache.set(key, { expiresAt, referer });
+}
+
 export function buildManifestCacheKey(url: string, headers?: Record<string, string>): string {
   return `${url}|${JSON.stringify(headers ?? {})}`;
 }
@@ -1031,6 +1145,17 @@ export function seedManifestRamCache(
   entry: Omit<CachedUpstreamManifest, 'expiresAt'>,
 ): void {
   setCachedManifest(buildManifestCacheKey(url, headers), entry);
+}
+
+type RelayCachePolicy = 'no-store' | 'manifest' | 'segment' | 'subtitle' | 'immutable';
+
+/** Viewer-bound relay responses must not be served from a CDN cache before the origin can re-check the binding. */
+function setRelayResponseCache(
+  res: ServerResponse,
+  policy: RelayCachePolicy,
+  viewerBinding?: string,
+): void {
+  setCloudflareCache(res, viewerBinding !== undefined ? 'no-store' : policy);
 }
 
 async function sendRewrittenManifest(
@@ -1048,12 +1173,14 @@ async function sendRewrittenManifest(
     requireHttpsOffload: boolean;
     restrictedOrigin?: string;
     restrictedExpiry?: number;
+    viewerBinding?: string;
     },
 ): Promise<void> {
   const allowedBuckets = new Set<string>();
   if (
     relayOpts.relayMode === 'hybrid' &&
     !relayOpts.forceProxy &&
+    relayOpts.viewerBinding === undefined &&
     !hasSessionBoundAuthHeaders(ticketHeaders)
   ) {
     const samples = collectSampleSegmentUrls(kind, bodyText, finalUrl);
@@ -1076,6 +1203,7 @@ async function sendRewrittenManifest(
     forceProxy: relayOpts.forceProxy,
     restrictedOrigin: relayOpts.restrictedOrigin,
     restrictedExpiry: relayOpts.restrictedExpiry,
+    viewerBinding: relayOpts.viewerBinding,
     ...(allowedBuckets.size > 0
       ? {
           allowedOffloadBuckets: [...allowedBuckets],
@@ -1097,7 +1225,7 @@ async function sendRewrittenManifest(
         )
       : rewriteDashManifest(bodyText, finalUrl, ticketHeaders, secret, streamPath, rewriteOptions);
   const buf = Buffer.from(rewritten, 'utf8');
-  setCloudflareCache(res, 'manifest');
+  setRelayResponseCache(res, 'manifest', relayOpts.viewerBinding);
   res.writeHead(200, {
     'Content-Type':
       kind === 'hls'
@@ -1120,6 +1248,8 @@ export async function handleStreamRelay(
     relayMode?: 'hybrid' | 'full';
     forceProxy?: boolean;
     requireHttpsOffload?: boolean;
+    /** Reject unbound legacy tickets; bound tickets are always checked even when false. */
+    requireViewerBinding?: boolean;
   },
 ): Promise<void> {
   applyCorsHeaders(res, opts.allowOrigin);
@@ -1127,15 +1257,21 @@ export async function handleStreamRelay(
   const openedTicket = openStreamTicket(opts.secret, opts.ticketParam);
   const requestParams = new URL(req.url || '/', 'http://relay.invalid').searchParams;
   const ticket = openedTicket ? materializeDashTicket(openedTicket, requestParams) : null;
-  if (!ticket) {
+  const hasViewerBinding = Boolean(ticket && Object.prototype.hasOwnProperty.call(ticket, 'vb'));
+  const viewerBindingValid = hasViewerBinding
+    ? verifyStreamTicketBinding(opts.secret, req, typeof ticket?.vb === 'string' ? ticket.vb : undefined)
+    : !opts.requireViewerBinding;
+  if (!ticket || !viewerBindingValid) {
     setCloudflareCache(res, 'no-store');
     res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ ok: false, error: 'invalid or expired stream ticket' }));
     return;
   }
 
+  const setResponseCache = (policy: RelayCachePolicy) => setRelayResponseCache(res, policy, ticket.vb);
+
   if (!isSafeUpstreamUrl(ticket.u) || (ticket.ro !== undefined && !matchesRestrictedOrigin(ticket.u, ticket.ro))) {
-    setCloudflareCache(res, 'no-store');
+    setResponseCache('no-store');
     res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ ok: false, error: 'disallowed upstream target' }));
     return;
@@ -1143,32 +1279,48 @@ export async function handleStreamRelay(
 
   const streamPath = opts.streamPath || '/api/v1/stream';
   const relayMode = opts.relayMode ?? 'hybrid';
-  const forceProxy = relayMode === 'full' || !!opts.forceProxy || ticket.fp === 1 || ticket.ro !== undefined;
+  // Viewer-bound sessions must keep every HLS/DASH child request on this
+  // server so each request gets checked; otherwise an anonymous offloaded
+  // segment would bypass the ticket binding entirely.
+  const forceProxy = relayMode === 'full' || !!opts.forceProxy || ticket.fp === 1 || ticket.ro !== undefined || Boolean(ticket.vb);
   const requireHttpsOffload = opts.requireHttpsOffload ?? true;
 
   const cacheManifest = req.method === 'GET' && ticket.k === 'm' && !req.headers.range;
   const baseManifestCacheKey = cacheManifest ? buildManifestCacheKey(ticket.u, ticket.h) : '';
-  const fallbackReferer = !ticket.ro && ticket.k === 'm' ? safeFallbackReferer(ticket.rf) : null;
+  // HLS manifests retain the existing provider-site Referer retry. Source 3
+  // MP4 candidates can also carry this encrypted marker when a bare range is
+  // refused; child assets inherit a working header rather than another marker.
+  const fallbackReferer = !ticket.ro && (ticket.k === 'm' || ticket.k === 'a')
+    ? safeFallbackReferer(ticket.rf)
+    : null;
   const fallbackTicketHeaders = fallbackReferer
     ? headerReferer(ticket.h) === fallbackReferer
       ? (ticket.h ?? {})
       : withReferer(ticket.h ?? {}, fallbackReferer)
     : undefined;
+  const assetFallbackKey = ticket.k === 'a' && fallbackReferer
+    ? assetRefererFallbackKey(ticket, fallbackReferer)
+    : null;
+  const learnedAssetReferer = assetFallbackKey ? cachedAssetRefererFallback(assetFallbackKey) : null;
+  const initialTicketHeaders = learnedAssetReferer
+    ? withReferer(ticket.h ?? {}, learnedAssetReferer)
+    : ticket.h;
   const manifestRelayOpts = {
     relayMode,
     // Keep children and segments on the relay whenever the fallback Referer is
     // active; direct CDN offload cannot attach the server-side site header.
-    forceProxy: forceProxy || (!!fallbackReferer && headerReferer(ticket.h) === fallbackReferer),
+    forceProxy: forceProxy || (!!fallbackReferer && headerReferer(initialTicketHeaders) === fallbackReferer),
     requireHttpsOffload,
     restrictedOrigin: ticket.ro,
     restrictedExpiry: ticket.ro ? ticket.exp : undefined,
+    viewerBinding: ticket.vb,
   };
   const fallbackManifestCacheKey =
     cacheManifest && fallbackTicketHeaders
       ? buildManifestCacheKey(ticket.u, fallbackTicketHeaders)
       : '';
   let manifestCacheKey = baseManifestCacheKey;
-  let ticketHeaders = ticket.h;
+  let ticketHeaders = initialTicketHeaders;
 
   if (baseManifestCacheKey) {
     const cached = getCachedManifest(baseManifestCacheKey);
@@ -1216,7 +1368,7 @@ export async function handleStreamRelay(
   const upstreamHeaders: Record<string, string> = {
     'User-Agent': DEFAULT_RELAY_UA,
     Accept: defaultAccept,
-    ...(ticket.h ?? {}),
+    ...(initialTicketHeaders ?? {}),
   };
   if (typeof req.headers.range === 'string' && ticket.k !== 'm') {
     upstreamHeaders.Range = req.headers.range;
@@ -1250,7 +1402,7 @@ export async function handleStreamRelay(
     let upstreamRes = ticket.ro
       ? await restrictedFetchWithRedirects(ticket.u, upstreamInit, ticket.ro)
       : await fetch(ticket.u, upstreamInit);
-    const originalReferer = headerReferer(ticket.h);
+    const originalReferer = headerReferer(initialTicketHeaders);
     if (fallbackReferer && upstreamRes.status === 403 && originalReferer !== fallbackReferer) {
       await upstreamRes.body?.cancel().catch(() => {});
       const retryHeaders = withReferer(upstreamHeaders, fallbackReferer);
@@ -1260,19 +1412,22 @@ export async function handleStreamRelay(
         ticketHeaders = fallbackTicketHeaders;
         manifestCacheKey = fallbackManifestCacheKey || baseManifestCacheKey;
         manifestRelayOpts.forceProxy = true;
+        if (assetFallbackKey && (upstreamRes.status === 200 || upstreamRes.status === 206)) {
+          rememberAssetRefererFallback(assetFallbackKey, fallbackReferer, ticket.exp);
+        }
       }
     }
 
     const finalUrl = upstreamRes.url || ticket.u;
     if (!isSafeUpstreamUrl(finalUrl) || (ticket.ro && !matchesRestrictedOrigin(finalUrl, ticket.ro))) {
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'blocked unsafe redirect' }));
       return;
     }
 
     if (!upstreamRes.ok && upstreamRes.status !== 206) {
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502, {
         'Content-Type': 'application/json; charset=utf-8',
       });
@@ -1342,14 +1497,14 @@ export async function handleStreamRelay(
 
       // Reject dead soft-403 / HTML / invalid bodies on manifest tickets so they are never cached or fed to hls.js
       if (ticket.k === 'm' || /^<!doctype\s+html\b|^<html\b/i.test(trimmedLead) || !trimmedLead) {
-        setCloudflareCache(res, 'no-store');
+        setResponseCache('no-store');
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, error: 'invalid upstream manifest payload' }));
         return;
       }
 
       const fallbackBuf = Buffer.from(bodyText, 'utf8');
-      setCloudflareCache(res, ticket.k === 's' ? 'subtitle' : 'manifest');
+      setResponseCache(ticket.k === 's' ? 'subtitle' : 'manifest');
       res.writeHead(upstreamRes.status, {
         'Content-Type': upstreamRes.headers.get('content-type') || 'application/octet-stream',
         'Content-Length': String(fallbackBuf.byteLength),
@@ -1381,12 +1536,12 @@ export async function handleStreamRelay(
       }
       if (!transport) {
         await reader.cancel().catch(() => {});
-        setCloudflareCache(res, 'no-store');
+        setResponseCache('no-store');
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, error: 'upstream returned HTML instead of media segment' }));
         return;
       }
-      setCloudflareCache(res, 'segment');
+      setResponseCache('segment');
       const headers: Record<string, string> = { 'Content-Type': 'video/mp2t', 'X-Content-Type-Options': 'nosniff' };
       for (const name of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
         const value = upstreamRes.headers.get(name);
@@ -1414,7 +1569,7 @@ export async function handleStreamRelay(
       } catch {
         /* ignore */
       }
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'upstream returned HTML instead of media segment' }));
       return;
@@ -1447,7 +1602,7 @@ export async function handleStreamRelay(
           if (next.value) { chunks.push(next.value); size += next.value.length; }
         }
         if (!isPng(Buffer.concat(chunks))) {
-          setCloudflareCache(res, 'segment');
+          setResponseCache('segment');
           const headers: Record<string, string> = {
             'Content-Type': upstreamRes.headers.get('content-type') || 'application/octet-stream',
             'X-Content-Type-Options': 'nosniff',
@@ -1484,7 +1639,7 @@ export async function handleStreamRelay(
       if (original) {
         const payload = unwrapPngTransportStream(original, MAX_WRAPPED_SEGMENT_BYTES);
         if (payload) {
-          setCloudflareCache(res, 'segment');
+          setResponseCache('segment');
           res.writeHead(upstreamRes.status === 206 ? 206 : 200, {
             'Content-Type': 'video/mp2t',
             'Content-Length': String(payload.byteLength),
@@ -1495,7 +1650,7 @@ export async function handleStreamRelay(
         }
         // Not a wrapped stream: fall through with the bytes we already read so
         // the client still sees the upstream response untouched.
-        setCloudflareCache(res, 'segment');
+        setResponseCache('segment');
         res.writeHead(upstreamRes.status, {
           'Content-Type': upstreamRes.headers.get('content-type') || 'application/octet-stream',
           'Content-Length': String(original.byteLength),
@@ -1504,9 +1659,74 @@ export async function handleStreamRelay(
         res.end(original);
         return;
       }
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'wrapped segment exceeded the unwrap ceiling' }));
+      return;
+    }
+
+    // Nxsha can advertise an MP4 row whose CDN serves Matroska, WebM, or a
+    // generic MIME type. For a Source 3 MP4 ticket at byte zero, sniff a small
+    // prefix, correct confirmed ISO-BMFF/WebM types, and reject real Matroska
+    // instead of streaming a container Chromium cannot decode. Bytes and Range
+    // headers are otherwise preserved through a bounded streaming pass-through.
+    const source3ContainerMime = /^(?:video\/mp4|video\/mkv|video\/x-matroska|application\/mkv|application\/x-matroska|application\/matroska|application\/octet-stream)$/i.test(ct.split(';', 1)[0].trim());
+    const startsAtZero = !req.headers.range || /^bytes=0-/i.test(req.headers.range);
+    if (ticket.k === 'a' && fallbackReferer && req.method !== 'HEAD' && upstreamRes.body && source3ContainerMime && startsAtZero) {
+      const reader = upstreamRes.body.getReader();
+      const chunks: Uint8Array[] = [];
+      const sampleParts: Uint8Array[] = [];
+      let sampledBytes = 0;
+      let done = false;
+      while (sampledBytes < 4096 && !done) {
+        const next = await reader.read();
+        done = next.done;
+        if (!next.value) continue;
+        chunks.push(next.value);
+        const sample = next.value.subarray(0, Math.min(next.value.byteLength, 4096 - sampledBytes));
+        sampleParts.push(sample);
+        sampledBytes += sample.byteLength;
+      }
+      const mediaKind = sniffMediaBytes(Buffer.concat(sampleParts.map(part => Buffer.from(part)), sampledBytes));
+      const declaredMatroska = /^(?:video\/mkv|video\/x-matroska|application\/mkv|application\/x-matroska|application\/matroska)$/i
+        .test(ct.split(';', 1)[0].trim());
+      if (mediaKind === 'matroska' ||
+          (declaredMatroska && mediaKind !== 'mp4' && mediaKind !== 'webm')) {
+        await reader.cancel().catch(() => {});
+        setResponseCache('no-store');
+        res.writeHead(415, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(JSON.stringify({ ok: false, error: 'upstream container is not browser-playable' }));
+        return;
+      }
+      const outContentType = mediaKind === 'mp4'
+        ? 'video/mp4'
+        : mediaKind === 'webm'
+          ? 'video/webm'
+          : upstreamRes.headers.get('content-type') || 'application/octet-stream';
+      setResponseCache('segment');
+      const headers: Record<string, string> = {
+        'Content-Type': outContentType,
+        'X-Content-Type-Options': 'nosniff',
+      };
+      for (const name of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+        const value = upstreamRes.headers.get(name);
+        if (value) headers[name] = value;
+      }
+      res.writeHead(upstreamRes.status, headers);
+      const stream = Readable.from((async function* () {
+        try {
+          yield* chunks;
+          while (!done) {
+            const next = await reader.read();
+            done = next.done;
+            if (next.value) yield next.value;
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+      })());
+      await pipeline(stream, res);
       return;
     }
 
@@ -1519,7 +1739,7 @@ export async function handleStreamRelay(
       const subText = await readBoundedText(upstreamRes, MAX_MANIFEST_BYTES);
       const trimmedSub = subText.replace(/^\uFEFF/, '').trimStart();
       if (/^<!doctype\s+html\b|^<html\b/i.test(trimmedSub) || !trimmedSub) {
-        setCloudflareCache(res, 'no-store');
+        setResponseCache('no-store');
         res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: false, error: 'upstream returned HTML instead of subtitle track' }));
         return;
@@ -1531,7 +1751,7 @@ export async function handleStreamRelay(
         isVtt || /\.vtt(?:[?#]|$)/i.test(finalUrl)
           ? 'text/vtt; charset=utf-8'
           : 'text/plain; charset=utf-8';
-      setCloudflareCache(res, 'subtitle');
+      setResponseCache('subtitle');
       res.writeHead(200, {
         'Content-Type': subCt,
         'Content-Length': String(buf.byteLength),
@@ -1545,9 +1765,9 @@ export async function handleStreamRelay(
     if (ticket.k === 's') {
       if (/\.vtt(?:[?#]|$)/i.test(finalUrl)) outContentType = 'text/vtt; charset=utf-8';
       else if (/\.(?:srt|ass|ssa)(?:[?#]|$)/i.test(finalUrl)) outContentType = 'text/plain; charset=utf-8';
-      setCloudflareCache(res, 'subtitle');
+      setResponseCache('subtitle');
     } else {
-      setCloudflareCache(res, 'segment');
+      setResponseCache('segment');
     }
 
     const outHeaders: Record<string, string> = {
@@ -1573,7 +1793,7 @@ export async function handleStreamRelay(
       console.warn('[elfura-restricted-relay]', String(e?.name ?? 'Error').replace(/[^\w-]/g, '').slice(0,40), String(e?.code ?? e?.cause?.code ?? '').replace(/[^\w-]/g, '').slice(0,40), ticket.k ?? '', abortController.signal.aborted ? 'client-abort' : 'upstream-timeout');
     }
     if (!res.headersSent) {
-      setCloudflareCache(res, 'no-store');
+      setResponseCache('no-store');
       res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ok: false, error: 'stream relay interrupted' }));
     } else if (!res.writableEnded) {

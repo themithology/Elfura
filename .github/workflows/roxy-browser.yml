@@ -1,5 +1,6 @@
 name: Roxy dashboard browser test
 on:
+  workflow_dispatch:
   push:
     paths:
       - 'backend/src/**'
@@ -20,7 +21,35 @@ jobs:
           node-version: '22'
       - run: npm ci
       - run: npm run build
-      - name: Run source and operator fixtures
-        run: npm run test:active-sources
+      # Keep this list in sync with package.json's test:active-sources script.
+      # One test per step makes failures identifiable without the combined npm log.
+      - name: Build backend for source and operator fixtures
+        run: npm run build:backend
+      - name: Source fixture — playback analytics
+        run: node --experimental-strip-types backend/test/playback-analytics.mjs
+      - name: Source fixture — approved-source manifest
+        run: node backend/test/approved-source-contract.mjs
+      - name: Source fixture — MultiMovies identity and candidates
+        run: node scripts/run-ci-fixture.mjs backend/test/multimovies-source-contract.mjs
+      - name: Source fixture — MultiMovies research utilities
+        run: node backend/test/multimovies-research-utils.mjs
+      - name: Source fixture — public upstream fetch
+        run: node backend/test/public-upstream-fetch.mjs
+      - name: Source fixture — language labels
+        run: node backend/test/language-label-extraction.mjs
+      - name: Source fixture — audio evidence provenance
+        run: node backend/test/audio-evidence-provenance.mjs
+      - name: Source fixture — playback source ordering
+        run: node backend/test/source-priority.mjs
+      - name: Source fixture — Nxsha lane accounting
+        run: node backend/test/nxsha-lane-accounting.mjs
+      - name: Source fixture — Source 3 language recovery
+        run: node backend/test/source3-language-recovery.mjs
+      - name: Source fixture — Nxsha Referer fallback
+        run: node backend/test/nxsha-referer-fallback.mjs
+      - name: Source fixture — AnimeSalt contract
+        run: node backend/test/animesalt-source-contract.mjs
+      - name: Operator fixture — Roxy
+        run: node backend/test/roxy.mjs
       - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
       - run: node backend/test/roxy-browser.mjs

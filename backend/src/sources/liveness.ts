@@ -13,6 +13,7 @@
 
 import {
   extractManifestAudioLangs,
+  extractManifestAudioRenditions,
   resolveHlsChildUrl,
   seedManifestRamCache,
   verifyDirectSegmentOffload,
@@ -20,7 +21,7 @@ import {
 import { isSafeUpstreamUrl, matchesRestrictedOrigin } from '../security.js';
 import { restrictedFetchWithRedirects } from '../restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './lang.js';
-import { extractMp4AudioLanguages, extractMp4AudioLanguagesByRanges } from './mp4-audio.js';
+import { extractMp4AudioEvidence, extractMp4AudioEvidenceByRanges } from './mp4-audio.js';
 import { isImageContentType, sniffMediaBytes } from './media-sniff.js';
 import type { RawStreamCandidate } from './types.js';
 import { PolicyCache } from '../memory-policy.js';
@@ -57,7 +58,7 @@ export interface LivenessProbeOutcome {
   manifestVideoVariants?: number;
   /** Distinct rendition heights (desc) for multi-quality ABR streams. */
   qualityLadder?: number[];
-  /** Number of quality options when known (1 = single fixed quality). */
+  /** Measured quality-option count; it does not establish a multi-quality ladder by itself. */
   qualityOptions?: number;
   /** Total runtime of the stream when it can be measured from a VOD playlist. */
   durationSec?: number;
@@ -165,6 +166,7 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
   const measured = candidate.measuredThisRequest;
   const remembered = cachedCandidateEvidence(candidate);
   if (!measured) return remembered;
+  const hasCurrentQualityEvidence = measured.qualityOptions !== undefined || measured.qualityLadder !== undefined;
   return {
     alive: measured.alive,
     confirmedDead: measured.confirmedDead ?? !measured.alive,
@@ -190,7 +192,16 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
       : remembered?.manifestVideoVariants !== undefined
         ? { manifestVideoVariants: remembered.manifestVideoVariants }
         : {}),
-    ...(remembered?.qualityLadder !== undefined ? { qualityLadder: remembered.qualityLadder } : {}),
+    ...(measured.qualityLadder !== undefined
+      ? { qualityLadder: measured.qualityLadder }
+      : !hasCurrentQualityEvidence && remembered?.qualityLadder !== undefined
+        ? { qualityLadder: remembered.qualityLadder }
+        : {}),
+    ...(measured.qualityOptions !== undefined
+      ? { qualityOptions: measured.qualityOptions }
+      : !hasCurrentQualityEvidence && remembered?.qualityOptions !== undefined
+        ? { qualityOptions: remembered.qualityOptions }
+        : {}),
   };
 }
 
@@ -255,21 +266,80 @@ async function readBoundedManifest(res: Response, maxBytes: number): Promise<str
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function extractDashAudioLangs(mpdText: string): string[] {
-  const out: string[] = [];
-  const re = /<AdaptationSet\b[^>]*?(?:contentType|mimeType)="[^"]*audio[^"]*"[^>]*>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(mpdText)) !== null) {
-    const tag = m[0];
-    const langAttr = tag.match(/\blang="([^"]+)"/i)?.[1];
-    const labelAttr = tag.match(/\blabel="([^"]+)"/i)?.[1];
-    if (!langAttr && !labelAttr) continue;
-    const languageCodes = extractLanguageCodes(langAttr);
-    const labelCodes = extractLanguageCodes(labelAttr);
-    const code = languageCodes.length === 1 ? languageCodes[0] : labelCodes.length === 1 ? labelCodes[0] : null;
-    if (code && !out.includes(code)) out.push(code);
+export interface DashAudioEvidence {
+  /** Audio AdaptationSets found in the MPD, independent of whether they are named. */
+  renditionCount: number;
+  /** Distinct languages identified from audio AdaptationSet/Representation metadata. */
+  languages: string[];
+}
+
+function dashAttributes(tag: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  for (const match of tag.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    attrs.set(match[1].toLowerCase(), match[2] ?? match[3] ?? '');
   }
-  return out;
+  return attrs;
+}
+
+/** Read real audio groups from DASH without trusting a source-catalog language claim. */
+export function extractDashAudioEvidence(mpdText: string): DashAudioEvidence {
+  const languages = new Set<string>();
+  let renditionCount = 0;
+  const labelText = (body: string): string[] =>
+    [...body.matchAll(/<(?:[\w.-]+:)?Label\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?Label\s*>/gi)]
+      .map(label => label[1].replace(/<[^>]+>/g, '').replace(/&amp;/gi, '&').trim())
+      .filter(Boolean);
+  const languageFor = (attrs: Map<string, string>, labels: string[]): string | null => {
+    const declared = [attrs.get('lang'), attrs.get('xml:lang')]
+      .filter((value): value is string => !!value)
+      .flatMap(value => extractLanguageCodes(value));
+    const declaredUnique = [...new Set(declared)];
+    if (declaredUnique.length === 1) return declaredUnique[0];
+    if (declaredUnique.length > 1) return null;
+    const labelled = [attrs.get('label'), ...labels]
+      .filter((value): value is string => !!value)
+      .flatMap(value => extractLanguageCodes(value));
+    const labelledUnique = [...new Set(labelled)];
+    return labelledUnique.length === 1 ? labelledUnique[0] : null;
+  };
+
+  const openingTags = /<(?:[\w.-]+:)?AdaptationSet\b[^>]*>/gi;
+  for (const match of mpdText.matchAll(openingTags)) {
+    const tag = match[0];
+    const start = (match.index ?? 0) + tag.length;
+    const attrs = dashAttributes(tag);
+    const selfClosing = /\/\s*>$/.test(tag);
+    let body = '';
+    if (!selfClosing) {
+      const closeRe = /<\/(?:[\w.-]+:)?AdaptationSet\s*>/ig;
+      closeRe.lastIndex = start;
+      const close = closeRe.exec(mpdText);
+      if (close) body = mpdText.slice(start, close.index);
+    }
+    const setType = attrs.get('contenttype') ?? attrs.get('mimetype') ?? '';
+    const representations = [...body.matchAll(/<(?:[\w.-]+:)?Representation\b[^>]*>/gi)];
+    const representationAudio = representations.some(rep => {
+      const repAttrs = dashAttributes(rep[0]);
+      return /audio/i.test(repAttrs.get('contenttype') ?? repAttrs.get('mimetype') ?? '');
+    });
+    if (!/audio/i.test(setType) && !representationAudio) continue;
+
+    renditionCount++;
+    const setLanguage = languageFor(attrs, labelText(body));
+    if (representations.length) {
+      for (const representation of representations) {
+        const repAttrs = dashAttributes(representation[0]);
+        const repLanguage = languageFor(repAttrs, []);
+        const language = repLanguage ?? setLanguage;
+        if (language) languages.add(language);
+      }
+    }
+    else if (setLanguage) languages.add(setLanguage);
+  }
+  return { renditionCount, languages: [...languages] };
+}
+export function extractDashAudioLangs(mpdText: string): string[] {
+  return extractDashAudioEvidence(mpdText).languages;
 }
 
 /**
@@ -281,22 +351,13 @@ export function extractDashAudioLangs(mpdText: string): string[] {
 function pickHlsChildCheckTargets(masterText: string, baseUrl: string): { kind: 'video' | 'audio'; url: string }[] {
   const lines = masterText.split(/\r?\n/);
   let variantUri = '';
-  let defaultAudioUri = '';
-  let firstAudioUri = '';
+  const audioRenditions = extractManifestAudioRenditions(masterText);
+  const firstAudioUri = audioRenditions.find(track => track.uri)?.uri ?? '';
+  const defaultAudioUri = audioRenditions.find(track => track.default && track.uri)?.uri ?? '';
 
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
     if (!t) continue;
-
-    if (/^#EXT-X-MEDIA:/i.test(t) && /TYPE=AUDIO\b/i.test(t)) {
-      const uMatch = t.match(/\bURI="([^"]+)"/i)?.[1]?.trim();
-      if (uMatch) {
-        if (!firstAudioUri) firstAudioUri = uMatch;
-        if (/DEFAULT=YES\b/i.test(t) && !defaultAudioUri) defaultAudioUri = uMatch;
-      }
-      continue;
-    }
-
     if (!variantUri && /^#EXT-X-STREAM-INF\b/i.test(t)) {
       for (let j = i + 1; j < lines.length; j++) {
         const nextLine = lines[j].trim();
@@ -404,36 +465,65 @@ async function runSingleProbe(
 
     try {
       if (cand.type === 'mp4') {
-        const mp4Headers: Record<string, string> = {
+        let mp4Headers: Record<string, string> = {
           'User-Agent': DEFAULT_PROBE_UA,
           Accept: '*/*',
           Range: cand.probeMp4Audio ? 'bytes=0-65535' : 'bytes=0-1023',
           ...(cand.headers ?? {}),
         };
-        const res = await fetch(cand.url, {
+        const fallbackReferer = cand.restrictedOrigin ? null : safeCandidateFallbackReferer(cand.fallbackReferer);
+        let res = await fetch(cand.url, {
           method: 'GET',
           headers: mp4Headers,
           redirect: 'follow',
           signal: sig,
         });
+        if (res.status === 403 && fallbackReferer && refererHeader(mp4Headers) !== fallbackReferer) {
+          await res.body?.cancel().catch(() => {});
+          mp4Headers = headersWithReferer(mp4Headers, fallbackReferer);
+          res = await fetch(cand.url, {
+            method: 'GET',
+            headers: mp4Headers,
+            redirect: 'follow',
+            signal: sig,
+          });
+        }
         const finalUrl = res.url || cand.url;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
-        let languages: string[] = [];
-        if (cand.probeMp4Audio && res.status === 206 && /^bytes 0-/i.test(res.headers.get('content-range') ?? '') && isSafeUpstreamUrl(finalUrl) && !ct.includes('text/html') && !ct.includes('application/json')) {
-          const bytes = await readBoundedBytes(res, 64 * 1024);
-          languages = extractMp4AudioLanguages(bytes);
-          const total = Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1] ?? 0);
-          if (!languages.length && total >= bytes.length && Number.isSafeInteger(total) && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
-            try {
-              languages = await extractMp4AudioLanguagesByRanges(bytes, total, async (offset, length) => {
-                const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
-                const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
-                if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
-                  await part.body?.cancel().catch(() => {}); return null;
-                }
-                return readBoundedBytes(part, length);
-              });
-            } catch { /* liveness remains valid when metadata is unavailable */ }
+        let audioEvidence = { trackCount: 0, languages: [] as string[] };
+        let mp4Sample: Buffer = Buffer.alloc(0);
+        if (res.ok && isSafeUpstreamUrl(finalUrl) && !ct.includes('text/html') && !ct.includes('application/json')) {
+          // A status-200 response that ignores Range still begins at byte zero;
+          // sample a strict bounded prefix so mislabeled containers cannot be
+          // called live merely because their CDN answered the request.
+          mp4Sample = await readBoundedBytes(res, 64 * 1024);
+          const mediaKind = sniffMediaBytes(mp4Sample);
+          const declaredMatroska = /^(?:video\/mkv|video\/x-matroska|application\/x-matroska|application\/matroska)$/i
+            .test(ct.split(';', 1)[0].trim());
+          // A Matroska file advertised as MP4 is not a Chromium-native direct
+          // source. Keep a mislabeled response only if its bytes prove that it
+          // is actually ISO-BMFF or browser-supported WebM.
+          if (mediaKind === 'matroska' ||
+              (declaredMatroska && mediaKind !== 'mp4' && mediaKind !== 'webm')) {
+            const dead = { alive: false, confirmedDead: true };
+            setCachedLiveness(key, dead);
+            return dead;
+          }
+          if (cand.probeMp4Audio && res.status === 206 && /^bytes 0-/i.test(res.headers.get('content-range') ?? '')) {
+            audioEvidence = extractMp4AudioEvidence(mp4Sample);
+            const total = Number(res.headers.get('content-range')?.match(/\/(\d+)$/)?.[1] ?? 0);
+            if (audioEvidence.trackCount === 0 && total >= mp4Sample.length && Number.isSafeInteger(total)) {
+              try {
+                audioEvidence = await extractMp4AudioEvidenceByRanges(mp4Sample, total, async (offset, length) => {
+                  const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
+                  const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
+                  if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
+                    await part.body?.cancel().catch(() => {}); return null;
+                  }
+                  return readBoundedBytes(part, length);
+                });
+              } catch { /* liveness remains valid when metadata is unavailable */ }
+            }
           }
         } else {
           try { await res.body?.cancel(); } catch { /* ignore */ }
@@ -465,7 +555,7 @@ async function runSingleProbe(
           confirmedDead: false,
           rttMs: elapsed(),
           qualityOptions: 1,
-          ...(languages.length ? { discoveredAudioLangs: languages } : {}),
+          ...(audioEvidence.trackCount ? { manifestAudioRenditions: audioEvidence.trackCount, discoveredAudioLangs: audioEvidence.languages } : {}),
         };
         setCachedLiveness(key, ok);
         return ok;
@@ -558,16 +648,17 @@ async function runSingleProbe(
             bodyText,
           });
         }
-        const dashLangs = extractDashAudioLangs(bodyText);
+        const dashAudio = extractDashAudioEvidence(bodyText);
         const dashLadder = extractQualityLadder(bodyText, true);
         const ok: LivenessProbeOutcome = {
           alive: true,
           confirmedDead: false,
           rttMs: elapsed(),
           manifestKind: 'dash',
+          manifestAudioRenditions: dashAudio.renditionCount,
           qualityOptions: dashLadder.options,
           ...(dashLadder.ladder.length ? { qualityLadder: dashLadder.ladder } : {}),
-          ...(dashLangs.length ? { discoveredAudioLangs: dashLangs } : {}),
+          discoveredAudioLangs: dashAudio.languages,
         };
         setCachedLiveness(key, ok);
         return ok;
@@ -579,10 +670,16 @@ async function runSingleProbe(
         return dead;
       }
 
-      // If this is a media playlist directly (not a master playlist), ensure it actually lists segments
+      // If this is a media playlist directly (not a master playlist), ensure it actually lists segments.
+      // A master manifest itself is authoritative for rendition heights even if
+      // a child check times out; preserve that measured ladder on the unverified
+      // fallback rather than hiding the viewer's quality choices.
       const isMaster = /#EXT-X-STREAM-INF\b/i.test(bodyText);
+      const hlsLadder = isMaster
+        ? extractQualityLadder(bodyText, false)
+        : { ladder: [] as number[], options: 1 };
       const hlsLangs = extractManifestAudioLangs(bodyText);
-      const manifestAudioRenditions = (bodyText.match(/^#EXT-X-MEDIA:.*\bTYPE=AUDIO\b/gim) ?? []).length;
+      const manifestAudioRenditions = extractManifestAudioRenditions(bodyText).length;
       const manifestVideoVariants = (bodyText.match(/^#EXT-X-STREAM-INF\b/gim) ?? []).length;
       if (!isMaster && !/#EXTINF\b|#EXT-X-MAP\b/i.test(bodyText)) {
         const dead = { alive: false, confirmedDead: true };
@@ -636,7 +733,9 @@ async function runSingleProbe(
               manifestKind: 'hls-master',
               manifestAudioRenditions,
               manifestVideoVariants,
-              ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+              qualityOptions: hlsLadder.options,
+              ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
+              discoveredAudioLangs: hlsLangs,
               ...(masterDurationSec !== undefined ? { durationSec: masterDurationSec } : {}),
             };
           }
@@ -652,7 +751,9 @@ async function runSingleProbe(
               manifestKind: 'hls-master',
               manifestAudioRenditions,
               manifestVideoVariants,
-              ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+              qualityOptions: hlsLadder.options,
+              ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
+              discoveredAudioLangs: hlsLangs,
             };
           }
         }
@@ -666,9 +767,6 @@ async function runSingleProbe(
         });
       }
 
-      const hlsLadder = isMaster
-        ? extractQualityLadder(bodyText, false)
-        : { ladder: [] as number[], options: 1 };
       const ok: LivenessProbeOutcome = {
         alive: true,
         confirmedDead: false,
@@ -678,7 +776,7 @@ async function runSingleProbe(
         manifestVideoVariants,
         qualityOptions: hlsLadder.options,
         ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
-        ...(hlsLangs.length ? { discoveredAudioLangs: hlsLangs } : {}),
+        discoveredAudioLangs: hlsLangs,
         ...(() => {
           const measured = isMaster ? masterDurationSec : sumHlsDurationSec(bodyText) ?? undefined;
           return measured ? { durationSec: measured } : {};
@@ -739,12 +837,15 @@ export async function verifyAndFilterCandidatesDetailed(
   >();
   for (const c of candidates) {
     const pKey = cacheKeyFor(c.url, c.headers, c.restrictedOrigin, c.fallbackReferer);
-    // An explicit provider Multi-Audio claim only raises inspection priority;
-    // the manifest must still prove and name the tracks before playback sees it.
-    const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (c.multiAudio || c.audioLabel === 'Multi-Audio' ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
+    // Catalog metadata is only an inspection-order hint. Manifest/media evidence
+    // alone determines the languages and multi-audio state sent to the player.
+    const multiLayoutHint = c.audioLayoutHint === 'multi' || c.multiAudio === true ||
+      c.audioLabel === 'Multi-Audio' || (c.claimedAudioLangs?.length ?? 0) > 1 ||
+      (c.reportedAudioLangs?.length ?? 0) > 1 || (c.availableAudioLangs?.length ?? 0) > 1;
+    const candPrio = (priorityUrls?.has(c.url) ? -2000 : 0) + (multiLayoutHint ? 0 : 1000) + Math.min(c.latencyMs ?? 500, 900);
     const prev = uniqueTargets.get(pKey);
     if (!prev || candPrio < prev.priority) {
-      uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: candPrio });
+      uniqueTargets.set(pKey, { url: c.url, type: c.type, headers: c.headers, probeMp4Audio: c.type === 'mp4' || c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: candPrio });
     }
     if (c.standbyUrl && c.standbyUrl !== c.url) {
       const sHeaders = c.standbyHeaders ?? c.headers;
@@ -752,7 +853,7 @@ export async function verifyAndFilterCandidatesDetailed(
       const standbyPrio = candPrio + 1500;
       const prevS = uniqueTargets.get(sKey);
       if (!prevS || standbyPrio < prevS.priority) {
-        uniqueTargets.set(sKey, { url: c.standbyUrl, type: c.type, headers: sHeaders, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: standbyPrio });
+        uniqueTargets.set(sKey, { url: c.standbyUrl, type: c.type, headers: sHeaders, probeMp4Audio: c.type === 'mp4' || c.probeMp4Audio, restrictedOrigin: c.restrictedOrigin, fallbackReferer: c.fallbackReferer, priority: standbyPrio });
       }
     }
   }
@@ -797,48 +898,31 @@ export async function verifyAndFilterCandidatesDetailed(
           ...(outcome.manifestKind !== undefined ? { manifestKind: outcome.manifestKind } : {}),
           ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
           ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),
+          ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
+          ...(outcome.qualityLadder !== undefined ? { qualityLadder: outcome.qualityLadder } : {}),
+          ...(outcome.qualityOptions !== undefined ? { qualityOptions: outcome.qualityOptions } : {}),
         },
       };
     }
     let updated: RawStreamCandidate = { ...base };
 
-    if (outcome.discoveredAudioLangs && outcome.discoveredAudioLangs.length > 0) {
-      if (outcome.discoveredAudioLangs.length === 1) {
-        // Manifest truth overrides provider metadata: a manifest exposing
-        // exactly one audio rendition is a single-language stream, even if
-        // the provider claimed several dubs. Advertising it as multi-audio
-        // makes language switches appear to succeed while audio never changes.
-        const only = normalizeLang(outcome.discoveredAudioLangs[0]);
-        if (only.code !== 'und') {
-          updated = {
-            ...updated,
-            multiAudio: false,
-            availableAudioLangs: [only.code],
-            audioLang: only.code,
-            audioLabel: only.label,
-          };
-        }
-      } else if (outcome.discoveredAudioLangs.length > 1 || updated.multiAudio) {
-        const merged = [...(updated.availableAudioLangs ?? [])];
-        for (const code of outcome.discoveredAudioLangs) {
-          if (!merged.includes(code)) merged.push(code);
-        }
-        updated = {
-          ...updated,
-          multiAudio: merged.length > 1 || !!updated.multiAudio,
-          availableAudioLangs: merged,
-        };
-      } else if (!updated.audioLang || updated.audioLang === 'und') {
-        const onlyCode = outcome.discoveredAudioLangs[0];
-        const norm = normalizeLang(onlyCode);
-        if (norm.code !== 'und') {
-          updated = {
-            ...updated,
-            audioLang: norm.code,
-            audioLabel: norm.label,
-          };
-        }
-      }
+    if (outcome.discoveredAudioLangs !== undefined || outcome.manifestAudioRenditions !== undefined) {
+      const langs = [...new Set((outcome.discoveredAudioLangs ?? [])
+        .map(language => normalizeLang(language).code)
+        .filter(language => language !== 'und'))];
+      // Track counts alone cannot identify a multilingual stream. A second
+      // untagged or duplicate-language track is not evidence of another language.
+      const multiAudio = langs.length > 1;
+      const single = !multiAudio && langs.length === 1 ? normalizeLang(langs[0]) : null;
+      updated = {
+        ...updated,
+        // A measured manifest always replaces catalog audio claims, including
+        // explicit negative evidence from a single-language/untagged manifest.
+        multiAudio,
+        availableAudioLangs: langs.length ? langs : undefined,
+        audioLang: single?.code ?? 'und',
+        audioLabel: single?.label,
+      };
     }
 
     if (outcome.rttMs !== undefined && updated.latencyMs === undefined) {
@@ -858,12 +942,14 @@ export async function verifyAndFilterCandidatesDetailed(
         ...updated,
         qualityOptions: updated.qualityLabelsUnreliable ? 0 : outcome.qualityOptions,
         qualityLadder: !updated.qualityLabelsUnreliable && outcome.qualityLadder?.length ? outcome.qualityLadder : undefined,
-        // A leaf playlist or height-less master cannot substantiate a
-        // catalogue's fixed-resolution label.
-        ...((outcome.manifestKind === 'hls-media' || outcome.manifestKind === 'hls-master') && !outcome.qualityLadder?.length ? { quality: 'auto' } : {}),
+        // Keep a source's fixed-quality descriptor (e.g. 720p) visible in the
+        // stream picker even when an HLS leaf/height-less master has no ladder.
+        // Only this measured ladder controls selectable quality variants; the
+        // fixed label never fabricates additional quality choices.
       };
     }
 
+    const hasQualityMeasurement = outcome.qualityOptions !== undefined || outcome.qualityLadder !== undefined;
     // Carry what was just measured with the candidate so ranking works with no
     // cache at all (see RawStreamCandidate.measuredThisRequest).
     return {
@@ -872,11 +958,13 @@ export async function verifyAndFilterCandidatesDetailed(
         alive: true,
         confirmedDead: false,
         ...(outcome.rttMs !== undefined ? { rttMs: outcome.rttMs } : {}),
-        ...(outcome.discoveredAudioLangs?.length ? { discoveredAudioLangs: outcome.discoveredAudioLangs } : {}),
+        ...(outcome.discoveredAudioLangs !== undefined ? { discoveredAudioLangs: outcome.discoveredAudioLangs } : {}),
         ...(outcome.manifestKind !== undefined ? { manifestKind: outcome.manifestKind } : {}),
         ...(outcome.manifestAudioRenditions !== undefined ? { manifestAudioRenditions: outcome.manifestAudioRenditions } : {}),
         ...(outcome.manifestVideoVariants !== undefined ? { manifestVideoVariants: outcome.manifestVideoVariants } : {}),
         ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
+        ...(hasQualityMeasurement && updated.qualityLadder?.length ? { qualityLadder: updated.qualityLadder } : {}),
+        ...(hasQualityMeasurement && updated.qualityOptions !== undefined ? { qualityOptions: updated.qualityOptions } : {}),
       },
     };
   };
@@ -1003,10 +1091,10 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
   // Treat every source-supplied header as potentially credential-bearing; do
   // not forward it across an origin-changing redirect.
   const hasSensitiveHeader = Object.keys(candidate.headers ?? {}).length > 0;
-  // Mirror the relay's Source 3 behavior: only an HLS/DASH root manifest that
-  // returns 403 is retried with the provider's own site Referer. When that
-  // retry succeeds, children inherit the working header just as rewritten
-  // playlist tickets do. Restricted-origin probes intentionally never use it.
+  // Mirror the relay's Source 3 behavior: HLS/DASH manifests and direct MP4
+  // assets that return 403 may retry with the provider's own site Referer. When
+  // it succeeds, later child/segment checks reuse that header. Restricted-origin
+  // probes intentionally never use this fallback.
   const fallbackReferer = candidate.restrictedOrigin ? null : safeCandidateFallbackReferer(candidate.fallbackReferer);
   let refererFallbackUsed = false;
   const wholeRequest = AbortSignal.timeout(9000);
@@ -1095,15 +1183,41 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
     return null;
   };
 
-  const rangeProbe = async (stage: string, url: string, redirectDepth = 0): Promise<{ url: string; ok: boolean } | null> => {
+  const rangeProbe = async (
+    stage: string,
+    url: string,
+    redirectDepth = 0,
+    requestHeaders: Record<string, string> = headers,
+  ): Promise<{ url: string; ok: boolean } | null> => {
     const t0 = Date.now();
     try {
       if ((!isSafeUpstreamUrl(url) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(url, candidate.restrictedOrigin)))) {
         checks.push({ stage, status: 'blocked-unsafe-url', ms: Date.now() - t0 });
         return null;
       }
-      const init: RequestInit = { headers: { ...headers, Range: 'bytes=0-1023' }, redirect: 'manual', signal: AbortSignal.any([wholeRequest, AbortSignal.timeout(3000)]) };
-      const res = candidate.restrictedOrigin ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin) : await fetch(url, init);
+      let activeHeaders = requestHeaders;
+      const init = (rangeHeaders: Record<string, string>): RequestInit => ({
+        headers: rangeHeaders,
+        redirect: 'manual',
+        signal: AbortSignal.any([wholeRequest, AbortSignal.timeout(3000)]),
+      });
+      let res = candidate.restrictedOrigin
+        ? await restrictedFetchWithRedirects(url, init({ ...activeHeaders, Range: 'bytes=0-1023' }), candidate.restrictedOrigin)
+        : await fetch(url, init({ ...activeHeaders, Range: 'bytes=0-1023' }));
+      let fallbackAttempted = false;
+      if (res.status === 403 && fallbackReferer && refererHeader(activeHeaders) !== fallbackReferer) {
+        fallbackAttempted = true;
+        await res.body?.cancel().catch(() => {});
+        activeHeaders = headersWithReferer(activeHeaders, fallbackReferer);
+        const retryInit = init({ ...activeHeaders, Range: 'bytes=0-1023' });
+        res = candidate.restrictedOrigin
+          ? await restrictedFetchWithRedirects(url, retryInit, candidate.restrictedOrigin)
+          : await fetch(url, retryInit);
+        if (res.ok) {
+          headers = headersWithReferer(headers, fallbackReferer);
+          refererFallbackUsed = true;
+        }
+      }
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get('location');
         await res.body?.cancel().catch(() => {});
@@ -1116,7 +1230,9 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
           return null;
         }
         const target = new URL(location, url).href;
-        if (hasSensitiveHeader && new URL(target).origin !== new URL(url).origin) {
+        const protectRedirectHeaders = hasSensitiveHeader ||
+          (!!fallbackReferer && refererHeader(activeHeaders) === fallbackReferer);
+        if (protectRedirectHeaders && new URL(target).origin !== new URL(url).origin) {
           checks.push({ stage, status: 'blocked-auth-redirect', httpStatus: res.status, ms: Date.now() - t0 });
           return null;
         }
@@ -1124,7 +1240,12 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
           checks.push({ stage, status: 'blocked-unsafe-redirect', httpStatus: res.status, ms: Date.now() - t0 });
           return null;
         }
-        return rangeProbe(stage, target, redirectDepth + 1);
+        const redirected = await rangeProbe(stage, target, redirectDepth + 1, activeHeaders);
+        if (fallbackAttempted && redirected?.ok && fallbackReferer) {
+          headers = headersWithReferer(headers, fallbackReferer);
+          refererFallbackUsed = true;
+        }
+        return redirected;
       }
       const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
       const clearlyNotMedia = contentType.startsWith('image/') || contentType.startsWith('text/') ||

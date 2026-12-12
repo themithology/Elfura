@@ -6,6 +6,7 @@ import {
   advertisedLanes,
   createNxshaAdapter,
   nxCandidatesDetailed,
+  qualityOf,
   openAny,
   seal,
 } from '../../dist/backend/sources/nxsha.js';
@@ -34,6 +35,12 @@ const expectedListing = advertisedLanes(serverAds);
 assert.equal(expectedListing.lanes.length, advertisedNames.length);
 assert.equal(expectedListing.duplicates.find(item => item.lane === 'nitro')?.count, 2);
 assert.equal(expectedListing.invalid.length, 3);
+
+assert.deepEqual(
+  ['2160p', '3840x2160', '4096×2160', '4K', '4K UHD', 'Ultra HD', '8K', '4320p', '1080p'].map(qualityOf),
+  ['2160p', '2160p', '2160p', '2160p', '2160p', '2160p', '4320p', '4320p', '1080p'],
+  'provider shorthand must normalize to the actual playback height rather than silently becoming auto',
+);
 
 const sourceRows = [
   {
@@ -68,24 +75,29 @@ assert.equal(parsed.duplicateRows, 1, 'same-lane duplicate URLs are merged, not 
 const multi = parsed.candidates.find(candidate => candidate.url.endsWith('/multi/master.m3u8'));
 assert.deepEqual(multi.claimedAudioLangs, ['hi', 'en', 'ta']);
 assert.equal(multi.availableAudioLangs, undefined,
-  'provider multi-language labels remain claims until a manifest verifies the tracks');
-assert.equal(multi.audioLabel, 'Multi-Audio');
+  'provider multi-language labels stay unmeasured while their report list remains available as source choices');
+assert.equal(multi.audioLayoutHint, 'multi',
+  'catalogue multi-audio wording prioritizes inspection without becoming a display label');
+assert.equal(multi.audioLabel, undefined);
 const unknown = parsed.candidates.find(candidate => candidate.url.endsWith('/unknown/master.m3u8'));
 assert.equal(unknown.claimedAudioLang, undefined);
 const nxshaFilename = parsed.candidates.find(candidate => candidate.url.endsWith('/naruto-dvd.mp4'));
 assert.deepEqual(nxshaFilename.claimedAudioLangs, ['en', 'ja'],
   'the live Nxsha filename label [EN+JA] yields explicit provider language claims');
 assert.equal(nxshaFilename.availableAudioLangs, undefined,
-  'filename language claims are not misrepresented as verified selectable audio tracks');
+  'filename language claims are not misrepresented as measured/native audio tracks');
 const nxshaFilenameSelected = selectPlaybackCandidates([
   { adapter: { id: 'source-3', label: 'Source 3' }, candidate: nxshaFilename },
 ], 'ja');
 assert.equal(nxshaFilenameSelected.length, 1);
-assert.deepEqual(nxshaFilenameSelected[0].candidate.claimedAudioLangs, ['en', 'ja'],
-  'the unverified language names survive selection as display-only claims');
+assert.equal(nxshaFilenameSelected[0].candidate.claimedAudioLangs, undefined,
+  'raw provider filename language fields are stripped before the client-facing selection');
+assert.deepEqual(nxshaFilenameSelected[0].candidate.reportedAudioLangs, ['en', 'ja'],
+  'normalized report languages reach the client as source-level choices');
 assert.equal(nxshaFilenameSelected[0].candidate.availableAudioLangs, undefined);
+assert.equal(nxshaFilenameSelected[0].candidate.audioLang, undefined);
 assert.equal(nxshaFilenameSelected[0].candidate.multiAudio, false,
-  'unverified filename claims do not promise a selectable multi-audio layout');
+  'unmeasured filename claims do not promise a selectable multi-audio layout');
 const verifiedNxshaFilename = selectPlaybackCandidates([{
   adapter: { id: 'source-3', label: 'Source 3' },
   candidate: {
@@ -118,6 +130,8 @@ const unknownDubSelected = selectPlaybackCandidates([
 ], 'hi');
 assert.equal(unknownDubSelected.length, 1, 'selection does not remove an unknown-language dub');
 assert.equal(unknownDubSelected[0].candidate.claimedAudioLang, undefined);
+assert.equal(unknownDubSelected[0].candidate.audioLabel, undefined,
+  'a provider mode label remains an internal probe hint and is not exposed to playback UI');
 const duplicateUnknownDub = nxCandidatesDetailed({ sources: [
   { url: 'https://cdn.nxsha-fixture.example/duplicate-unknown-dub/master.m3u8', type: 'hls' },
   { url: 'https://cdn.nxsha-fixture.example/duplicate-unknown-dub/master.m3u8', type: 'hls', label: '1080p | Dub' },
@@ -131,7 +145,8 @@ const duplicateUnknownDubSelected = selectPlaybackCandidates([
   { adapter: { id: 'source-3', label: 'Source 3' }, candidate: duplicateUnknownDub.candidates[0] },
 ], 'hi');
 assert.equal(duplicateUnknownDubSelected.length, 1, 'a merged unknown-language dub remains selectable');
-assert.equal(duplicateUnknownDubSelected[0].candidate.audioLabel, 'Dub');
+assert.equal(duplicateUnknownDubSelected[0].candidate.audioLabel, undefined,
+  'a duplicate provider mode claim is stripped before selection output');
 const conflictingUnknownModes = nxCandidatesDetailed({ sources: [
   { url: 'https://cdn.nxsha-fixture.example/conflicting-unknown-mode/master.m3u8', type: 'hls', label: 'Dub' },
   { url: 'https://cdn.nxsha-fixture.example/conflicting-unknown-mode/master.m3u8', type: 'hls', label: 'Sub' },
@@ -155,6 +170,29 @@ assert.deepEqual(parsed.rejected, {
   'missing-url': 1,
   'invalid-row': 1,
 });
+
+const nxshaQualityFixture = nxCandidatesDetailed({ sources: [
+  {
+    url: 'https://cdn.nxsha-fixture.example/four-k/master.m3u8',
+    type: 'hls', quality: 'auto', label: '4K UHD | Hindi',
+  },
+  {
+    url: 'https://cdn.nxsha-fixture.example/1080/master.m3u8',
+    type: 'hls', quality: '1080p', label: 'Hindi',
+  },
+] }, 'https://nxsha.fixture');
+const nxsha4k = nxshaQualityFixture.candidates.find(candidate => candidate.url.includes('/four-k/'));
+assert.equal(nxsha4k.quality, '2160p',
+  'an `auto` API field must not hide the 4K resolution in the provider label');
+const nxshaQualityOrder = selectPlaybackCandidates(nxshaQualityFixture.candidates.map(candidate => ({
+  adapter: { id: 'source-3', label: 'Source 3' }, candidate,
+})), 'hi');
+assert.equal(nxshaQualityOrder[0].candidate.url, nxshaQualityFixture.candidates.find(candidate => candidate.quality === '1080p').url,
+  'a fixed Nxsha 1080p fallback ranks ahead of its 4K candidate');
+assert.equal(nxshaQualityOrder.at(-1).candidate.url, nxsha4k.url,
+  'a fixed Nxsha 4K candidate is last in the player list');
+assert.equal(nxshaQualityOrder.at(-1).candidate.quality, '2160p',
+  'the normalized 4K quality survives language-aware source selection');
 
 const requests = [];
 const adapter = createNxshaAdapter({
@@ -224,7 +262,7 @@ const mergedShared = resolved.candidates.find(candidate => candidate.url.endsWit
 assert.deepEqual(mergedShared.diagnosticLanes, ['raw-lane', 'same-url-lane']);
 assert.deepEqual(mergedShared.claimedAudioLangs, ['hi', 'en', 'te']);
 assert.equal(mergedShared.availableAudioLangs, undefined,
-  'cross-lane filename/provider claims do not become selectable tracks before manifest verification');
+  'cross-lane filename/provider claims stay unmeasured and separate from native tracks before manifest verification');
 assert.equal(laneResult('unknown-dub-lane').crossLaneDuplicateRows, 0);
 assert.equal(laneResult('unknown-sub-lane').crossLaneDuplicateRows, 1);
 assert.equal(laneResult('unknown-dub-later-lane').crossLaneDuplicateRows, 1);
@@ -293,10 +331,20 @@ const sealedNxshaFilename = capRegistry.sealCandidate(
   new Map(),
   '/api/v1/stream',
 );
-assert.deepEqual(sealedNxshaFilename.claimedAudioLangs, ['en', 'ja'],
-  'the Source 3 API response preserves provider language labels for the source menu');
+assert.equal(sealedNxshaFilename.claimedAudioLangs, undefined,
+  'the Source 3 API response never exposes provider filename language claims');
 assert.equal(sealedNxshaFilename.availableAudioLangs, undefined,
-  'display-only claims do not advertise selectable multi-audio tracks');
+  'unmeasured claims do not advertise native multi-audio tracks; reported source choices remain separate');
+assert.equal(sealedNxshaFilename.audioLang, undefined);
+const sealedNxsha4k = capRegistry.sealCandidate(
+  source3,
+  nxshaQualityOrder.at(-1).candidate,
+  2,
+  new Map(),
+  '/api/v1/stream',
+);
+assert.equal(sealedNxsha4k.quality, '2160p',
+  'the normalized Nxsha 4K height is retained in the client playback option');
 const lateWave = { expiresAt: Date.now() + 60_000, entries: new Map(), bytes: 0 };
 capRegistry.finishedLate.set('nxsha-cap-fixture', lateWave);
 capRegistry.recordWaveResult('nxsha-cap-fixture', lateWave, source3, {

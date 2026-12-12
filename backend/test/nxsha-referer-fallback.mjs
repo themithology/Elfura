@@ -3,6 +3,8 @@ import crypto from 'node:crypto';
 import { createServer } from 'node:http';
 import { handleStreamRelay } from '../../dist/backend/relay.js';
 import { openStreamTicket, sealStreamTicket } from '../../dist/backend/security.js';
+import { diagnoseCandidatePlayback, verifyAndFilterCandidatesDetailed } from '../../dist/backend/sources/liveness.js';
+import { sniffMediaBytes } from '../../dist/backend/sources/media-sniff.js';
 
 const secret = crypto.randomBytes(32);
 const siteReferer = 'https://nxsha.fixture/';
@@ -11,16 +13,24 @@ const childUrl = 'https://cdn-variant.fixture/variant.m3u8';
 const segmentUrl = 'https://cdn-segment.fixture/segment.ts';
 const bareUrl = 'https://cdn.fixture/bare.m3u8';
 const unmarkedUrl = 'https://cdn.fixture/unmarked.m3u8';
+const mp4Url = 'https://cdn.fixture/uhd-2160.mp4';
+const transientMp4Url = 'https://cdn.fixture/transient-uhd-502.mp4';
+const mislabeledMatroskaUrl = 'https://cdn.fixture/claimed-mp4.mkv';
+const mislabeledWebmUrl = 'https://cdn.fixture/claimed-mp4.webm';
 const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=320x180\nhttps://cdn-variant.fixture/variant.m3u8\n';
 const leaf = `#EXTM3U\n#EXTINF:5,\n${segmentUrl}\n#EXT-X-ENDLIST\n`;
 const calls = [];
 const originalFetch = globalThis.fetch;
 let server;
+assert.equal(sniffMediaBytes(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x42, 0x82, 0x88, ...Buffer.from('matroska')])), 'matroska');
+assert.equal(sniffMediaBytes(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x42, 0x82, 0x84, ...Buffer.from('webm')])), 'webm');
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
-  const referer = new Headers(init.headers).get('referer');
-  calls.push({ url, referer });
+  const headers = new Headers(init.headers);
+  const referer = headers.get('referer');
+  const range = headers.get('range');
+  calls.push({ url, referer, range });
   if (url === masterUrl) {
     return referer === siteReferer
       ? new Response(master, { headers: { 'content-type': 'application/vnd.apple.mpegurl' } })
@@ -37,6 +47,47 @@ globalThis.fetch = async (input, init = {}) => {
       : new Response(leaf, { headers: { 'content-type': 'application/vnd.apple.mpegurl' } });
   }
   if (url === unmarkedUrl) return new Response('forbidden', { status: 403 });
+  if (url === mp4Url) {
+    if (referer !== siteReferer) return new Response('{"error":"referer required"}', {
+      status: 403,
+      headers: { 'content-type': 'application/json' },
+    });
+    const media = Buffer.concat([
+      Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]),
+      Buffer.alloc(1012),
+    ]);
+    return new Response(media, {
+      status: 206,
+      headers: {
+        'content-type': 'video/mkv',
+        'content-range': `bytes 0-${media.length - 1}/${media.length}`,
+        'accept-ranges': 'bytes',
+      },
+    });
+  }
+  if (url === transientMp4Url) {
+    return new Response('{"error":"upstream unavailable"}', {
+      status: 502,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+  if (url === mislabeledMatroskaUrl || url === mislabeledWebmUrl) {
+    const media = url === mislabeledWebmUrl
+      ? Buffer.concat([
+          Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x42, 0x82, 0x84]),
+          Buffer.from('webm'),
+          Buffer.alloc(1000),
+        ])
+      : Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(1004)]);
+    return new Response(media, {
+      status: 206,
+      headers: {
+        'content-type': url === mislabeledMatroskaUrl ? 'video/x-matroska' : 'video/mkv',
+        'content-range': `bytes 0-${media.length - 1}/${media.length}`,
+        'accept-ranges': 'bytes',
+      },
+    });
+  }
   if (url === segmentUrl) {
     const bytes = Buffer.alloc(188 * 3);
     for (let offset = 0; offset < bytes.length; offset += 188) bytes[offset] = 0x47;
@@ -63,7 +114,7 @@ try {
     server.listen(0, '127.0.0.1', resolve);
   });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const get = (ticket) => originalFetch(`${base}/api/v1/stream?t=${encodeURIComponent(ticket)}`);
+  const get = (ticket, init) => originalFetch(`${base}/api/v1/stream?t=${encodeURIComponent(ticket)}`, init);
 
   const markedTicket = sealStreamTicket(secret, {
     u: masterUrl,
@@ -124,7 +175,111 @@ try {
   await unmarkedResponse.text();
   assert.equal(calls.length, beforeUnmarked + 1, 'unmarked sources are not retried');
 
-  console.log('✓ Nxsha 403-only site Referer fallback, manifest cache, child playlists and segments');
+  const beforeMp4Relay = calls.filter((call) => call.url === mp4Url).length;
+  const mp4Ticket = sealStreamTicket(secret, {
+    u: mp4Url,
+    h: { 'User-Agent': 'fixture' },
+    k: 'a',
+    rf: siteReferer,
+  });
+  const mp4Response = await get(mp4Ticket, { headers: { range: 'bytes=0-1023' } });
+  assert.equal(mp4Response.status, 206, 'a direct MP4 media 403 is retried with the encrypted Source 3 site Referer');
+  assert.equal(mp4Response.headers.get('content-type'), 'video/mp4',
+    'a byte-sniffed ISO-BMFF payload is corrected when the Source 3 CDN labels it Matroska');
+  await mp4Response.arrayBuffer();
+  const mp4RelayCalls = calls.filter((call) => call.url === mp4Url).slice(beforeMp4Relay);
+  assert.equal(mp4RelayCalls.length, 2, 'the direct media fallback is attempted exactly once');
+  assert.equal(mp4RelayCalls[0].referer, null, 'the direct media first attempt keeps its original headers');
+  assert.equal(mp4RelayCalls[1].referer, siteReferer, 'the direct media retry sends the provider site Referer');
+  assert.deepEqual(mp4RelayCalls.map((call) => call.range), ['bytes=0-1023', 'bytes=0-1023'],
+    'the byte range survives the 403-only retry');
+  const beforeLearnedMp4Request = calls.filter((call) => call.url === mp4Url).length;
+  const learnedMp4Response = await get(mp4Ticket, { headers: { range: 'bytes=0-1023' } });
+  assert.equal(learnedMp4Response.status, 206);
+  await learnedMp4Response.arrayBuffer();
+  const learnedMp4Calls = calls.filter((call) => call.url === mp4Url).slice(beforeLearnedMp4Request);
+  assert.equal(learnedMp4Calls.length, 1, 'a successful fallback is reused for later byte ranges');
+  assert.equal(learnedMp4Calls[0].referer, siteReferer);
+
+  const matroskaTicket = sealStreamTicket(secret, {
+    u: mislabeledMatroskaUrl,
+    k: 'a',
+    rf: siteReferer,
+  });
+  const matroskaResponse = await get(matroskaTicket, { headers: { range: 'bytes=0-1023' } });
+  assert.equal(matroskaResponse.status, 415,
+    'the Source 3 MP4 relay rejects a genuine Matroska payload instead of sending an unsupported file');
+  assert.equal(matroskaResponse.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.match(await matroskaResponse.text(), /not browser-playable/);
+
+  const webmTicket = sealStreamTicket(secret, {
+    u: mislabeledWebmUrl,
+    k: 'a',
+    rf: siteReferer,
+  });
+  const webmResponse = await get(webmTicket, { headers: { range: 'bytes=0-1023' } });
+  assert.equal(webmResponse.headers.get('content-type'), 'video/webm',
+    'a sniffed WebM payload receives a browser-supported MIME type');
+  await webmResponse.arrayBuffer();
+
+  const mp4Candidate = {
+    url: mp4Url,
+    type: 'mp4',
+    quality: '2160p',
+    headers: { 'User-Agent': 'fixture' },
+    fallbackReferer: siteReferer,
+  };
+  const beforeDiagnostic = calls.filter((call) => call.url === mp4Url).length;
+  const playbackDiagnostic = await diagnoseCandidatePlayback(mp4Candidate, 'full');
+  assert.equal(playbackDiagnostic.media.status, 'ok', 'the playback-path diagnostic recognizes the retried MP4 range');
+  assert.equal(playbackDiagnostic.refererFallbackUsed, true);
+  assert.equal(playbackDiagnostic.browserPlaybackChecked, false, 'a server-side range probe is not browser decode proof');
+  const diagnosticCalls = calls.filter((call) => call.url === mp4Url).slice(beforeDiagnostic);
+  assert.equal(diagnosticCalls.length, 2, 'the playback-path probe retries one direct media 403');
+  assert.equal(diagnosticCalls[0].referer, null);
+  assert.equal(diagnosticCalls[1].referer, siteReferer);
+
+  const beforeLiveness = calls.filter((call) => call.url === mp4Url).length;
+  const liveness = await verifyAndFilterCandidatesDetailed([mp4Candidate]);
+  assert.equal(liveness.verifiedAliveCount, 1, 'Source 3 MP4 liveness honors the same 403-only Referer fallback');
+  assert.equal(liveness.probedAlive.has(mp4Url), true);
+  const livenessCalls = calls.filter((call) => call.url === mp4Url).slice(beforeLiveness);
+  assert.equal(livenessCalls.length, 2, 'the liveness probe retries one direct media 403');
+  assert.equal(livenessCalls[0].referer, null);
+  assert.equal(livenessCalls[1].referer, siteReferer);
+
+  const mislabeledMatroskaCandidate = {
+    url: mislabeledMatroskaUrl,
+    type: 'mp4',
+    quality: '2160p',
+    fallbackReferer: siteReferer,
+  };
+  const matroskaLiveness = await verifyAndFilterCandidatesDetailed([mislabeledMatroskaCandidate]);
+  assert.equal(matroskaLiveness.verifiedAliveCount, 0,
+    'a reachable Matroska response cannot verify an advertised MP4 as browser-playable');
+  assert.equal(matroskaLiveness.probedDead.has(mislabeledMatroskaUrl), true);
+  assert.equal(matroskaLiveness.candidates.length, 0,
+    'a genuine Matroska file is excluded from the player MP4 options');
+
+  const transientUhdCandidate = {
+    url: transientMp4Url,
+    type: 'mp4',
+    quality: '2160p',
+    fallbackReferer: siteReferer,
+  };
+  const transientLiveness = await verifyAndFilterCandidatesDetailed([transientUhdCandidate]);
+  assert.equal(transientLiveness.verifiedAliveCount, 0,
+    'a 502 JSON response cannot verify the provider-declared UHD quality');
+  assert.equal(transientLiveness.probedAlive.has(transientMp4Url), false);
+  assert.equal(transientLiveness.probedDead.has(transientMp4Url), false,
+    'a transient 502 remains unknown instead of permanently deleting a possibly recoverable lane');
+  assert.equal(transientLiveness.candidates.length, 1,
+    'the unverified lane remains a fallback, distinct from a confirmed playable source');
+  assert.equal(transientLiveness.candidates[0].quality, '2160p',
+    'the provider label remains a claim and is not converted into liveness evidence');
+  assert.equal(transientLiveness.candidates[0].measuredThisRequest, undefined);
+
+  console.log('✓ Nxsha 403-only Referer fallback, container rejection, and unverified 502 handling');
 } finally {
   globalThis.fetch = originalFetch;
   if (server?.listening) await new Promise((resolve) => server.close(resolve));

@@ -1,0 +1,124 @@
+// Playback stalls are learned per provider, persisted locally, and used to
+// demote a source only after meaningful evidence.
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+
+const bundled = await build({
+  entryPoints: ['src/core/player.ts'],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  write: false,
+  external: ['hls.js', 'dashjs'],
+});
+const { ElfuraPlayer } = await import(
+  `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`,
+);
+
+const persisted = new Map();
+const localStorage = {
+  getItem(key) { return persisted.get(key) ?? null; },
+  setItem(key, value) { persisted.set(key, value); },
+};
+globalThis.window = { location: { href: 'https://player.example/embed.html' }, localStorage };
+globalThis.document = { addEventListener() {} };
+
+const poor2160 = {
+  id: 'poor-2160', sourceId: 'source-1', label: 'Source 1 · 2160p', type: 'hls',
+  url: '/poor.m3u8', quality: '2160p', audioTracks: [], subtitles: [],
+};
+const healthy1080 = {
+  id: 'healthy-1080', sourceId: 'source-2', label: 'Source 2 · 1080p', type: 'hls',
+  url: '/healthy.m3u8', quality: '1080p', audioTracks: [], subtitles: [],
+};
+const listeners = new Map();
+const video = {
+  paused: false,
+  ended: false,
+  seeking: false,
+  readyState: 2,
+  currentTime: 20,
+  duration: 900,
+  addEventListener(name, callback) { listeners.set(name, callback); },
+  removeAttribute() {},
+  load() {},
+};
+const events = [];
+const player = Object.create(ElfuraPlayer.prototype);
+Object.assign(player, {
+  sources: [poor2160, healthy1080],
+  currentSource: poor2160,
+  currentAudio: null,
+  desiredAudioLang: null,
+  input: { config: { source: null } },
+  failedSourceIds: new Set(),
+  failedFingerprints: new Set(),
+  measuredRttByFp: new Map(),
+  sourceBufferingHistory: new Map(),
+  sourceBufferingObservation: null,
+  engineLoadSeq: 1,
+  lateSourceUpgradeInFlight: false,
+  video,
+  destroyed: false,
+  emit(name, data) { events.push({ name, data }); },
+  clearStartupWatchdog() {},
+  markSourceLivenessVerified() {},
+  maybeUpgradeToBetterLateSource() {},
+  clearLateSourceUpgradeInFlight() {},
+});
+
+const originalNow = Date.now;
+let now = 1_000_000;
+Date.now = () => now;
+try {
+  player.bindMediaEvents();
+  assert.deepEqual(player.sources.map(source => source.id), ['poor-2160', 'healthy-1080'],
+    'one isolated stall does not reorder a higher-quality source');
+
+  listeners.get('waiting')();
+  now += 4_000;
+  listeners.get('playing')();
+  assert.equal(player.isSourceBufferingProne('source-1'), false,
+    'a single ordinary stall is not enough to label a source');
+  assert.deepEqual(player.sources.map(source => source.id), ['poor-2160', 'healthy-1080']);
+
+  listeners.get('waiting')();
+  now += 4_000;
+  listeners.get('playing')();
+  assert.equal(player.isSourceBufferingProne('source-1'), true,
+    'repeated multi-second stalls identify a buffering-prone provider');
+  assert.deepEqual(player.sources.map(source => source.id), ['healthy-1080', 'poor-2160'],
+    'a known buffering-prone provider moves below healthy alternatives');
+  assert(events.some(event => event.name === 'sourcesUpdated'),
+    'the source picker is notified when a provider becomes buffering-prone');
+  assert(persisted.has('elfura:source-buffering:v1'), 'stall evidence is saved in browser-local storage');
+
+  const persistedRecords = JSON.parse(persisted.get('elfura:source-buffering:v1'));
+  assert.equal(persistedRecords['source-1'].stallCount, 2);
+  assert.equal(persistedRecords['source-1'].totalStallMs, 8_000);
+
+  assert.equal(player.chooseInitialSource(poor2160)?.id, healthy1080.id,
+    'a learned buffering issue can override the backend primary on the next selection');
+  player.input.config.source = 'source-1';
+  assert.equal(player.chooseInitialSource(poor2160)?.id, poor2160.id,
+    'an explicit source preference still wins over local buffering history');
+
+  // User seeks and pauses are not counted as source stalls.
+  player.input.config.source = null;
+  player.sourceBufferingHistory.set('source-3', { stallCount: 0, totalStallMs: 0, updatedAt: now });
+  player.currentSource = { ...healthy1080, id: 'seek-test', sourceId: 'source-3' };
+  listeners.get('waiting')();
+  now += 5_000;
+  listeners.get('seeking')();
+  listeners.get('playing')();
+  assert.equal(player.sourceBufferingHistory.get('source-3').stallCount, 0);
+  listeners.get('waiting')();
+  now += 5_000;
+  listeners.get('pause')();
+  listeners.get('playing')();
+  assert.equal(player.sourceBufferingHistory.get('source-3').stallCount, 0);
+
+  console.log('✓ player buffering history: repeated stalls are identified, persisted, and demoted without overriding explicit source picks');
+} finally {
+  Date.now = originalNow;
+}

@@ -1,0 +1,70 @@
+name: Source 2–6 live coverage and playback audit
+
+# This is an observational live audit, not a promise that every provider has
+# every title. GitHub-hosted runners can reach the real upstreams; the test
+# follows raw discovery through the real registry, relay, player, and late waves.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/src/**'
+      - 'backend/test/source-coverage-live-audit.mjs'
+      - 'src/**'
+      - 'embed.html'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/source-coverage-live-audit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source-coverage-live-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-audit:
+    name: live source coverage, late waves, and browser playback
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Trace Sources 2–6 against live upstreams and the full local relay
+        run: node backend/test/source-coverage-live-audit.mjs
+        env:
+          NODE_ENV: production
+          ELFURA_SECRET: live-coverage-audit-only-not-a-production-secret
+          ELFURA_CITADEL_ENABLED: '0'
+          ELFURA_MULTIMOVIES_ENABLED: '1'
+          ELFURA_NXSHA_ENABLED: '1'
+          ELFURA_VIDLY_ENABLED: '1'
+          ELFURA_ANIMESALT_ENABLED: '1'
+          ELFURA_VIDSYNC_R2_ENABLED: '1'
+          OPENSUBTITLES_ENABLED: '0'
+          ELFURA_RAM_CACHE: 'off'
+          ELFURA_RESOLVE_BUDGET_MS: '9000'
+          ELFURA_VERIFY_BREADTH: '72'
+          ELFURA_MIN_ADAPTER_PROBES: '3'
+          ELFURA_MAX_ADAPTER_PROBES: '16'
+          RESOLVE_TIMEOUT_MS: '15000'
+          TMDB_TIMEOUT_MS: '8000'
+          RELAY_MODE: full
+          ROXY_DATA_DIR: ${{ runner.temp }}/source-coverage-live-audit-data-${{ github.run_id }}
+          AUDIT_MODE: all
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/source-coverage-live-audit-${{ github.run_id }}.json
+      - name: Upload sanitized source coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-coverage-live-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/source-coverage-live-audit-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 14

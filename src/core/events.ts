@@ -20,6 +20,7 @@ export type EventName =
   | 'progress'
   | 'durationchange'
   | 'play'
+  | 'playRejected'
   | 'pause'
   | 'ended'
   | 'buffering'
@@ -35,6 +36,7 @@ export type EventName =
   | 'audio:unavailable'
   | 'subtitleTracks'
   | 'subtitleChange'
+  | 'subtitleError'
   | 'subtitleStyle'
   | 'qualityLevels'
   | 'qualityChange'
@@ -172,7 +174,9 @@ export class PostMessageBridge {
     if (this.bound) return;
     this.bound = true;
 
-    // Outbound: forward every bus event to the parent.
+    // Outbound: forward the public player events to the parent. Non-terminal
+    // local events such as `subtitleError` and `playRejected` stay in the frame:
+    // an optional track/play attempt must not trigger host player failover.
     const forward = (name: EventName) => (data: unknown) => this.post('event', name, data);
     const EVENTS: EventName[] = [
       'ready', 'state', 'timeupdate', 'progress', 'durationchange', 'play', 'pause', 'ended',

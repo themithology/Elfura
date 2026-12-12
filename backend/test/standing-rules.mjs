@@ -157,6 +157,16 @@ rule('AniList episode overrides stay separate from TMDB route episodes', () => {
   assert.match(source, /query\.anilistEpisode \?\? episode/, 'Source 5 uses AniList numbering when supplied');
 });
 
+rule('production stream tickets are server-bound and fully relayed', () => {
+  assert.match(read('backend/src/config.ts'), /BIND_STREAM_TICKETS/, 'the viewer-binding policy is configurable');
+  assert.match(read('backend/src/index.ts'), /bindPlaybackStreamTickets\(resolved, cfg\.secret, req\)/, 'the trusted media edge binds resolver tickets before returning them');
+  assert.match(read('backend/src/relay.ts'), /verifyStreamTicketBinding\(opts\.secret, req,/, 'the relay verifies the fingerprint server-side');
+  assert.match(read('backend/src/relay.ts'), /setRelayResponseCache\(res, policy, ticket\.vb\)/, 'viewer-bound relay responses are not cached before verification');
+  assert.match(read('backend/src/relay.ts'), /Boolean\(ticket\.vb\)/, 'bound sessions force relay mode before manifest rewriting');
+  assert.match(read('backend/src/relay.ts'), /options\.viewerBinding !== undefined/, 'the TypeScript HLS/DASH cores refuse offload when a binding is present');
+  assert.match(read('native/elfura-fast/src/lib.rs'), /options\.viewer_binding\.is_none\(\)/, 'the native HLS core also refuses bound direct offload');
+});
+
 rule('playback tokens stay stateless HMAC', () => {
   assert.match(read('backend/src/security.ts'), /createHmac/, 'no session store, safe across processes');
 });

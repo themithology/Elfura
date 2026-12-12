@@ -1,7 +1,8 @@
 import { normalizeLang } from './lang.js';
 
 interface Box { type: string; start: number; end: number; data: number }
-interface AudioMetadata { trackCount: number; languages: string[] }
+export interface Mp4AudioEvidence { trackCount: number; languages: string[] }
+type AudioMetadata = Mp4AudioEvidence;
 
 function boxes(buf: Buffer, from: number, to: number): Box[] | null {
   const result: Box[] = [];
@@ -97,18 +98,20 @@ function findMoov(buf: Buffer, tail: boolean): Box | undefined {
  * tagged track can now contribute a language. If even one track is untagged,
  * return no language set rather than implying that the known tracks are all of it.
  */
-export function extractMp4AudioLanguages(buf: Buffer, tail = false): string[] {
+export function extractMp4AudioEvidence(buf: Buffer, tail = false): Mp4AudioEvidence {
   const moov = findMoov(buf, tail);
-  if (!moov) return [];
-  return audioMetadata(buf, moov)?.languages ?? [];
+  if (!moov) return { trackCount: 0, languages: [] };
+  return audioMetadata(buf, moov) ?? { trackCount: 0, languages: [] };
+}
+
+export function extractMp4AudioLanguages(buf: Buffer, tail = false): string[] {
+  return extractMp4AudioEvidence(buf, tail).languages;
 }
 
 /** Only one audio track with an explicit mdhd language is single-language proof. */
 export function extractMp4SingleAudioLanguage(buf: Buffer, tail = false): string | null {
-  const moov = findMoov(buf, tail);
-  if (!moov) return null;
-  const metadata = audioMetadata(buf, moov);
-  return metadata?.trackCount === 1 && metadata.languages.length === 1 ? metadata.languages[0] : null;
+  const evidence = extractMp4AudioEvidence(buf, tail);
+  return evidence.trackCount === 1 && evidence.languages.length === 1 ? evidence.languages[0] : null;
 }
 
 /** Walk box headers without downloading large sample tables. `fetchWindow`
@@ -202,13 +205,20 @@ async function extractMp4AudioMetadataByRanges(
 }
 
 /** Language set from every MP4 audio track using bounded range reads. */
+export async function extractMp4AudioEvidenceByRanges(
+  head: Buffer,
+  total: number,
+  fetchWindow: (offset: number, length: number) => Promise<Buffer | null>,
+): Promise<Mp4AudioEvidence> {
+  return await extractMp4AudioMetadataByRanges(head, total, fetchWindow) ?? { trackCount: 0, languages: [] };
+}
+
 export async function extractMp4AudioLanguagesByRanges(
   head: Buffer,
   total: number,
   fetchWindow: (offset: number, length: number) => Promise<Buffer | null>,
 ): Promise<string[]> {
-  const metadata = await extractMp4AudioMetadataByRanges(head, total, fetchWindow);
-  return metadata?.languages ?? [];
+  return (await extractMp4AudioEvidenceByRanges(head, total, fetchWindow)).languages;
 }
 
 /** Bounded range-reader compatibility helper; only a single audio track is proof. */

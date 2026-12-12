@@ -1,7 +1,7 @@
 name: Native HLS port (Rust) — build, replay and parity
 
 # Builds the optional @elfura/fast-relay addon from native/elfura-fast and proves
-# it against (a) the 25-case ticket-normalizing fixture and (b) every real call
+# it against (a) the 26-case ticket-normalizing fixture and (b) every real call
 # `fast-anything port` records from the synthetic-but-realistic rewrite workload.
 # `fast-anything verify` cannot pass for this function (tickets are AES-256-GCM
 # with random IVs; re-running the original JS differs from its own recording),
@@ -46,7 +46,7 @@ jobs:
         run: |
           cp native/elfura-fast/target/release/libelfura_fast.so native/fast-relay/elfura-fast.linux-x64-gnu.node
           ls -la native/fast-relay/
-      - name: Parity fixture against the native addon (must stay 25/25)
+      - name: Parity fixture against the native addon (must stay 26/26)
         run: ELFURA_FAST_REQUIRE=1 ELFURA_FAST_NATIVE=$PWD/native/fast-relay/elfura-fast.linux-x64-gnu.node node backend/test/native-hls-parity.mjs
       - name: Re-record real calls with fast-anything
         run: |

@@ -17,7 +17,11 @@ import urllib.request
 import zipfile
 
 root = Path(__file__).resolve().parent.parent
-bundle = root / 'elfura-pterodactyl.zip'
+# Verify an alternate build without replacing the checked-in rollback archive.
+_bundle_override = os.environ.get('ELFURA_PTERODACTYL_ZIP_PATH')
+bundle = Path(_bundle_override).expanduser() if _bundle_override else root / 'elfura-pterodactyl.zip'
+if not bundle.is_absolute():
+    bundle = root / bundle
 with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
     target = Path(tmp)
     (target / 'dist/backend').mkdir(parents=True)

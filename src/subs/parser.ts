@@ -347,16 +347,23 @@ export function parseCues(body: string, url?: string): { cues: Cue[]; format: Cu
   return { cues, format };
 }
 
-/** Load and parse a remote subtitle file with a timeout. */
-export async function fetchCues(url: string, timeoutMs = 8000): Promise<{ cues: Cue[]; format: CueFormat; lang?: string }> {
+/** Fetch bounded subtitle text with a timeout; never put the signed URL in an error message. */
+export async function fetchSubtitleText(url: string, timeoutMs = 8000): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: ctrl.signal, credentials: 'omit' });
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const body = await res.text();
-    return { ...parseCues(body, url) };
+    if (body.length > 4 * 1024 * 1024) throw new Error('subtitle response too large');
+    return body;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Load and parse a remote subtitle file with a timeout. */
+export async function fetchCues(url: string, timeoutMs = 8000): Promise<{ cues: Cue[]; format: CueFormat; lang?: string }> {
+  const body = await fetchSubtitleText(url, timeoutMs);
+  return { ...parseCues(body, url) };
 }

@@ -118,6 +118,103 @@ function makePlayer({ audioTracks, hls = null, dash = null, HlsClass = null, Das
   assert.equal(player.emittedEvents.filter(({ event }) => event === 'audioChange').length, 1, 'failed switch emits no audioChange event');
 }
 
+// Native HLS (notably Safari's fallback path): enumerate AudioTrackList
+// language/name metadata, honor the requested language, and switch the enabled
+// rendition when the viewer chooses another native track.
+{
+  const trackListeners = new Map();
+  const nativeTracks = [
+    { language: 'eng', label: 'English Stereo', enabled: true },
+    { language: 'und', label: 'हिन्दी 5.1', enabled: false },
+  ];
+  const audioTrackList = {
+    length: nativeTracks.length,
+    addEventListener(event, fn) {
+      const set = trackListeners.get(event) ?? new Set();
+      set.add(fn);
+      trackListeners.set(event, set);
+    },
+    removeEventListener(event, fn) { trackListeners.get(event)?.delete(fn); },
+    dispatch(event) { for (const fn of [...(trackListeners.get(event) ?? [])]) fn({ type: event }); },
+  };
+  nativeTracks.forEach((track, index) => { audioTrackList[index] = track; });
+  const videoListeners = new Map();
+  const video = {
+    audioTracks: audioTrackList,
+    currentTime: 0,
+    paused: true,
+    readyState: 0,
+    muted: false,
+    volume: 1,
+    playbackRate: 1,
+    addEventListener(event, fn) {
+      const set = videoListeners.get(event) ?? new Set();
+      set.add(fn);
+      videoListeners.set(event, set);
+    },
+    removeEventListener(event, fn) { videoListeners.get(event)?.delete(fn); },
+    dispatch(event) { for (const fn of [...(videoListeners.get(event) ?? [])]) fn({ type: event }); },
+    canPlayType: () => 'maybe',
+    play: async () => {},
+    pause() {},
+    removeAttribute() {},
+  };
+  const player = makePlayer({ audioTracks: [] });
+  Object.assign(player, {
+    video,
+    currentSource: { id: 'native-hls', sourceId: 'source-1', multiAudio: true, audioTracks: [], subtitles: [] },
+    desiredAudioLang: 'hi',
+    initialAudioApplied: true,
+    engineKind: 'native',
+    engineLoadSeq: 41,
+    input: { config: { autoplay: false, lang: 'hi', audioTracks: [], persistAudio: false } },
+  });
+  player.recordDiscoveredAudioLangs = ElfuraPlayer.prototype.recordDiscoveredAudioLangs;
+
+  player.loadNative('/hls/master.m3u8', 41);
+  video.dispatch('loadedmetadata');
+  assert.deepEqual(player.audioTracks.filter(track => track.kind === 'native').map(track => track.lang), ['hi', 'en'],
+    'native HLS language tags and unambiguous rendition names must become native choices');
+  assert.equal(player.currentAudio?.lang, 'hi', 'the requested native HLS language is selected');
+  assert.equal(nativeTracks[0].enabled, false);
+  assert.equal(nativeTracks[1].enabled, true, 'the native HLS rendition is actually enabled');
+
+  assert.equal(await player.setAudio('native:0'), true);
+  assert.equal(player.currentAudio?.lang, 'en');
+  assert.equal(nativeTracks[0].enabled, true, 'setAudio switches the native HLS rendition');
+  assert.equal(nativeTracks[1].enabled, false);
+  player.clearNativeAudioTrackListeners();
+}
+
+// hls.js: match a requested rendition from its manifest metadata even when the
+// LANGUAGE field is und and NAME contains a localized, channel-qualified label.
+{
+  const player = makePlayer({ audioTracks: [] });
+  Object.assign(player, {
+    currentSource: { id: 'hls-multi', sourceId: 'source-1', multiAudio: true, audioTracks: [], subtitles: [] },
+    desiredAudioLang: 'hi',
+    initialAudioApplied: true,
+    input: { config: { lang: 'hi', audioTracks: [], persistAudio: false } },
+  });
+  const manifestTracks = [
+    { id: 0, lang: 'eng', name: 'English Stereo', default: true },
+    { id: 1, lang: 'und', name: 'हिन्दी 5.1', default: false },
+  ];
+  const hls = { audioTrack: 0 };
+  player.handleHlsAudioTracksUpdated(hls, manifestTracks);
+  assert.equal(hls.audioTrack, 1, 'the requested Hindi rendition is selected before default English audio');
+  assert.equal(player.currentAudio?.lang, 'hi');
+  assert.equal(player.audioTracks.find(track => track.lang === 'hi')?.label, 'Hindi',
+    'manifest labels become a canonical, user-facing language name');
+  assert.equal(player.audioTracks.find(track => track.lang === 'en')?.label, 'English');
+
+  const probeHls = { audioTrack: 0 };
+  assert.equal(player.applyHlsProbeAudioSelection(
+    { targetLang: 'hi', opt: player.currentSource }, manifestTracks, probeHls,
+  ), true, 'language probes use the same manifest-label normalization');
+  assert.equal(probeHls.audioTrack, 1);
+}
+
 // DASH: use a label when MediaInfo.lang is absent, select the exact track, and
 // only resolve once TRACK_CHANGE_RENDERED reports that audio MediaInfo.
 {
@@ -379,6 +476,9 @@ function makeEngineErrorPlayer(loadSeq = 1) {
       destroyed: false,
       resolveGeneration: 0,
       episodeGeneration: 0,
+      lateSourceUpgradeProbeInFlight: false,
+      lateSourceUpgradeProbeSeq: 0,
+      lateSourceUpgradeProbeRetryAfter: new Map(),
       desiredAudioLang: null,
       emittedEvents: [],
       emit(event, payload) { this.emittedEvents.push({ event, payload }); },

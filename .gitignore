@@ -8,6 +8,7 @@ dist/
 !.env.example
 *.zip
 !elfura-pterodactyl.zip
+tgvidx-case-study.json
 
 # Private, persistent Roxy analytics and site bans
 data/

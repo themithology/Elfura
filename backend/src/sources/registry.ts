@@ -20,7 +20,15 @@ import { candidateEvidence, cachedCandidateEvidence, cachedCandidateEvidenceAgeM
 import { durationFits, durationToleranceSec } from './duration.js';
 import { installNetTap, summarizeNet, tapRequests } from './net-tap.js';
 import { createResolverDiscoveryFetch } from './dumb-broker.js';
-import { selectPlaybackCandidates, MAX_LISTED_SOURCES, MAX_SEPARATE_DUBS } from './selection.js';
+import {
+    comparePlaybackOptionPriority,
+    orderCandidatesForAudioDiscovery,
+    playbackPriorityTier,
+    sampleCandidatesForAudioDiscovery,
+    selectPlaybackCandidates,
+    MAX_LISTED_SOURCES,
+    MAX_SEPARATE_DUBS,
+} from './selection.js';
 // Raised for a 4 GB container (was 256). One row is a resolved title's
 // candidates; 1024 of those is the difference between every viewer in a
 // spike re-resolving the same episode and the first one paying for it.
@@ -28,10 +36,10 @@ const MAX_ADAPTER_CACHE_ENTRIES = 1024;
 const ADAPTER_CACHE_TTL_MS = 4 * 60_000;
 /** Small collection grace; slow sources are returned by the existing late-wave path. */
 const EARLY_GRACE_MS = 150;
-/** Give concurrent adapters 1.5 s to join the first playable wave before returning it.
- * Pinned by committed acceptance tests: a source answering at ~1.2 s must be in
- * the first response, not relegated to the late wave. */
-const MIN_JOIN_MS = 1_500;
+/** Default first-wave join: return a verified fallback without waiting for the full source board. */
+const MIN_JOIN_MS = 1_000;
+/** Preserve the previous 1.5 s join when a viewer explicitly requests an audio language. */
+const PREFERRED_LANGUAGE_JOIN_MS = 1_500;
 /** Total trait-gated first-wave window for a quick AnimeSalt result to join a fallback. */
 const ANIME_FIRST_WAVE_JOIN_MS = 1_800;
 /** Floor for one probe window; an inconclusive lane stays available as fallback. */
@@ -47,11 +55,10 @@ const resolveBudgetMs = () => {
     return Number.isFinite(raw) ? Math.max(3000, Math.min(20_000, raw)) : 5000;
 };
 /** Operator-tunable probe budget for the shared verification batch. Defaults are
- * deliberately small: every lane costs at least one upstream fetch (plus up to two
- * child-playlist fetches for HLS masters) per resolve, and unverified lanes are
- * still listed behind verified ones by the coverage pass — probing fewer lanes
- * trades verified-first ordering for CPU, never for coverage. Raise
- * ELFURA_VERIFY_BREADTH on beefier boxes. */
+ * bounded: every lane costs at least one upstream fetch (plus up to two
+ * child-playlist fetches for HLS masters) per resolve. The expanded default is
+ * spread across sources and remains deadline/worker-pool limited; operators can
+ * tune ELFURA_VERIFY_BREADTH on constrained or beefier boxes. */
 const probeBudgetEnv = (name: string, fallback: number, min: number, max: number): number => {
     const raw = Number(process.env[name]);
     return Number.isFinite(raw) && raw > 0 ? Math.max(min, Math.min(max, Math.floor(raw))) : fallback;
@@ -62,11 +69,11 @@ const probeBudgetEnv = (name: string, fallback: number, min: number, max: number
  * so a prolific language/server lane cannot starve another source.
  * Liveness budgets, rather than a provider-specific cap, bound the total work.
  */
-const VERIFY_BREADTH_TARGET = probeBudgetEnv('ELFURA_VERIFY_BREADTH', 36, 4, 150);
+const VERIFY_BREADTH_TARGET = probeBudgetEnv('ELFURA_VERIFY_BREADTH', 72, 4, 150);
 /** Never let a small-share source go entirely unprobed. */
 const MIN_ADAPTER_PROBES = probeBudgetEnv('ELFURA_MIN_ADAPTER_PROBES', 3, 1, 8);
-/** No single source may consume the whole probe batch. */
-const MAX_ADAPTER_PROBES = probeBudgetEnv('ELFURA_MAX_ADAPTER_PROBES', 8, 2, 48);
+/** A wider per-source sample improves the chance of finding unlabelled multilingual manifests. */
+const MAX_ADAPTER_PROBES = probeBudgetEnv('ELFURA_MAX_ADAPTER_PROBES', 16, 2, 48);
 /** Per-source cap on lanes that were never examined at all this request.
  * Probed-but-unproven lanes (slow, throttled) are kept as before; this only
  * bounds lanes nobody looked at, which is where dead junk used to enter. */
@@ -92,10 +99,15 @@ const MAX_WAVE_BYTES = 32 * 1024 * 1024;
 const MAX_LATE_RESPONSE_ENTRIES = 256;
 const LATE_RESPONSE_TTL_MS = 10_000;
 function candidateSingleAudioLang(candidate) {
-    const verified = candidate.audioLang;
-    if (verified && normalizeLang(verified).code !== 'und')
-        return verified;
-    return candidate.claimedAudioLang || verified || 'und';
+    const measured = candidate.audioLang;
+    return measured && normalizeLang(measured).code !== 'und' ? measured : 'und';
+}
+function candidateHasMeasuredAudioLanguage(candidate) {
+    return [candidate.audioLang, ...(candidate.availableAudioLangs ?? [])]
+        .some(language => {
+        const code = normalizeLang(language).code;
+        return code !== 'und' && code !== 'mul';
+    });
 }
 export class SourceRegistry {
     adapters;
@@ -279,7 +291,8 @@ export class SourceRegistry {
                                 .update(candidate.url).digest('hex').slice(0, 12),
                             type: candidate.type,
                             claimedAudio: candidate.claimedAudioLang ?? candidate.audioLang ?? null,
-                            claimedMultiAudio: candidate.audioLabel === 'Multi-Audio',
+                            claimedMultiAudio: candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true ||
+                                candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1,
                             manifestMultiAudio: !!evidence?.alive && new Set(evidence.discoveredAudioLangs ?? []).size > 1,
                             manifestStatus: evidence?.alive ? 'reachable' : evidence?.confirmedDead ? 'failed' : 'unknown',
                             claimedQuality: /^[a-z0-9 ._-]{1,32}$/i.test(candidate.quality) ? candidate.quality : 'unknown',
@@ -345,7 +358,8 @@ export class SourceRegistry {
             addSample(adapter, selectedEntries.find(x => x.adapter.id === adapter.id)?.candidate);
         }
         for (const adapter of this.adapters) {
-            const hindi = (diagnosticCandidates.get(adapter.id) ?? []).find(c => c.audioLang === 'hi');
+            const hindi = (diagnosticCandidates.get(adapter.id) ?? []).find(c =>
+                c.audioLang === 'hi' || c.claimedAudioLang === 'hi' || c.claimedAudioLangs?.includes('hi'));
             addSample(adapter, hindi);
         }
         const playbackChecks = [];
@@ -518,6 +532,11 @@ export class SourceRegistry {
         const requestedAdapter = singleSource ? this.adapters.find(adapter => adapter.id === params.sourceId) : null;
         const requestedDiscoveryMs = Number(requestedAdapter?.discoveryTimeoutMs ?? 0);
         const hasAniListRouteHint = Boolean(params.anilistId || params.anilistEpisode !== undefined);
+        const hasPreferredAudioLanguage = typeof params.preferredLang === 'string' &&
+            params.preferredLang.trim().length > 0 && normalizeLang(params.preferredLang).code !== 'und';
+        // Spend only the previous 500 ms of join headroom on a language-hinted
+        // request, where a matching multi-audio source can change what is useful.
+        const firstWaveJoinMs = hasPreferredAudioLanguage ? PREFERRED_LANGUAGE_JOIN_MS : MIN_JOIN_MS;
         // Only an operator switch removes a source here. A source that has failed
         // every time for a week is still asked, because nothing here may decide on
         // its own that a provider is finished — that judgment belongs to the person
@@ -536,7 +555,7 @@ export class SourceRegistry {
         );
         const deadline = resolveStartedAt +
             (lateOnly ? 2_200 : singleSource ? singleSourceBudgetMs : hasAniListRouteHint ? 7_000 : resolveBudgetMs());
-        // Fairness window for the adapter race (see EARLY_GRACE_MS / MIN_JOIN_MS).
+        // Fairness window for the adapter race (see EARLY_GRACE_MS / firstWaveJoinMs).
         const remaining = () => Math.max(0, deadline - Date.now());
         const wait = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
         this.lastEmptyReason = null;
@@ -730,10 +749,10 @@ export class SourceRegistry {
                     firstWithCandidatesDone = true;
                     if (activeAdapters.length > 1 && doneCount + 1 < activeAdapters.length) {
                         // Never let the fastest source decide the window for everyone else:
-                        // wait out a minimum join period, then a short grace, so a source
-                        // that needs ~2 s is not cut because another answered in 700 ms.
+                        // wait out the request-specific join period, then a short grace, so
+                        // a source is not cut just because another answered quickly.
                         const elapsed = Date.now() - resolveStartedAt;
-                        const grace = Math.max(EARLY_GRACE_MS, MIN_JOIN_MS - elapsed);
+                        const grace = Math.max(EARLY_GRACE_MS, firstWaveJoinMs - elapsed);
                         lagTimer = setTimeout(() => earlyRelease?.(), grace);
                     }
                 }
@@ -786,45 +805,12 @@ export class SourceRegistry {
             // leftovers. A single source with 20 candidates must not starve every
             // other source out of the shared verification budget.
             //
-            // Ordering within an adapter is language-aware. A multi-language source
-            // emits one lane per language in provider order, so plain index order
-            // probes its first N languages and skips the rest - the exact variety the
-            // source was added for. Taking one lane per distinct language first means
-            // a 21-lane source spends its probe budget across 8 languages instead of
-            // 21 rows of the same one.
+            // Catalog multi-layout hints lead inspection but are interleaved with
+            // broadly sampled candidates. Language/host buckets rotate so a long
+            // same-language prefix cannot hide multilingual manifests further down.
             if (isPriorityAnime())
                 ready.sort((a, b) => Number(priorityIds.has(b.adapter.id)) - Number(priorityIds.has(a.adapter.id)));
-            const perAdapter = ready.map((entry) => {
-                // A provider's Multi-Audio label is not language evidence and is
-                // never published as a verified mode. It is, however, a useful
-                // probe hint: inspect the manifest early so real track languages
-                // can replace the unknown label before the first response is sealed.
-                const candidates = entry.result.candidates;
-                const isAudioLayoutClaim = (candidate) => candidate.multiAudio === true || candidate.audioLabel === 'Multi-Audio';
-                const probeFirst = candidates.filter(isAudioLayoutClaim);
-                const probeFirstSet = new Set(probeFirst);
-                const byLanguage = new Map();
-                for (const cand of candidates) {
-                    if (probeFirstSet.has(cand)) continue;
-                    const lang = cand.claimedAudioLang ?? cand.audioLang ?? '';
-                    const bucket = byLanguage.get(lang);
-                    if (bucket)
-                        bucket.push(cand);
-                    else
-                        byLanguage.set(lang, [cand]);
-                }
-                if (byLanguage.size < 2)
-                    return [...probeFirst, ...candidates.filter(candidate => !probeFirstSet.has(candidate))];
-                const ordered = [];
-                const buckets = [...byLanguage.values()];
-                const maxBucket = Math.max(...buckets.map((bucket) => bucket.length));
-                for (let i = 0; i < maxBucket; i += 1) {
-                    for (const bucket of buckets)
-                        if (bucket[i])
-                            ordered.push(bucket[i]);
-                }
-                return [...probeFirst, ...ordered];
-            });
+            const perAdapter = ready.map(entry => orderCandidatesForAudioDiscovery(entry.result.candidates));
             const totalLaneCount = perAdapter.reduce((sum, list) => sum + list.length, 0);
             const breadths = perAdapter.map((list) => {
                 const lanes = list.length;
@@ -839,14 +825,15 @@ export class SourceRegistry {
             });
             const tagged = [];
             for (let adapterIdx = 0; adapterIdx < perAdapter.length; adapterIdx += 1) {
-                for (let i = 0; i < breadths[adapterIdx]; i += 1) {
-                    const cand = perAdapter[adapterIdx][i];
-                    if (cand)
-                        tagged.push({ ...cand, key: `${adapterIdx}::${cand.key}` });
+                const sample = sampleCandidatesForAudioDiscovery(perAdapter[adapterIdx], breadths[adapterIdx]);
+                for (const cand of sample) {
+                    tagged.push({ ...cand, key: `${adapterIdx}::${cand.key}` });
                 }
             }
             const priorityProbeUrls = new Set(tagged
-                .filter(candidate => candidate.multiAudio === true || candidate.audioLabel === 'Multi-Audio')
+                .filter(candidate => candidate.audioLayoutHint === 'multi' || candidate.multiAudio === true ||
+                    candidate.audioLabel === 'Multi-Audio' || (candidate.claimedAudioLangs?.length ?? 0) > 1 ||
+                    (candidate.reportedAudioLangs?.length ?? 0) > 1 || (candidate.availableAudioLangs?.length ?? 0) > 1)
                 .map(candidate => candidate.url));
             if (isPriorityAnime()) {
                 for (const candidate of tagged) {
@@ -1109,7 +1096,8 @@ export class SourceRegistry {
                 counts.set(adapter.id, new Map());
             const seq = (sequences.get(adapter.id) ?? 0) + 1;
             sequences.set(adapter.id, seq);
-            const option = this.sealCandidate(adapter, candidate, seq, counts.get(adapter.id), streamBase);
+            const runtimeMatch = expectedRuntimeSec !== null ? rankHint(candidate.url) === 0 : undefined;
+            const option = this.sealCandidate(adapter, candidate, seq, counts.get(adapter.id), streamBase, runtimeMatch);
             const evidence = candidateEvidence(candidate);
             const duration = evidence?.durationSec ?? null;
             if (!evidence?.alive)
@@ -1173,94 +1161,25 @@ export class SourceRegistry {
                 }
             }
         }
-        // Hierarchy: genuine multi-audio streams (several languages muxed in one
-        // manifest) lead, then multi-quality ABR streams (a real rendition
-        // ladder), then known single-quality streams, and only then streams
-        // whose quality is unknown. Stable within each tier.
-        const qualityTierOf = (o) => {
-            const n = o.qualityLadder?.length ?? o.qualityOptions ?? 0;
-            if (n > 1)
-                return 0;
-            if (n === 1 || (o.quality && o.quality !== 'auto'))
-                return 1;
-            return 2;
-        };
-        const animeVariantTier = (o, language) => {
-            if (!o.audioVariant)
-                return 2;
-            const primary = language ? normalizeLang(language).code.split('-')[0] : '';
-            const preferred = primary === 'en' ? 'dub' : 'sub';
-            return o.audioVariant === preferred ? 0 : 1;
-        };
-        if (!params.preferredLang) {
-            uniformOptions.sort((a, b) => Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
-                Number(!!b.animePriority) - Number(!!a.animePriority) ||
-                Number(!!b.multiAudio) - Number(!!a.multiAudio) ||
-                qualityTierOf(a) - qualityTierOf(b) ||
-                animeVariantTier(a) - animeVariantTier(b));
-        }
-        // When a preferred audio language is requested, promote matching streams
-        // across ALL active adapters ordered dynamically by real server speed —
-        // explicitly treating Multi-Audio streams that carry `prefCode` as top-tier
-        // citizens alongside direct dubs (with a -65ms ABR CDN bonus over slow single-dub re-encodes).
-        if (params.preferredLang) {
-            const prefCode = normalizeLang(params.preferredLang).code;
-            if (prefCode && prefCode !== 'und') {
-                const prefPrimary = prefCode.split('-')[0];
-                // 0 = this stream carries the requested language, 1 = it does not say,
-                // 2 = it carries something else.
-                //
-                // There used to be a rung between "carries it" and "does not say" that
-                // held provider LABELS — a single-dub row claiming "Hindi" scored 1, a
-                // manifest-verified multi-audio set containing "en" scored 0, and a row
-                // that merely CLAIMED "en" also scored 1. The intent was to rank a
-                // measurement above a claim, but the effect was worse than the problem:
-                // a 5302MB stream whose language was a CLAIM lost the primary slot to a
-                // 2023MB stream the size rule should have beaten purely on bytes.
-                //
-                // The owner's rule is explicit — "within the requested language, the
-                // biggest stream should open" — and it cannot hold if a claim and a
-                // measurement of the SAME language sit in different tiers, because the
-                // tier is compared before the size. So the rung is gone.
-                //
-                // Nothing is weakened by removing it. A claim is compared against a
-                // measurement only AFTER the response has established that both carry
-                // the requested language, and the response already distinguishes them:
-                // `audioLang` is verified, `claimedAudioLang` is labelled, and the player
-                // is told which is which. Ordering by size inside one language is exactly
-                // what the rule asks for.
-                const scoreOpt = (opt) => {
-                    const direct = opt.audioLang?.split('-')[0] === prefPrimary;
-                    const multi = !!opt.availableAudioLangs?.some((l) => l.split('-')[0] === prefPrimary);
-                    const claimed = opt.claimedAudioLang?.split('-')[0] === prefPrimary;
-                    if (direct || multi || claimed)
-                        return 0;
-                    if (opt.multiAudio && !opt.availableAudioLangs?.length)
-                        return 1;
-                    return 2;
-                };
-                const effectiveSpeedMs = (opt) => {
-                    const base = opt.latencyHintMs ?? 550;
-                    return opt.multiAudio ? base - 65 : base;
-                };
-                // Size is part of this sort, not only of the earlier one. This pass used
-                // to run purely on latency and silently overwrite the size order, which
-                // is how a 400MB stream became primary over a 1376MB one in the same
-                // language. A stream with no measurement sorts below a measured one.
-                const sizeDesc = (opt) => typeof opt.measuredBytes === 'number' && opt.measuredBytes > 0 ? opt.measuredBytes : -1;
-                // Confidence must precede language preference: provider labels and a
-                // readable HLS master (including Source 5) can expose Hindi before a
-                // stream is known to work. Keep unknown candidates as fallbacks, but
-                // never let an unverified claim displace a stream verified this request.
-                uniformOptions.sort((a, b) => Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
-                    scoreOpt(a) - scoreOpt(b) ||
-                    Number(!!b.animePriority) - Number(!!a.animePriority) ||
-                    animeVariantTier(a, prefCode) - animeVariantTier(b, prefCode) ||
-                    sizeDesc(b) - sizeDesc(a) ||
-                    qualityTierOf(a) - qualityTierOf(b) ||
-                    effectiveSpeedMs(a) - effectiveSpeedMs(b));
-            }
-        }
+        // Capability classes are the hard order, including an unconditional
+        // final block for advertised/measured 4K. Runtime/liveness correctness
+        // and soft language, size, speed, or provider preferences cannot lift a
+        // lower class. Startup primary is selected from confirmed-ready rows below.
+        const preferredSortLanguage = params.preferredLang && normalizeLang(params.preferredLang).code !== 'und'
+            ? params.preferredLang
+            : null;
+        const sizeDesc = (opt) => typeof opt.measuredBytes === 'number' && opt.measuredBytes > 0
+            ? opt.measuredBytes
+            : -1;
+        const effectiveSpeedMs = (opt) => opt.latencyHintMs ?? 550;
+        uniformOptions.sort((a, b) =>
+            playbackPriorityTier(a) - playbackPriorityTier(b) ||
+            Number(a.runtimeMatch === false) - Number(b.runtimeMatch === false) ||
+            Number(!!a.livenessUnverified) - Number(!!b.livenessUnverified) ||
+            comparePlaybackOptionPriority(a, b, preferredSortLanguage) ||
+            Number(!!b.animePriority) - Number(!!a.animePriority) ||
+            sizeDesc(b) - sizeDesc(a) ||
+            effectiveSpeedMs(a) - effectiveSpeedMs(b));
         const resolveMs = Date.now() - resolveStartedAt;
         if (resolveMs > 8000) {
             console.warn(`[elfura-resolve] SLOW ${resolveMs}ms type=${params.type} tmdb=${params.tmdbId} options=${uniformOptions.length}`);
@@ -1291,7 +1210,10 @@ export class SourceRegistry {
                     return false;
                 if (lang.split('-')[0] === requestedPrimary)
                     return true;
-                return !!option.availableAudioLangs?.some((l) => l.split('-')[0] === requestedPrimary);
+                if (option.availableAudioLangs?.some((l) => l.split('-')[0] === requestedPrimary))
+                    return true;
+                return !candidateHasMeasuredAudioLanguage(option) &&
+                    !!option.reportedAudioLangs?.some((l) => l.split('-')[0] === requestedPrimary);
             };
             const anyCarries = uniformOptions.some(carries);
             const primaryCarries = carries(uniformOptions[0]);
@@ -1302,10 +1224,16 @@ export class SourceRegistry {
                 languageFallback = { requested, reason: 'nothing-played' };
             }
         }
+        // Keep the ordered list's 4K-last rule absolute, but never start blindly
+        // on a source the liveness/runtime gates did not confirm when a ready
+        // candidate exists. The player may promote a better late row after it
+        // proves readiness off-stream.
+        const primary = uniformOptions.find(option =>
+            !option.livenessUnverified && !option.animeUnverified && option.runtimeMatch !== false) ?? uniformOptions[0];
         const response = {
             ok: true as const,
             media,
-            primary: uniformOptions[0],
+            primary,
             sources: uniformOptions,
             ...(size ? { size } : {}),
             ...(languageFallback ? { languageFallback } : {}),
@@ -1374,17 +1302,13 @@ export class SourceRegistry {
     lateResponseCacheSnapshot() {
         return { ...this.lateResponseStats, size: this.lateResponseCache.size };
     }
-    sealCandidate(adapter, cand, seq, labelCounts, streamBase) {
-        // Build strictly anonymized display label using ONLY adapter.label + audio/quality traits
+    sealCandidate(adapter, cand, seq, labelCounts, streamBase, runtimeMatch) {
+        // Source labels carry only source/quality descriptors. Measured codes
+        // remain distinct from provider reports; reports are source-level choices
+        // only when this candidate has no measured language to use instead.
         let trait = '';
-        if (adapter.traits?.includes('hardSubtitle') && cand.animeSubtitleMode === 'hard') {
-            trait = 'Provider-labelled Hard Sub';
-        }
-        else if (cand.multiAudio) {
+        if (cand.multiAudio && (cand.availableAudioLangs?.length ?? 0) > 1) {
             trait = 'Multi-Audio';
-        }
-        else if (cand.audioLabel && cand.audioLabel !== 'Original') {
-            trait = cand.audioLabel;
         }
         else if (cand.quality && cand.quality !== 'auto') {
             trait = cand.quality.toUpperCase();
@@ -1402,6 +1326,9 @@ export class SourceRegistry {
         const singleDubHint = !cand.multiAudio && candidateAudioHint && candidateAudioHint !== 'und'
             ? candidateAudioHint
             : undefined;
+        const reportedAudioLangs = candidateHasMeasuredAudioLanguage(cand) ? [] : [...new Set((cand.reportedAudioLangs ?? [])
+            .map(language => normalizeLang(language).code)
+            .filter(language => language !== 'und' && language !== 'mul'))];
         const proxyOptions = {
             ...(cand.restrictedOrigin ? { restrictedOrigin: cand.restrictedOrigin } : {}),
             ...(singleDubHint ? { audioLang: singleDubHint } : {}),
@@ -1442,7 +1369,9 @@ export class SourceRegistry {
             url: `${streamBase}?t=${encodeURIComponent(sealStreamTicket(this.cfg.secret, {
                 u: cand.url,
                 ...(cand.headers && Object.keys(cand.headers).length ? { h: cand.headers } : {}),
-                ...(cand.type === 'hls' && cand.fallbackReferer ? { rf: cand.fallbackReferer } : {}),
+                ...((cand.type === 'hls' || (adapter.id === 'source-3' && cand.type === 'mp4')) && cand.fallbackReferer
+                    ? { rf: cand.fallbackReferer }
+                    : {}),
                 // The relay uses this marker to rewrite root manifests and to
                 // apply byte ranges / segment transforms correctly. Without `m`,
                 // query-shaped or octet-stream HLS URLs were passed through as
@@ -1452,6 +1381,8 @@ export class SourceRegistry {
                 ...(proxyOptions.audioLang ? { l: proxyOptions.audioLang } : {}),
             }))}`,
             quality: cand.quality || 'auto',
+            ...(cand.fourKCapable ? { fourKCapable: true } : {}),
+            ...(runtimeMatch !== undefined ? { runtimeMatch } : {}),
             ...(cand.qualityLabelsUnreliable ? { qualityLabelsUnreliable: true } : {}),
             ...(cand.qualityLadder?.length ? { qualityLadder: cand.qualityLadder } : {}),
             ...((cand.qualityOptions ?? cand.qualityLadder?.length) !== undefined
@@ -1469,16 +1400,11 @@ export class SourceRegistry {
                 ? { declaredBitrateBps: cand.declaredBitrateBps }
                 : {}),
             ...(cand.audioLang ? { audioLang: cand.audioLang } : {}),
-            ...(cand.claimedAudioLang && (!cand.audioLang || normalizeLang(cand.audioLang).code === 'und') ? { claimedAudioLang: cand.claimedAudioLang } : {}),
-            ...(cand.claimedAudioLangs?.length ? { claimedAudioLangs: [...new Set(cand.claimedAudioLangs)] } : {}),
-            ...(adapter.traits?.length ? { traits: [...adapter.traits] } : {}),
-            ...(cand.audioVariant ? { audioVariant: cand.audioVariant } : {}),
+            ...(reportedAudioLangs.length ? { reportedAudioLangs } : {}),
+            ...(adapter.traits?.some(trait => trait !== 'hardSubtitle')
+                ? { traits: adapter.traits.filter(trait => trait !== 'hardSubtitle') }
+                : {}),
             ...(cand.availableAudioLangs?.length ? { availableAudioLangs: cand.availableAudioLangs } : {}),
-            // Multi-audio with no named language is not a claim the player can act on:
-            // it offers a language switch with nothing to switch between, which is the
-            // unproven provider flag this file already refuses in selection.ts. The
-            // board-live gate caught it reaching the player, so it is dropped here at
-            // the boundary rather than trusted downstream.
             ...(cand.multiAudio && (cand.availableAudioLangs?.length ?? 0) > 1 ? { multiAudio: true } : {}),
             audioTracks,
             subtitles,
