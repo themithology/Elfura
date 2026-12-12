@@ -1715,6 +1715,7 @@ export class PlayerUI {
       shell.dataset.fullscreen = String(on);
       this.fsBtn.title = on ? 'Exit fullscreen' : 'Fullscreen';
       this.fsBtn.setAttribute('aria-label', on ? 'Exit fullscreen' : 'Fullscreen');
+      this.syncAudioStartPicker();
     });
 
     this.wireScrub();
@@ -2016,7 +2017,7 @@ export class PlayerUI {
   /** Show the startup language row once playback has begun and alternatives exist. */
   private syncAudioStartPicker(): void {
     const tracks = this.player.getAudioTracks();
-    if (tracks.length < 2) {
+    if (tracks.length < 2 || !this.player.getState().fullscreen) {
       this.hideAudioStartPicker(false);
       return;
     }

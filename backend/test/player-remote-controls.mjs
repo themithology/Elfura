@@ -23,6 +23,12 @@ assert.match(styles, /\.elf-menu-item\.elf-audio-option\[data-selected='true'\][
 assert.match(controls, /this\.audioStartPicker = el\('div', 'elf-audio-start-picker'\)/);
 assert.match(controls, /audioStartClose\.onclick = \(\) => this\.hideAudioStartPicker\(true\)/);
 assert.match(controls, /private syncAudioStartPicker\(\): void \{[\s\S]*?this\.player\.getAudioTracks\(\)[\s\S]*?tracks\.length < 2[\s\S]*?this\.hasStartedPlayback/);
+assert.match(controls, /private syncAudioStartPicker\(\): void \{[\s\S]*?tracks\.length < 2 \|\| !this\.player\.getState\(\)\.fullscreen[\s\S]*?this\.hideAudioStartPicker\(false\)/,
+  'the startup audio choices stay hidden outside fullscreen');
+assert.match(controls, /bus\.on\('fullscreen',[\s\S]*?this\.syncAudioStartPicker\(\)/,
+  'fullscreen entry/exit immediately resynchronizes the startup audio choices');
+assert.match(styles, /\.elf-shell:not\(\[data-fullscreen='true'\]\) \.elf-audio-start-picker \{\s*display: none;\s*\}/,
+  'CSS also prevents the startup choices from appearing outside fullscreen');
 assert.match(controls, /private renderAudioStartPicker\(\): void \{[\s\S]*?this\.player\.getAudioTracks\(\)[\s\S]*?option\.dataset\.selected = String\(selected\)[\s\S]*?this\.player\.setAudio\(track\.id\)/);
 assert.match(controls, /const AUDIO_START_PICKER_AUTO_HIDE_MS = 7_000/);
 assert.match(controls, /private scheduleAudioStartPickerAutoHide\(delayMs = AUDIO_START_PICKER_AUTO_HIDE_MS\)[\s\S]*?window\.setTimeout/);

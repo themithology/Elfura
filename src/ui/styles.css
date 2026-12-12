@@ -4005,6 +4005,7 @@
   transform: translate(-50%, -50%) scale(0.97);
   transition: opacity 220ms ease, transform 240ms var(--elf-ease), visibility 0s linear 240ms;
 }
+.elf-shell:not([data-fullscreen='true']) .elf-audio-start-picker { display: none; }
 .elf-audio-start-picker[data-visible='true'] {
   opacity: 1;
   visibility: visible;
