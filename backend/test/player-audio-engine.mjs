@@ -79,7 +79,7 @@ function makePlayer({ audioTracks, hls = null, dash = null, HlsClass = null, Das
 {
   const player = makePlayer({ audioTracks: [] });
   const reportedTrack = {
-    id: 'source:hi', kind: 'source', lang: 'hi', label: 'Reported: Hindi',
+    id: 'source:hi', kind: 'source', lang: 'hi', label: 'Hindi',
     ref: 'hi', reported: true,
   };
   Object.assign(player, {
@@ -199,8 +199,42 @@ function makePlayer({ audioTracks, hls = null, dash = null, HlsClass = null, Das
   assert.equal(player.currentAudio.id, 'native:0', 'the active audio label remains unchanged');
   assert.equal(player.emittedEvents.filter(({ event }) => event === 'audioChange').length, 0,
     'no successful audioChange is emitted without an audible switch');
-  assert.equal(player.emittedEvents.filter(({ event }) => event === 'audio:unavailable').length, 1,
-    'an unverified same-source language claim is reported as unavailable rather than selected');
+  const unavailable = player.emittedEvents.filter(({ event }) => event === 'audio:unavailable');
+  assert.equal(unavailable.length, 1,
+    'a manual unverified same-source language choice reports that it did not switch');
+  assert.equal(unavailable[0].payload.manual, true,
+    'unavailable feedback is explicitly associated with the manual choice');
+}
+
+// An automatic startup language probe may finish silently when the requested
+// dub is unavailable; only an explicit viewer choice raises a toast/event.
+{
+  const source = {
+    id: 'boot-multi', sourceId: 'source-1', label: 'Source 1', type: 'hls',
+    url: '/fixture/boot-multi.m3u8', quality: 'auto', multiAudio: true,
+    audioTracks: [], subtitles: [],
+  };
+  const player = makePlayer({ audioTracks: [] });
+  const events = [];
+  Object.assign(player, {
+    sources: [source],
+    currentSource: source,
+    currentAudio: null,
+    desiredAudioLang: null,
+    initialAudioApplied: false,
+    initialAudioPreferenceDispatch: false,
+    video: { currentTime: 0, paused: true, readyState: 2, muted: false, volume: 1 },
+    shell: { dataset: {} },
+    input: { config: { persistAudio: false, audioTracks: [], subsrc: [] } },
+    emit(event, payload) { events.push({ event, payload }); },
+    canPreProbeViaFetch: () => false,
+    async probeRawCandidateForLanguage() { return { ok: false, loadFailed: false }; },
+    async activateSourceOption(option) { this.currentSource = option; },
+  });
+  assert.equal(await player.setInitialAudioPreference('hi'), false,
+    'an unavailable startup preference does not become a successful audio selection');
+  assert.equal(events.some(({ event }) => event === 'audio:searching' || event === 'audio:unavailable'), false,
+    'automatic startup probes do not surface noisy language-search notices');
 }
 
 // A measured single-language source can satisfy a boot preference before its

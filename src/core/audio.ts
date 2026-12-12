@@ -50,51 +50,63 @@ const displayStandard =
     : null;
 
 const LANGUAGE_NAME_LOCALES = [
-  'ar', 'bn', 'de', 'es', 'fa', 'fr', 'gu', 'hi', 'id', 'it', 'ja', 'kn',
-  'ko', 'ml', 'mr', 'ms', 'ne', 'nl', 'pa', 'pl', 'pt', 'ru', 'si', 'ta',
-  'te', 'th', 'tr', 'uk', 'ur', 'vi', 'zh', 'am', 'el', 'he', 'km',
-  'lo', 'my', 'or', 'sw',
+  // Prioritize common South Asian endonyms before the broader fallback set;
+  // Hindi/Bengali labels are common in HLS manifests and should resolve fast.
+  'hi', 'bn', 'gu', 'kn', 'ml', 'mr', 'ne', 'pa', 'ta', 'te',
+  'ar', 'de', 'es', 'fa', 'fr', 'id', 'it', 'ja', 'ko', 'ms', 'nl',
+  'pl', 'pt', 'ru', 'si', 'th', 'tr', 'uk', 'ur', 'vi', 'zh', 'am',
+  'el', 'he', 'km', 'lo', 'my', 'or', 'sw',
 ];
 
-let reverseDisplayMap: Map<string, string> | null = null;
+const LANGUAGE_NAME_TAGS = (() => {
+  const tags: string[] = [];
+  for (let a = 97; a <= 122; a++) {
+    for (let b = 97; b <= 122; b++) tags.push(String.fromCharCode(a, b));
+  }
+  tags.push('es-419', 'pt-BR', 'zh-Hans', 'zh-Hant', 'fil');
+  return tags;
+})();
+
+// Reverse lookup is needed only for free-form labels such as "Hindi". Avoid
+// building a 40-locale × 681-tag table on the playback startup path: scan
+// providers lazily, stop at the first match, and cache both hits and misses.
+const languageNameLookupCache = new Map<string, string | null>();
 function lookupTagByLanguageName(name: string): string | undefined {
   if (!displayDialect) return undefined;
-  if (!reverseDisplayMap) {
-    reverseDisplayMap = new Map<string, string>();
-    const providers: (Intl.DisplayNames | null)[] = [displayDialect, displayStandard];
+  const key = name.normalize('NFKC').trim().toLowerCase();
+  if (!key) return undefined;
+  if (languageNameLookupCache.has(key)) return languageNameLookupCache.get(key) ?? undefined;
+
+  const findIn = (provider: Intl.DisplayNames): string | undefined => {
+    for (const tag of LANGUAGE_NAME_TAGS) {
+      try {
+        const rendered = provider.of(tag)?.normalize('NFKC').trim().toLowerCase();
+        if (!rendered || rendered === tag.toLowerCase() || rendered !== key) continue;
+        return new Intl.Locale(tag).baseName.toLowerCase();
+      } catch {
+        /* ignore unassigned or unsupported tags */
+      }
+    }
+    return undefined;
+  };
+
+  // English names are most recognizable, so try them before localized aliases.
+  let result = findIn(displayDialect) ??
+    (displayStandard ? findIn(displayStandard) : undefined);
+  if (!result) {
     for (const locale of LANGUAGE_NAME_LOCALES) {
       try {
-        providers.push(new Intl.DisplayNames([locale], { type: 'language' }));
+        result = findIn(new Intl.DisplayNames([locale], { type: 'language' }));
+        if (result) break;
       } catch {
         /* optional runtime locale */
       }
     }
-    const register = (tag: string) => {
-      try {
-        const loc = new Intl.Locale(tag);
-        const canonical = loc.baseName.toLowerCase();
-        for (const dn of providers) {
-          const rendered = dn?.of(loc.baseName)?.normalize('NFKC').trim();
-          if (!rendered || rendered.toLowerCase() === canonical) continue;
-          const key = rendered.toLowerCase();
-          // English names are registered first; localized homonyms never
-          // override a more widely recognizable canonical label.
-          if (!reverseDisplayMap!.has(key)) reverseDisplayMap!.set(key, canonical);
-        }
-      } catch {
-        /* ignore unassigned 2-letter combinations */
-      }
-    };
-    for (let a = 97; a <= 122; a++) {
-      for (let b = 97; b <= 122; b++) {
-        register(String.fromCharCode(a, b));
-      }
-    }
-    for (const regional of ['es-419', 'pt-BR', 'zh-Hans', 'zh-Hant', 'fil']) {
-      register(regional);
-    }
   }
-  return reverseDisplayMap.get(name.normalize('NFKC').trim().toLowerCase());
+
+  if (languageNameLookupCache.size >= 512) languageNameLookupCache.clear();
+  languageNameLookupCache.set(key, result ?? null);
+  return result;
 }
 
 const GENERIC_PLACEHOLDER_NAME_RE =
@@ -279,9 +291,10 @@ export function extractHlsAudioRenditions(manifestText: string): HlsAudioRenditi
 }
 
 /**
- * Language badge for a source row. Measured manifest/media languages win and
- * display normally. When only provider metadata is available, keep a `Reported:`
- * provenance prefix here; the same language is separately selectable as a source choice.
+ * Compact language badge for a source row. Measured manifest/media languages
+ * take precedence; provider hints keep their normal language name so the menu
+ * stays readable. Provenance remains in `reportedAudioLangs` and never counts
+ * as active audio or an automatic-ranking advantage.
  */
 export function sourceLanguageLabel(source: {
   audioLang?: string | null;
@@ -302,7 +315,7 @@ export function sourceLanguageLabel(source: {
   if (single) return languageLabel(single);
 
   const reported = normalizeList(source.reportedAudioLangs);
-  return reported.length ? `Reported: ${reported.map((lang) => languageLabel(lang)).join(' + ')}` : '';
+  return reported.map((lang) => languageLabel(lang)).join(' + ');
 }
 
 /**
@@ -646,7 +659,7 @@ export function buildTrackList(input: {
         id: `source:${cLang}`,
         kind: 'source',
         lang: cLang,
-        label: uniqueLabel(d.reported ? `Reported: ${language}` : language),
+        label: uniqueLabel(language),
         ref: cLang,
         default: !d.reported && !!d.active,
         ...(d.reported ? { reported: true } : {}),

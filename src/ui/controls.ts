@@ -1617,9 +1617,11 @@ export class PlayerUI {
       this.hasRenderedAudioSelection = true;
     });
     bus.on('audio:searching', (d) => {
+      const ev = d as { label?: string; manual?: boolean } | undefined;
+      if (ev?.manual !== true) return;
       clearTimeout(this.searchingTimer);
       this.audioQuickBtn.dataset.switching = 'true';
-      const label = (d as { label?: string })?.label ?? '';
+      const label = ev.label ?? '';
       this.searchingTimer = window.setTimeout(() => {
         if (label) this.showToast(`Switching to ${label}…`, 3500);
       }, 350);
@@ -1628,11 +1630,10 @@ export class PlayerUI {
       clearTimeout(this.searchingTimer);
       this.audioQuickBtn.dataset.switching = 'false';
       this.syncAudioQuickLabel();
-      const msg =
-        (d as { message?: string })?.message ??
-        `Sorry, we searched all sources yet didn't find it in "${(d as { label?: string })?.label ?? 'that language'}"`;
       this.rebuildPanelIfOpen();
-      this.showToast(msg, 6000, 'warn');
+      const ev = d as { message?: string; label?: string; manual?: boolean } | undefined;
+      if (ev?.manual !== true) return;
+      this.showToast(ev.message ?? `No ${ev.label ?? 'requested'} audio was found in the available sources.`, 6000, 'warn');
     });
     bus.on('subtitleTracks', () => {
       this.syncCapabilities();
@@ -2021,29 +2022,20 @@ export class PlayerUI {
     const st = this.player.getState();
     const tracks = this.player.getAudioTracks();
     const selected = tracks.find((track) => st.audioId ? track.id === st.audioId : track.lang === st.audioLang);
-    const requestedReport = !selected && st.preferredAudioLang
-      ? tracks.find((track) => track.reported && sameAudioLanguage(track.lang, st.preferredAudioLang))
-      : undefined;
-    // Only the active engine track establishes the audible language. A pending
-    // preference and provider report remain visibly qualified as intent/claim.
+    // Keep the live label neutral until the engine confirms an active track.
+    // Requested preferences and provider hints remain in the picker, not on the
+    // playback chrome where they can be mistaken for the sound being heard.
     const lang = selected?.lang ?? st.audioLang ?? null;
-    const requestedLabel = st.preferredAudioLang
-      ? languageLabel(st.preferredAudioLang)
-      : null;
     const label = selected?.label?.trim() ||
-      (requestedReport
-        ? `Requested · ${requestedReport.label}`
-        : lang && lang !== 'und'
-          ? languageLabel(lang)
-          : requestedLabel
-            ? `Requested: ${requestedLabel}`
-            : 'Unknown');
+      (lang && lang !== 'und' ? languageLabel(lang) : 'Audio');
     const compact = lang && lang !== 'und' ? lang.slice(0, 2).toUpperCase() : label.slice(0, 3).toUpperCase();
     this.audioQuickBtn.dataset.langKnown = String(Boolean(lang && lang !== 'und'));
     this.audioCurrentLabel.textContent = label;
     this.audioCurrentLabel.dataset.compact = compact;
-    this.audioQuickBtn.setAttribute('aria-label', `Audio: ${label}. Open audio selector`);
-    this.audioQuickBtn.title = `Audio: ${label}`;
+    this.audioQuickBtn.setAttribute('aria-label', lang && lang !== 'und'
+      ? `Audio: ${label}. Open audio selector`
+      : 'Open audio selector');
+    this.audioQuickBtn.title = lang && lang !== 'und' ? `Audio: ${label}` : 'Open audio selector';
     this.syncAudioStartPicker();
   }
 

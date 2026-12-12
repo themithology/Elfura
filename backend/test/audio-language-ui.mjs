@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {buildTrackList, extractHlsAudioRenditions, sourceLanguageLabel, trackLanguage} from '../../src/core/audio.ts';
 
-// Provider language claims keep an explicit source-row provenance badge, and
-// become selectable source-level choices when no measured language is known.
+// Provider language claims render with clean production labels while remaining
+// selectable source-level choices with internal provenance when nothing is measured.
 assert.equal(sourceLanguageLabel({claimedAudioLangs:['en','ja']}),'',
   'raw internal catalogue fields are not consumed by the display helper');
 assert.equal(sourceLanguageLabel({claimedAudioLang:'hi',audioLabel:'Hindi'}),'');
-assert.equal(sourceLanguageLabel({reportedAudioLangs:['en','ja']}),'Reported: English + Japanese');
+assert.equal(sourceLanguageLabel({reportedAudioLangs:['en','ja']}),'English + Japanese',
+  'provider language hints use clean labels in the production source list');
 assert.equal(sourceLanguageLabel({reportedAudioLangs:['mul','und']}),'',
   'layout-only or unknown claims do not create a language badge');
 assert.equal(sourceLanguageLabel({audioLang:'mul',multiAudio:true}),'',
@@ -35,9 +36,9 @@ assert.deepEqual(reportedTracks.filter(t=>t.kind==='source').map(t=>t.lang).sort
   'provider reports produce selectable source-language choices');
 assert.equal(reportedTracks.find(t=>t.kind==='native')?.lang,'und',
   'a provider report never relabels an unknown native track or fabricates a native switch');
-assert.equal(reportedTracks.find(t=>t.lang==='fr')?.label,'Reported: French');
+assert.equal(reportedTracks.find(t=>t.lang==='fr')?.label,'French');
 assert.equal(reportedTracks.find(t=>t.lang==='fr')?.reported,true,
-  'source-level claims stay visibly marked as unverified choices');
+  'the clean label does not discard internal provider provenance');
 assert.equal(reportedTracks.find(t=>t.lang==='fr')?.default,false,
   'a report-only language is never presented as active by default');
 const confirmed=buildTrackList({native:[{id:0,lang:'en',label:'English'}],discoveredSourceLangs:[{lang:'en'}]});
@@ -101,7 +102,7 @@ const reportedIngress=player.resolveSourceOption({
 });
 assert.deepEqual(reportedIngress.reportedAudioLangs,['fr','de'],
   'source ingress canonicalizes reported display hints and drops non-language layout values');
-assert.equal(sourceLanguageLabel(reportedIngress),'Reported: French + German');
+assert.equal(sourceLanguageLabel(reportedIngress),'French + German');
 assert.equal(reportedIngress.audioLang,undefined);
 assert.equal(reportedIngress.availableAudioLangs,undefined);
 assert.equal(reportedIngress.audioTracks.length,0,
@@ -109,9 +110,9 @@ assert.equal(reportedIngress.audioTracks.length,0,
 player.sources=[reportedIngress];player.currentSource=reportedIngress;player.audioTracks=[];player.currentAudio=null;
 player.mergeNativeAudio([]);
 assert.deepEqual(player.getAudioTracks().map(({kind,lang,label,reported})=>({kind,lang,label,reported:!!reported})).sort((a,b)=>a.lang.localeCompare(b.lang)),[
- {kind:'source',lang:'de',label:'Reported: German',reported:true},
- {kind:'source',lang:'fr',label:'Reported: French',reported:true},
-],'reported provider languages remain visibly unverified source-level choices, not native tracks');
+ {kind:'source',lang:'de',label:'German',reported:true},
+ {kind:'source',lang:'fr',label:'French',reported:true},
+],'provider choices keep simple labels and internal provenance, not native tracks');
 const reportedSearch=Object.create(ElfuraPlayer.prototype);
 Object.assign(reportedSearch,{
  input:{config:{persistAudio:false}},sources:[reportedIngress],currentSource:null,currentAudio:null,

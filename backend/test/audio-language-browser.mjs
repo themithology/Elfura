@@ -327,8 +327,8 @@ try {
   'quality and server choices open directly from their dedicated action');
  const serverRows=await page.locator('.elf-source-settings .elf-menu-item').allTextContents();
  const claimedRow=serverRows.find(text=>text.includes('Source 3 · 1080P #3'));
- assert(claimedRow?.includes('Reported: French + German')&&!claimedRow.includes('Unknown'),
-  'provider language claims remain useful in source rows but are explicitly marked as reported');
+ assert(claimedRow?.includes('French + German')&&!claimedRow.includes('Reported')&&!claimedRow.includes('Unknown'),
+  'provider language hints stay available under clean production labels');
  const fixedQualityRow=serverRows.find(text=>text.includes('Fixture · Fixed quality source'));
  assert(fixedQualityRow?.includes('720P'),
   'the source-row quality descriptor remains visible');

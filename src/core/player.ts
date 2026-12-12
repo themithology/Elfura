@@ -3544,6 +3544,7 @@ export class ElfuraPlayer {
       ? exactTrack.label
       : languageLabel(targetLang, idOrLang.includes(':') ? undefined : idOrLang);
     const allowReportedSourceChoice = !this.initialAudioPreferenceDispatch;
+    const manualRequest = !this.initialAudioPreferenceDispatch;
 
     this.initialAudioApplied = true;
     this.desiredAudioLang = targetLang;
@@ -3698,21 +3699,19 @@ export class ElfuraPlayer {
 
     // 4) Concurrently race & exhaustively try ALL raw sources that carry targetLang
     return this.searchRawSourcesForLanguage(
-      targetLang, displayLabel, new Set(), allowReportedSourceChoice,
+      targetLang, displayLabel, new Set(), allowReportedSourceChoice, manualRequest,
     );
   }
 
   /**
-   * Races candidate raw sources for `targetLang` concurrently in parallel waves
-   * so the fastest lowest-buffer server wins immediately instead of walking
-   * servers top-to-bottom. Exhaustively checks every distinct candidate before
-   * restoring playback and displaying:
-   *   `Sorry, we searched all sources yet didn't find it in "<Language>"`
+   * Race candidate raw sources in parallel waves rather than walking servers
+   * top-to-bottom. Manual requests may report progress/failure; automatic boot
+   * preferences stay quiet when the requested language is unavailable.
    */
   /** In-flight de-dup: at boot the explicit language probe can be triggered
    * twice (once from applyInitialAudio inside load(), once from the boot
    * flow) and late polls can overlap it too. Join the running search for the
-   * same language/provenance mode instead of stacking engine-teardown storms. */
+   * same language/provenance/notification mode instead of stacking engine-teardown storms. */
   private audioSearchInflight?: Map<string, Promise<boolean>>;
 
   private searchRawSourcesForLanguage(
@@ -3720,16 +3719,17 @@ export class ElfuraPlayer {
     displayLabel: string,
     excludeIds = new Set<string>(),
     allowReportedSourceChoice = false,
+    manualRequest = false,
   ): Promise<boolean> {
     const inflight = this.audioSearchInflight ??= new Map();
-    const inflightKey = `${targetLang}\n${allowReportedSourceChoice ? 'reported' : 'measured'}`;
+    const inflightKey = `${targetLang}\n${allowReportedSourceChoice ? 'reported' : 'measured'}\n${manualRequest ? 'manual' : 'automatic'}`;
     const running = inflight.get(inflightKey);
     if (running) return running;
     let tracked!: Promise<boolean>;
     tracked = (async () => {
       try {
         return await this.searchRawSourcesForLanguageImpl(
-          targetLang, displayLabel, excludeIds, allowReportedSourceChoice,
+          targetLang, displayLabel, excludeIds, allowReportedSourceChoice, manualRequest,
         );
       } finally {
         if (inflight.get(inflightKey) === tracked) {
@@ -3746,6 +3746,7 @@ export class ElfuraPlayer {
     displayLabel: string,
     excludeIds = new Set<string>(),
     allowReportedSourceChoice = false,
+    manualRequest = false,
   ): Promise<boolean> {
     const seq = ++this.audioSearchSeq;
     this.attemptPulseAt = Date.now();
@@ -3800,11 +3801,14 @@ export class ElfuraPlayer {
 
     if (candidates.length > 0) {
       this.shell.dataset.buffering = 'true';
-      this.emit('audio:searching', {
-        lang: targetLang,
-        label: displayLabel,
-        count: candidates.length,
-      });
+      if (manualRequest) {
+        this.emit('audio:searching', {
+          lang: targetLang,
+          label: displayLabel,
+          count: candidates.length,
+          manual: true,
+        });
+      }
     }
 
     const finalizeChosenCandidate = async (cand: SourceOption): Promise<boolean> => {
@@ -4027,7 +4031,7 @@ export class ElfuraPlayer {
     this.languageSearchDeadended = true;
 
     const cleanName = displayLabel || languageLabel(targetLang);
-    const unavailableMessage = `Sorry, we searched all sources yet didn't find it in "${cleanName}"`;
+    const unavailableMessage = `No ${cleanName} audio was found in the available sources.`;
 
     // Restore playable video so the player does not remain on a dead/unloaded screen
     const fallbackOpt =
@@ -4059,12 +4063,15 @@ export class ElfuraPlayer {
       this.emit(this.video.paused ? 'pause' : 'play');
     }
 
-    this.emit('audio:unavailable', {
-      lang: targetLang,
-      label: cleanName,
-      triedSources: candidates.length,
-      message: unavailableMessage,
-    });
+    if (manualRequest) {
+      this.emit('audio:unavailable', {
+        lang: targetLang,
+        label: cleanName,
+        triedSources: candidates.length,
+        message: unavailableMessage,
+        manual: true,
+      });
+    }
     return false;
   }
 

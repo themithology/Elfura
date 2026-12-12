@@ -74,8 +74,8 @@ assert.equal(shell.dataset.playing, 'false', 'an ended element is not presented 
 assert.equal(attributes.get('aria-label'), 'Play');
 
 // A source's measured language and a pending preference are not the active
-// audio track. The quick label qualifies request/report hints until the engine
-// confirms an actual current track.
+// audio track. Keep the playback chrome neutral until the engine confirms one;
+// clean language choices remain available in the picker.
 let audioState = { audioId: null, audioLang: null, preferredAudioLang: 'hi', source: 'active' };
 let audioTracks = [];
 const audioAttributes = new Map();
@@ -96,19 +96,21 @@ Object.assign(labelUi, {
   syncAudioStartPicker() {},
 });
 labelUi.syncAudioQuickLabel();
-assert.equal(currentLabel.textContent, 'Requested: Hindi',
-  'a language preference is labeled as requested rather than confirmed playback');
+assert.equal(currentLabel.textContent, 'Audio',
+  'the current playback label stays neutral until an engine track is confirmed');
 assert.equal(quickButton.dataset.langKnown, 'false');
-assert.match(audioAttributes.get('aria-label'), /Audio: Requested: Hindi/);
+assert.equal(audioAttributes.get('aria-label'), 'Open audio selector');
 
 audioTracks = [{
-  id: 'source:hi', kind: 'source', lang: 'hi', label: 'Reported: Hindi', reported: true,
+  id: 'source:hi', kind: 'source', lang: 'hi', label: 'Hindi', reported: true,
 }];
 labelUi.syncAudioQuickLabel();
-assert.equal(currentLabel.textContent, 'Requested · Reported: Hindi',
-  'a report-only source choice is clearly qualified in the live audio label');
+assert.equal(currentLabel.textContent, 'Audio',
+  'a provider hint does not change the current playback label');
 assert.equal(quickButton.dataset.langKnown, 'false',
   'a provider report does not mark the audible language as known');
+assert.doesNotMatch(currentLabel.textContent, /reported/i,
+  'production playback chrome does not expose provenance jargon');
 
 audioTracks = [{ id: 'native:1', kind: 'native', lang: 'hi', label: 'Hindi' }];
 audioState = { audioId: 'native:1', audioLang: 'hi', preferredAudioLang: 'hi', source: 'active' };
