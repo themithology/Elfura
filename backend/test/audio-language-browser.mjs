@@ -108,6 +108,7 @@ const setBrowserFullscreen=async on=>{
 try {
  browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});page=await browser.newPage();
  await page.clock.install();
+ await page.addInitScript(()=>localStorage.removeItem('elfura:audio-lang:v1'));
  page.on('pageerror',error=>keepDiagnostic(browserDiagnostics.pageErrors,error.message));
  page.on('console',message=>{if(message.type()==='error')keepDiagnostic(browserDiagnostics.consoleErrors,message.text());});
  page.on('requestfailed',request=>keepDiagnostic(browserDiagnostics.failedRequests,{path:new URL(request.url()).pathname,error:request.failure()?.errorText??null}));
@@ -143,8 +144,11 @@ try {
   if(file.endsWith('.ts'))return route.fulfill({status:200,contentType:'video/mp2t',body:readFileSync(path.join(tmp,file))});
   return route.fulfill({status:404,body:'missing fixture'});
  });
- await page.goto(`${base}/embed/tv/46260/1/1?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
- await page.waitForFunction(()=>window.__elfura?.player?.video?.readyState>=2,null,{timeout:20000,polling:100});
+ // Pin this chrome assertion to the intended Japanese first source. This
+ // fixture also advertises a higher-labelled English lane for later metadata
+ // ranking checks, which must not pre-empt the startup-language assertion.
+ await page.goto(`${base}/embed/tv/46260/1/1?autoplay=1&muted=1&source=fixture-audio-primary`,{waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>{const p=window.__elfura?.player;return p?.currentSource?.id==='fixture-audio-primary:1'&&p.video?.readyState>=2&&p.getState().audioLang==='ja'},null,{timeout:20000,polling:100});
  const chromeStatus=await page.evaluate(()=>({quality:document.querySelector('.elf-quality-trigger')?.getAttribute('aria-label'),audio:document.querySelector('.elf-top .elf-audio-quick:not(.elf-subtitle-quick)')?.getAttribute('aria-label'),subtitles:document.querySelector('.elf-subtitle-quick')?.getAttribute('aria-label')}));
  assert.match(chromeStatus.quality,/Quality & Server: Auto/,'quality should be visible without opening its menu');
  assert.match(chromeStatus.audio,/Audio: Japanese/,'current audio language should be visible in the player chrome');

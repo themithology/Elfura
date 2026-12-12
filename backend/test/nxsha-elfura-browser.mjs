@@ -79,29 +79,40 @@ async function installAudioOutputMeter() {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     if (!player || !video || !AudioContextClass) return { supported: false };
 
+    // Unmute before wiring the analyser; Chromium may keep a source created
+    // from a muted media element silent for the lifetime of that node.
+    video.volume = 1;
+    video.muted = false;
     const context = new AudioContextClass();
     const source = context.createMediaElementSource(video);
     const analyser = context.createAnalyser();
     analyser.fftSize = 4096;
     analyser.smoothingTimeConstant = 0;
     const silentOutput = context.createGain();
+    // Keep the analyser connected to the browser's audio graph so it measures
+    // decoded media samples, but never send the audit stream to speakers.
     silentOutput.gain.value = 0;
     source.connect(analyser);
     analyser.connect(silentOutput);
     silentOutput.connect(context.destination);
-    video.volume = 1;
-    video.muted = false;
     await context.resume();
     window.__elfuraAudioMeter = { context, analyser };
-    return { supported: true, state: context.state, sampleRate: context.sampleRate };
+    return {
+      supported: true,
+      state: context.state,
+      sampleRate: context.sampleRate,
+      videoMuted: video.muted,
+      videoVolume: video.volume,
+      videoReadyState: video.readyState,
+    };
   });
 }
 
-async function sampleAudioOutput(durationMs = 2_600) {
-  return page.evaluate(async (duration) => {
+async function sampleAudioOutput(durationMs = 2_600, silenceGraceMs = 5_000) {
+  return page.evaluate(async ({ duration, silenceGrace }) => {
     const meter = window.__elfuraAudioMeter;
     const video = window.__elfura?.player?.video;
-    if (!meter || !video) return { activeFrames: 0, rms: 0, spectrum: [] };
+    if (!meter || !video) return { activeFrames: 0, rms: 0, spectrum: [], reason: 'meter-or-video-missing' };
     const { context, analyser } = meter;
     const timeData = new Float32Array(analyser.fftSize);
     const frequencyData = new Float32Array(analyser.frequencyBinCount);
@@ -112,8 +123,11 @@ async function sampleAudioOutput(durationMs = 2_600) {
     const lastBin = Math.min(analyser.frequencyBinCount - 1, Math.floor(9_000 / binHz));
     let activeFrames = 0;
     let rmsTotal = 0;
+    let firstActiveAt = null;
+    let sampleUntil = null;
+    const startedAt = performance.now();
     const mediaTimeStartSec = Math.round(video.currentTime * 10) / 10;
-    const deadline = performance.now() + duration;
+    const deadline = startedAt + silenceGrace + duration;
 
     while (performance.now() < deadline) {
       analyser.getFloatTimeDomainData(timeData);
@@ -121,6 +135,8 @@ async function sampleAudioOutput(durationMs = 2_600) {
       for (const sample of timeData) squareTotal += sample * sample;
       const rms = Math.sqrt(squareTotal / timeData.length);
       if (rms > 0.00015) {
+        firstActiveAt ??= performance.now();
+        sampleUntil ??= firstActiveAt + duration;
         analyser.getFloatFrequencyData(frequencyData);
         for (let band = 0; band < bands; band++) {
           const low = Math.max(firstBin, Math.floor(firstBin * (lastBin / firstBin) ** (band / bands)));
@@ -139,24 +155,39 @@ async function sampleAudioOutput(durationMs = 2_600) {
         activeFrames++;
         rmsTotal += rms;
       }
+      if (sampleUntil !== null && performance.now() >= sampleUntil) break;
       await new Promise(resolve => setTimeout(resolve, 90));
     }
 
     const averaged = bandPower.map(value => value / Math.max(1, activeFrames));
     const total = averaged.reduce((sum, value) => sum + value, 0);
     const spectrum = total > 0 ? averaged.map(value => value / total) : averaged;
+    const buffered = [];
+    for (let index = 0; index < Math.min(video.buffered.length, 8); index++) {
+      buffered.push([
+        Number(video.buffered.start(index).toFixed(2)),
+        Number(video.buffered.end(index).toFixed(2)),
+      ]);
+    }
     return {
       activeFrames,
       rms: activeFrames ? rmsTotal / activeFrames : 0,
       mediaTimeStartSec,
       mediaTimeEndSec: Math.round(video.currentTime * 10) / 10,
+      sampleWaitMs: Math.round(performance.now() - startedAt),
+      audioContextState: context.state,
+      videoMuted: video.muted,
+      videoVolume: video.volume,
+      videoPaused: video.paused,
+      videoReadyState: video.readyState,
+      buffered,
       spectrum: spectrum.map(value => Number(value.toFixed(5))),
     };
-  }, durationMs);
+  }, { duration: durationMs, silenceGrace: silenceGraceMs });
 }
 
 function audioProfileDistance(a, b) {
-  if (!a?.spectrum?.length || a.spectrum.length !== b?.spectrum?.length) return 1;
+  if (a?.activeFrames < 4 || b?.activeFrames < 4 || !a?.spectrum?.length || a.spectrum.length !== b?.spectrum?.length) return 1;
   return 0.5 * a.spectrum.reduce((sum, value, index) => sum + Math.abs(value - b.spectrum[index]), 0);
 }
 
@@ -197,15 +228,26 @@ async function captureTrackOutput(track, anchorSec) {
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.name : 'play-rejected', selectedLanguage };
     }
-    const deadline = performance.now() + 8_000;
+    const deadline = performance.now() + 10_000;
     while (video.currentTime < anchor + 0.8 && performance.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 80));
     }
+    const buffered = [];
+    for (let index = 0; index < Math.min(video.buffered.length, 8); index++) {
+      buffered.push([
+        Number(video.buffered.start(index).toFixed(2)),
+        Number(video.buffered.end(index).toFixed(2)),
+      ]);
+    }
     return {
-      ok: video.currentTime >= anchor + 0.5 && !video.paused,
+      ok: video.currentTime >= anchor + 0.75 && !video.paused,
       selectedLanguage,
       audioTrack: hls.audioTrack,
       mediaTimeSec: Math.round(video.currentTime * 10) / 10,
+      readyState: video.readyState,
+      muted: video.muted,
+      volume: video.volume,
+      buffered,
     };
   }, {
     trackId: track.id,
@@ -214,20 +256,22 @@ async function captureTrackOutput(track, anchorSec) {
     anchor: anchorSec,
   });
   if (!selection.ok) {
+    await page.evaluate(() => window.__elfura?.player?.video?.pause());
     throw new Error(`real ${track.language} audio track could not be activated (${selection.reason ?? 'no playback advance'})`);
   }
   const output = await sampleAudioOutput();
   await page.evaluate(() => window.__elfura?.player?.video?.pause());
-  if (output.activeFrames < 4 || output.rms < 0.00015) {
-    throw new Error(`real ${track.language} track produced no measurable decoded audio output`);
-  }
   return { selection, output };
 }
 
 try {
+  // The Sparticuz default includes --mute-audio. That is appropriate for a
+  // visual browser smoke test but can suppress the very output this audit must
+  // observe, so leave the browser unmuted and silence only the Web Audio sink.
+  const chromiumArgs = chromiumBinary.args.filter(argument => argument !== '--mute-audio');
   browser = await chromium.launch({
     executablePath: await chromiumBinary.executablePath(),
-    args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
+    args: [...chromiumArgs, '--autoplay-policy=no-user-gesture-required'],
   });
   page = await browser.newPage();
   await page.goto(`${base}/embed/tv/93405/1/1?source=source-3&lang=hi`, {
@@ -325,25 +369,54 @@ try {
   const sameTrackNoise = audioProfileDistance(hindiFirst.output, hindiAgain.output);
   const languageSwitchDifference = audioProfileDistance(hindiFirst.output, alternate.output);
   const requiredDifference = Math.max(0.015, sameTrackNoise * 1.5 + 0.005);
+  const summarizeCapture = capture => ({
+    language: capture.selection.selectedLanguage,
+    engineTrackId: capture.selection.audioTrack,
+    selectionReadyState: capture.selection.readyState,
+    selectionMuted: capture.selection.muted,
+    selectionVolume: capture.selection.volume,
+    selectionBuffered: capture.selection.buffered,
+    activeFrames: capture.output.activeFrames,
+    rms: Number(capture.output.rms.toFixed(5)),
+    sampleWaitMs: capture.output.sampleWaitMs,
+    sampleTimesSec: [capture.output.mediaTimeStartSec, capture.output.mediaTimeEndSec],
+    meterState: capture.output.audioContextState,
+    videoMuted: capture.output.videoMuted,
+    videoVolume: capture.output.videoVolume,
+    videoPaused: capture.output.videoPaused,
+    videoReadyState: capture.output.videoReadyState,
+    buffered: capture.output.buffered,
+  });
   const acousticSwitch = {
     anchorSec: audioAnchor,
     meterSampleRate: meter.sampleRate,
+    meterState: meter.state,
+    meterVideoMuted: meter.videoMuted,
+    meterVideoVolume: meter.videoVolume,
     hindiTrack: hindiChoice.language,
     comparisonTrack: alternateChoice.language,
     hindiTrackId: hindiChoice.id,
     comparisonTrackId: alternateChoice.id,
     engineTrackRefs: [hindiChoice.ref, alternateChoice.ref],
     selectedEngineTrackIds: [hindiFirst.selection.audioTrack, alternate.selection.audioTrack, hindiAgain.selection.audioTrack],
-    sampleMediaTimesSec: [hindiFirst.output.mediaTimeStartSec, alternate.output.mediaTimeStartSec, hindiAgain.output.mediaTimeStartSec],
     sameTrackNoise: Number(sameTrackNoise.toFixed(4)),
     switchedOutputDistance: Number(languageSwitchDifference.toFixed(4)),
     requiredDistance: Number(requiredDifference.toFixed(4)),
-    hindiRms: Number(hindiFirst.output.rms.toFixed(5)),
-    comparisonRms: Number(alternate.output.rms.toFixed(5)),
-    repeatedHindiRms: Number(hindiAgain.output.rms.toFixed(5)),
-    activeFrames: [hindiFirst.output.activeFrames, alternate.output.activeFrames, hindiAgain.output.activeFrames],
+    captures: {
+      hindiFirst: summarizeCapture(hindiFirst),
+      comparison: summarizeCapture(alternate),
+      hindiAgain: summarizeCapture(hindiAgain),
+    },
   };
   report = { success: false, step, requestedLanguage: 'hi', hindiStartup, switched, acousticSwitch, ...state };
+  const missingOutput = [
+    ['Hindi', hindiFirst],
+    [alternateChoice.language, alternate],
+    ['repeated Hindi', hindiAgain],
+  ].find(([, capture]) => capture.output.activeFrames < 4 || capture.output.rms < 0.00015);
+  if (missingOutput) {
+    throw new Error(`real ${missingOutput[0]} track had no measurable decoded output; see acoustic capture metrics`);
+  }
   if (languageSwitchDifference <= requiredDifference) {
     throw new Error(
       `Source 3's selected audio did not measurably change decoded output ` +
