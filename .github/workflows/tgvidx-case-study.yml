@@ -83,7 +83,7 @@ jobs:
               completed_at: new Date().toISOString(),
               output: {
                 title: `Captured ${report.requests.length} browser requests`,
-                summary: `Sanitized Chromium trace for the public TGVIDX embed. Captured ${report.requests.length} requests, blocked ${report.blockedRequests.length} private or over-limit destinations, and recorded ${report.browserErrors.length} browser errors. Request/response header values, cookies, bodies, and query values are omitted.`,
+                summary: `Sanitized Chromium trace for the public TGVIDX embed. Captured ${report.requests.length} requests, blocked ${report.blockedRequests.length} private or over-limit destinations, and recorded ${report.browserErrors.length} browser errors. Header values, cookies, raw bodies, and query values are omitted; known Elfura relay failures include only an allowlisted error category.`,
                 text: `\`\`\`json\n${detail}\n\`\`\``,
               },
             });

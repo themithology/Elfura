@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 export const TARGET_URL = 'https://tgvidx.lovable.app/embed/movie/550';
 const MAX_REQUESTS = 500;
 const MAX_CAPTURE_MS = 20_000;
+const ELFURA_RELAY_HOSTS = new Set(['embed.theogpiratebot.online', 'embed.theogpiratebot.to']);
 const SECRET_SEGMENT = /^(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{48,})$/;
 const SENSITIVE_PATH_KEY = /^(?:access[-_]?token|api[-_]?key|auth(?:orization)?|auth[-_]?token|client[-_]?secret|credential|key|nonce|password|pltoken|secret|session|sig(?:nature)?|ticket|token)$/i;
 const SENSITIVE_TEXT = /\b(?:Bearer|Basic)\s+[^\s,;]+|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:access[-_]?token|api[-_]?key|authorization|client[-_]?secret|password|pltoken|refresh[-_]?token|secret|session[-_]?token|ticket|x-api-key)\s*[:=]\s*["']?[^\s"'&,;]+/gi;
@@ -96,6 +97,19 @@ export function sanitizeText(value) {
   return text.slice(0, 240);
 }
 
+/** Store only a fixed error category from the known Elfura relay JSON contract. */
+export function classifyElfuraRelayError(payload) {
+  const message = payload && typeof payload === 'object' && typeof payload.error === 'string'
+    ? payload.error
+    : '';
+  if (message === 'automated scraper blocked' || message === 'request forbidden') return 'automated-scraper-blocked';
+  if (message === 'invalid or expired stream ticket') return 'invalid-or-expired-stream-ticket';
+  if (message === 'disallowed upstream target') return 'disallowed-upstream-target';
+  if (message === 'blocked unsafe redirect') return 'blocked-unsafe-redirect';
+  if (/^upstream responded [1-5]\d{2}$/.test(message)) return 'upstream-error';
+  return 'other-or-unknown';
+}
+
 async function isSafePublicHttpUrl(input, dnsCache) {
   let url;
   try { url = new URL(input); } catch { return false; }
@@ -133,6 +147,7 @@ export async function captureCaseStudy(outputPath = 'tgvidx-case-study.json') {
   const blocked = [];
   const errors = [];
   const requestRows = new WeakMap();
+  const responseReads = [];
   const dnsCache = new Map();
   let intercepted = 0;
   let capReached = false;
@@ -204,6 +219,21 @@ export async function captureCaseStudy(outputPath = 'tgvidx-case-study.json') {
       row.contentType = String(headers['content-type'] ?? '').split(';')[0].slice(0, 120) || null;
       const length = Number(headers['content-length']);
       row.responseBytes = Number.isSafeInteger(length) && length >= 0 ? length : null;
+      let responseUrl;
+      try { responseUrl = new URL(response.url()); } catch { return; }
+      if (
+        ELFURA_RELAY_HOSTS.has(responseUrl.hostname.toLowerCase()) &&
+        responseUrl.pathname === '/api/v1/stream' &&
+        response.status() >= 400 &&
+        row.contentType === 'application/json'
+      ) {
+        row.elfuraRelayError = 'pending';
+        const read = response.json()
+          .then(classifyElfuraRelayError)
+          .catch(() => 'unreadable-or-not-json')
+          .then(category => { row.elfuraRelayError = category; });
+        responseReads.push(read);
+      }
     });
     page.on('requestfailed', request => {
       const row = requestRows.get(request);
@@ -258,6 +288,7 @@ export async function captureCaseStudy(outputPath = 'tgvidx-case-study.json') {
         frames: [...document.querySelectorAll('iframe')].map(frame => frame.src).filter(Boolean).slice(0, 100),
       }));
     } catch { /* navigation failed before a document was available */ }
+    await Promise.allSettled(responseReads);
 
     const report = {
       schemaVersion: 1,
@@ -278,12 +309,13 @@ export async function captureCaseStudy(outputPath = 'tgvidx-case-study.json') {
         requestHeaderValuesCaptured: false,
         rawResponseHeadersCaptured: false,
         selectedResponseHeaderValues: ['content-type', 'content-length'],
+        responseBodyFieldsReadForClassification: ['allowlisted error category from known Elfura /api/v1/stream hosts only'],
         requestBodiesCaptured: false,
         responseBodiesCaptured: false,
         websocketFramePayloadsCaptured: false,
         cookiesOrStorageCaptured: false,
         queryParameterValues: 'redacted',
-        note: 'Only request paths/methods/statuses and selected response metadata are retained.',
+        note: 'Only request paths/methods/statuses, selected response metadata, and an allowlisted Elfura relay error category are retained; raw response bodies are not stored.',
       },
     };
 

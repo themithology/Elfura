@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {
   TARGET_URL,
+  classifyElfuraRelayError,
   isPrivateHost,
   sanitizeText,
   sanitizeUrl,
@@ -37,5 +38,9 @@ assert.equal(isPrivateHost('[::ffff:7f00:1]'), true, 'hexadecimal IPv4-mapped lo
 assert.equal(isPrivateHost('[::ffff:808:808]'), false, 'public IPv4-mapped addresses remain allowed');
 assert.equal(isPrivateHost('tgvidx.lovable.app'), false);
 assert.equal(isPrivateHost('8.8.8.8'), false);
+assert.equal(classifyElfuraRelayError({ error: 'invalid or expired stream ticket' }), 'invalid-or-expired-stream-ticket');
+assert.equal(classifyElfuraRelayError({ error: 'automated scraper blocked' }), 'automated-scraper-blocked');
+assert.equal(classifyElfuraRelayError({ error: 'upstream responded 403' }), 'upstream-error');
+assert.equal(classifyElfuraRelayError({ error: 'token=private-value' }), 'other-or-unknown');
 
 console.log('✓ TGVIDX case-study sanitizer redacts credentials, query values and private destinations offline');
