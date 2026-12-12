@@ -215,10 +215,10 @@ try {
       (Array.isArray(option?.qualityLadder) && option.qualityLadder.some(height => Number.isFinite(height) && height >= 2160)) ||
       /(?:^|[^a-z0-9])(?:4k|8k|uhd|2160p?|4320p?)(?:$|[^a-z0-9])/i.test(String(option?.quality ?? ''));
     const priorityTier = option => {
-      if (is4K(option)) return 6;
+      if (is4K(option)) return 7;
       const qualityCount = heights(option).length;
-      if (qualityCount < 2) return 5;
       const languageCount = languages(option).length;
+      if (qualityCount < 2) return 6;
       if (qualityCount === 2 && languageCount > 1) return 0;
       if (qualityCount === 3 && languageCount > 1) return 1;
       if (languageCount === 1) return 2;
