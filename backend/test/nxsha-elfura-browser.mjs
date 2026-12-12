@@ -105,19 +105,22 @@ try {
     null,
     { timeout },
   );
-  try {
-    await waitForSources(25_000);
-  } catch (firstResolutionError) {
-    const retried = await page.evaluate(async () => {
-      const player = window.__elfura?.player;
-      if (!player || typeof player.retrySources !== 'function') return false;
-      await player.retrySources();
-      return true;
-    }).catch(() => false);
-    if (!retried) throw firstResolutionError;
-    resolutionRetryCount++;
-    report.resolutionRetryCount = resolutionRetryCount;
-    await waitForSources(45_000);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await waitForSources(attempt === 0 ? 25_000 : 45_000);
+      break;
+    } catch (resolutionError) {
+      if (attempt === 2) throw resolutionError;
+      const retried = await page.evaluate(async () => {
+        const player = window.__elfura?.player;
+        if (!player || typeof player.retrySources !== 'function') return false;
+        await player.retrySources();
+        return true;
+      }).catch(() => false);
+      if (!retried) throw resolutionError;
+      resolutionRetryCount++;
+      report.resolutionRetryCount = resolutionRetryCount;
+    }
   }
 
   step = 'live-media-ready';
