@@ -47,6 +47,8 @@ async function snapshot() {
       audioLang: source.audioLang ?? null,
       multiAudio: source.multiAudio === true,
       qualityLabelsUnreliable: source.qualityLabelsUnreliable === true,
+      runtimeMatch: source.runtimeMatch ?? null,
+      fourKCapable: source.fourKCapable === true,
       availableAudioLangs: Array.isArray(source.availableAudioLangs)
         ? [...new Set(source.availableAudioLangs.map(String))].slice(0, 12)
         : [],
@@ -105,6 +107,9 @@ async function snapshot() {
               .sort((a, b) => b - a).slice(0, 12)
           : [],
         livenessUnverified: option.livenessUnverified === true,
+        animeUnverified: option.animeUnverified === true,
+        runtimeMatch: option.runtimeMatch ?? null,
+        fourKCapable: option.fourKCapable === true,
       })),
     };
   });
@@ -154,37 +159,30 @@ try {
   step = 'multi-quality-source-priority';
   await page.waitForFunction(() => {
     const options = window.__elfura?.player?.getSources?.() ?? [];
-    const hindiMeasured = option => [option.audioLang, ...(option.availableAudioLangs ?? [])]
-      .some(language => /^(hi|hin)(-|$)/i.test(String(language ?? '')));
-    const heights = option => option.qualityLabelsUnreliable ? [] : [...new Set(
-      (Array.isArray(option.qualityLadder) ? option.qualityLadder : [])
+    const languages = option => [...new Set(
+      [option?.audioLang, ...(option?.availableAudioLangs ?? [])]
+        .filter(language => typeof language === 'string')
+        .map(language => language.toLowerCase())
+        .filter(language => language !== 'und' && language !== 'mul'),
+    )];
+    const heights = option => option?.qualityLabelsUnreliable ? [] : [...new Set(
+      (Array.isArray(option?.qualityLadder) ? option.qualityLadder : [])
         .filter(height => Number.isFinite(height) && height > 0),
     )];
-    const quality = option => {
-      const measured = heights(option);
-      if (measured.length) return Math.max(...measured);
-      if (option.qualityLabelsUnreliable) return 0;
-      const label = String(option.quality ?? '').toLowerCase();
-      for (const height of [4320, 2160, 1440, 1080, 960, 720, 576, 540, 480, 360, 240]) {
-        if (label.includes(String(height)) || (height === 4320 && label.includes('8k')) ||
-            (height === 2160 && label.includes('4k'))) return height;
-      }
-      return 0;
-    };
+    const is4K = option => option?.fourKCapable === true || heights(option).some(height => height >= 2160) ||
+      /(?:^|[^a-z0-9])(?:4k|8k|uhd|2160p?|4320p?)(?:$|[^a-z0-9])/i.test(String(option?.quality ?? ''));
+    const hindiAdaptiveHls = options.some(option => option.type === 'hls' &&
+      option.livenessUnverified !== true && option.animeUnverified !== true &&
+      option.runtimeMatch !== false && option.multiAudio === true &&
+      languages(option).some(language => /^(hi|hin)(-|$)/i.test(language)) && heights(option).length > 1);
+    const top = options[0];
     const eligible = options.filter(option => option.livenessUnverified !== true &&
       option.animeUnverified !== true && option.runtimeMatch !== false);
-    const adaptive = eligible.filter(option => heights(option).length > 1);
-    const priorityClass = adaptive.length ? adaptive : eligible;
-    const rankedHindi = priorityClass.filter(hindiMeasured);
-    const top = options[0];
-    const hasAdaptiveHindiHls = options.some(option => option.type === 'hls' &&
-      option.livenessUnverified !== true && option.animeUnverified !== true &&
-      option.runtimeMatch !== false && option.multiAudio === true && hindiMeasured(option) &&
-      heights(option).length > 1);
-    return !!top && !top.livenessUnverified && top.animeUnverified !== true &&
-      top.runtimeMatch !== false && (!adaptive.length || heights(top).length > 1) &&
-      (!rankedHindi.length || (hindiMeasured(top) && quality(top) === Math.max(...rankedHindi.map(quality)))) &&
-      hasAdaptiveHindiHls;
+    const ordinary = eligible.filter(option => !is4K(option));
+    const rankedCandidates = ordinary.length ? ordinary : eligible;
+    const adaptive = rankedCandidates.filter(option => heights(option).length > 1);
+    return !!top && top.livenessUnverified !== true && top.animeUnverified !== true &&
+      (!ordinary.length || !is4K(top)) && (!adaptive.length || heights(top).length > 1) && hindiAdaptiveHls;
   }, null, { timeout: 60_000, polling: 100 });
   const priorityResolutionElapsedMs = Date.now() - startedAt;
   const priorityResolutionAfterFirstFrameMs = priorityResolutionElapsedMs - firstFrameElapsedMs;
@@ -213,6 +211,38 @@ try {
       return 0;
     };
     const hindiMeasured = option => languages(option).some(language => /^(hi|hin)(-|$)/i.test(language));
+    const is4K = option => option?.fourKCapable === true ||
+      (Array.isArray(option?.qualityLadder) && option.qualityLadder.some(height => Number.isFinite(height) && height >= 2160)) ||
+      /(?:^|[^a-z0-9])(?:4k|8k|uhd|2160p?|4320p?)(?:$|[^a-z0-9])/i.test(String(option?.quality ?? ''));
+    const priorityTier = option => {
+      if (is4K(option)) return 6;
+      const qualityCount = heights(option).length;
+      if (qualityCount < 2) return 5;
+      const languageCount = languages(option).length;
+      if (qualityCount === 2 && languageCount > 1) return 0;
+      if (qualityCount === 3 && languageCount > 1) return 1;
+      if (languageCount === 1) return 2;
+      if (languageCount > 1 && qualityCount === 5) return 4;
+      if (languageCount > 1) return 3;
+      return 5;
+    };
+    const languageTier = option => {
+      const measured = languages(option);
+      if (measured.some(language => /^(hi|hin)(-|$)/i.test(language))) return 0;
+      const reported = Array.isArray(option?.reportedAudioLangs) ? option.reportedAudioLangs : [];
+      if (!measured.length && reported.some(language => /^(hi|hin)(-|$)/i.test(String(language)))) return 1;
+      return 2;
+    };
+    const is480p = option => quality(option) === 480;
+    const comparePriority = (a, b) =>
+      priorityTier(a) - priorityTier(b) ||
+      Number(is480p(a)) - Number(is480p(b)) ||
+      languageTier(a) - languageTier(b) ||
+      quality(b) - quality(a) ||
+      Number(heights(b).length > 0) - Number(heights(a).length > 0) ||
+      heights(b).length - heights(a).length ||
+      languages(b).length - languages(a).length ||
+      Number(a.sourceId === 'source-1') - Number(b.sourceId === 'source-1');
     const safe = option => option ? {
       id: option.id,
       sourceId: option.sourceId,
@@ -220,6 +250,8 @@ try {
       quality: option.quality ?? null,
       audioLang: option.audioLang ?? null,
       multiAudio: option.multiAudio === true,
+      fourKCapable: option.fourKCapable === true,
+      animeUnverified: option.animeUnverified === true,
       languages: languages(option),
       qualityLadder: heights(option),
       qualityRank: quality(option),
@@ -229,18 +261,29 @@ try {
     const top = options[0];
     const eligible = options.filter(option => option.livenessUnverified !== true &&
       option.animeUnverified !== true && option.runtimeMatch !== false);
-    const eligibleAdaptive = eligible.filter(option => heights(option).length > 1);
-    const priorityClass = eligibleAdaptive.length ? eligibleAdaptive : eligible;
+    const expectedTop = eligible.slice().sort(comparePriority)[0];
+    const ordinary = eligible.filter(option => !is4K(option));
+    const adaptiveClass = ordinary.length ? ordinary : eligible;
+    const eligibleAdaptive = adaptiveClass.filter(option => heights(option).length > 1);
+    const bestTier = expectedTop ? priorityTier(expectedTop) : Infinity;
+    const topTierOptions = eligible.filter(option => priorityTier(option) === bestTier);
+    const non480TierOptions = topTierOptions.filter(option => !is480p(option));
+    const languagePriorityClass = non480TierOptions.length ? non480TierOptions : topTierOptions;
+    const bestLanguageTier = languagePriorityClass.length
+      ? Math.min(...languagePriorityClass.map(languageTier))
+      : Infinity;
+    const preferredLanguageClass = languagePriorityClass.filter(option => languageTier(option) === bestLanguageTier);
+    const preferredHindi = preferredLanguageClass.filter(hindiMeasured);
     const hindiAdaptiveHls = options.find(option => option.type === 'hls' &&
       option.livenessUnverified !== true && option.animeUnverified !== true &&
       option.runtimeMatch !== false && option.multiAudio === true && hindiMeasured(option) &&
       heights(option).length > 1);
-    const preferredHindi = priorityClass.filter(hindiMeasured);
     const bestHindiQuality = preferredHindi.length
       ? Math.max(...preferredHindi.map(quality))
       : 0;
     return {
       top: safe(top),
+      expectedTop: safe(expectedTop),
       hindiAdaptiveHls: safe(hindiAdaptiveHls),
       hasEligibleAdaptive: eligibleAdaptive.length > 0,
       hasPriorityHindi: preferredHindi.length > 0,
@@ -249,6 +292,9 @@ try {
     };
   });
   assert.ok(discovery.top, 'combined resolver returned no source options');
+  assert.ok(discovery.expectedTop, 'no runtime-eligible source is available for priority comparison');
+  assert.equal(discovery.top.id, discovery.expectedTop.id,
+    'the active top source must match the measured capability, language, 4K, and quality priority order');
   assert.ok(discovery.hindiAdaptiveHls, 'a verified Hindi HLS source with a measured adaptive ladder must remain available');
   const topHasHindi = discovery.top.languages.some(language => /^(hi|hin)(-|$)/i.test(String(language)));
   const topHasAdaptiveLadder = discovery.top.qualityLadder.length > 1;

@@ -14,14 +14,15 @@ import {
 } from './audio-output-audit.mjs';
 
 const config = loadBackendConfig();
-const { server } = createBackendServer({ ...config, isProd: false, resolveTimeoutMs: 10_000 });
+const { server } = createBackendServer({ ...config, isProd: false, resolveTimeoutMs: 20_000 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 const reportPath = process.env.NXSHA_BROWSER_AUDIT_OUTPUT;
 let browser;
 let page;
 let step = 'open';
-let report = { success: false, step };
+let resolutionRetryCount = 0;
+let report = { success: false, step, resolutionRetryCount };
 
 async function browserSnapshot() {
   return page.evaluate(() => {
@@ -99,7 +100,25 @@ try {
   });
 
   step = 'live-source-resolution';
-  await page.waitForFunction(() => window.__elfura?.player?.getSources?.().length > 0, null, { timeout: 45_000 });
+  const waitForSources = timeout => page.waitForFunction(
+    () => window.__elfura?.player?.getSources?.().length > 0,
+    null,
+    { timeout },
+  );
+  try {
+    await waitForSources(25_000);
+  } catch (firstResolutionError) {
+    const retried = await page.evaluate(async () => {
+      const player = window.__elfura?.player;
+      if (!player || typeof player.retrySources !== 'function') return false;
+      await player.retrySources();
+      return true;
+    }).catch(() => false);
+    if (!retried) throw firstResolutionError;
+    resolutionRetryCount++;
+    report.resolutionRetryCount = resolutionRetryCount;
+    await waitForSources(45_000);
+  }
 
   step = 'live-media-ready';
   await page.waitForFunction(() => {
@@ -176,6 +195,7 @@ try {
   report = {
     success: false,
     step,
+    resolutionRetryCount,
     engine: state.engine,
     currentSource: state.currentSource,
     audio: state.audio,
