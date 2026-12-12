@@ -159,8 +159,10 @@ try {
   return {quality:document.querySelector('.elf-quality-trigger .elf-top-icon svg')?.outerHTML??'',audio:{kind:audioIcon?.getAttribute('data-icon')??'',svg:audioIcon?.querySelector('svg')?.outerHTML??''},captions:{kind:subtitleIcon?.getAttribute('data-icon')??'',svg:subtitleIcon?.querySelector('svg')?.outerHTML??''}};
  });
  assert.match(chromeIcons.quality,/<rect/,'quality uses the TV/play icon from the reference controls');
- assert.equal(chromeIcons.audio.kind,'translation','audio uses the language/translation-style icon');
- assert.match(chromeIcons.audio.svg,/<g/,'the translation icon uses its distinct language glyph');
+ assert.equal(chromeIcons.audio.kind,'translate','audio uses the A/文 translation badge from the visual reference');
+ assert.match(chromeIcons.audio.svg,/class="elf-translate-card/,'the translation icon is built from overlapping language cards');
+ assert.match(chromeIcons.audio.svg,/class="elf-translate-a"/,'the front card contains the Latin A glyph');
+ assert.match(chromeIcons.audio.svg,/class="elf-translate-native"/,'the back card contains the translated-language glyph');
  assert.equal(chromeIcons.captions.kind,'subtitles','subtitles use the dedicated rectangular subtitle icon');
  assert(chromeIcons.captions.svg.includes('opacity=".5"')&&(chromeIcons.captions.svg.match(/<path/g)??[]).length>=6,
   'the subtitle icon is a rectangle filled with multiple text lines rather than a CC badge');

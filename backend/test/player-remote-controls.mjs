@@ -13,6 +13,10 @@ assert.match(styles, /\.elf-shell button:focus-visible,[\s\S]*?outline: 2px soli
 
 // Keep the latest-main dynamic audio/server UX intact during visual restyles.
 assert.match(controls, /el\('button', 'elf-btn elf-audio-quick'\)/);
+assert.match(controls, /data-icon="translate" aria-hidden="true">\$\{I\.translate\}/,
+  'the adjacent Audio control uses the compact A/文 translate icon');
+assert.match(controls, /class="elf-translate-card elf-translate-card-front"[\s\S]*?class="elf-translate-a"/,
+  'the player ships the front translation card and its A glyph inline');
 assert.match(controls, /private syncAudioQuickLabel\(\): void \{[\s\S]*?this\.player\.getAudioTracks\(\)[\s\S]*?this\.player\.getSources\(\)/);
 assert.match(controls, /`Audio: \$\{label\}\. Open audio selector`/);
 assert.match(controls, /private syncSubtitleQuickLabel\(\): void \{[\s\S]*?Subtitles: \$\{label\}\. Open subtitle selector/);

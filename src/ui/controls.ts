@@ -62,6 +62,18 @@ const FULLSCREEN_ANIM_SVG = `
   <path class="elf-fs-c elf-fs-br" d="M20 15v5h-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>`;
 
+// Compact A/文 translation badge for the audio-track language selector. Drawn
+// inline so it stays crisp at player-control sizes and inherits the chrome color.
+const LANGUAGE_TRANSLATE_ICON = `
+<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+  <rect class="elf-translate-card elf-translate-card-back" x="9.7" y="4" width="12" height="13.2" rx="2.1" fill="currentColor"/>
+  <g class="elf-translate-native" stroke="#14161b" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M16.1 8h4.2M18.2 6.85V8M16.45 9.25h3.5M16.65 9.45c.42 1.08 1.16 1.85 2.35 2.5m.25-2.5c-.38 1.12-1.2 1.92-2.55 2.55"/>
+  </g>
+  <rect class="elf-translate-card elf-translate-card-front" x="2.3" y="6.2" width="13.4" height="13.3" rx="2.1" fill="currentColor"/>
+  <path class="elf-translate-a" d="m5.15 16.3 2.05-6.4 2.1 6.4m-3.4-2.1h2.65" stroke="#14161b" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`;
+
 const I = {
   playSolid: solarIcon('play-bold'),
   pauseSolid: solarIcon('pause-bold'),
@@ -76,7 +88,7 @@ const I = {
   lockClosed: solarIcon('lock-keyhole-minimalistic-bold'),
   layers: solarIcon('server-bold-duotone'),
   gauge: solarIcon('playback-speed-bold-duotone'),
-  langSpark: solarIcon('translation-bold-duotone'),
+  translate: LANGUAGE_TRANSLATE_ICON,
   close: solarIcon('close-circle-bold-duotone'),
   check: solarIcon('check-circle-bold'),
   back: solarIcon('arrow-left-bold'),
@@ -485,7 +497,7 @@ export class PlayerUI {
     this.audioQuickBtn.setAttribute('aria-label', 'Audio: Unknown. Open audio selector');
     this.audioQuickBtn.setAttribute('aria-haspopup', 'dialog');
     this.audioQuickBtn.setAttribute('aria-expanded', 'false');
-    this.audioQuickBtn.innerHTML = `<span class="elf-audio-icon" data-icon="translation" aria-hidden="true">${I.langSpark}</span><span class="elf-audio-label">Audio</span><span class="elf-audio-current">Unknown</span>`;
+    this.audioQuickBtn.innerHTML = `<span class="elf-audio-icon" data-icon="translate" aria-hidden="true">${I.translate}</span><span class="elf-audio-label">Audio</span><span class="elf-audio-current">Unknown</span>`;
     this.audioCurrentLabel = this.audioQuickBtn.querySelector('.elf-audio-current') as HTMLElement;
     this.audioQuickBtn.onclick = () => this.togglePanel('tracks', 'audio');
 
