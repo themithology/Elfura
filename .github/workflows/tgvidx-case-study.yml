@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  checks: write
 
 concurrency:
   group: tgvidx-case-study-${{ github.ref }}
@@ -33,7 +34,60 @@ jobs:
       - name: Verify report sanitizer offline
         run: npm run test:tgvidx-case-study
       - name: Open the public TGVIDX embed in Chromium and capture request metadata
+        id: capture
         run: node scripts/capture-tgvidx-case-study.mjs "$RUNNER_TEMP/tgvidx-case-study.json"
+      - name: Publish sanitized evidence through the GitHub Checks API
+        if: steps.capture.outcome == 'success'
+        uses: actions/github-script@v7
+        env:
+          REPORT_PATH: ${{ runner.temp }}/tgvidx-case-study.json
+        with:
+          script: |
+            const fs = require('node:fs');
+            const report = JSON.parse(fs.readFileSync(process.env.REPORT_PATH, 'utf8'));
+            const evidence = {
+              schemaVersion: report.schemaVersion,
+              capturedAt: report.capturedAt,
+              targetUrl: report.targetUrl,
+              finalUrl: report.finalUrl,
+              pageTitle: report.pageTitle,
+              durationMs: report.durationMs,
+              navigationError: report.navigationError,
+              requestLimitReached: report.requestLimitReached,
+              requestCount: report.requests.length,
+              requests: report.requests,
+              blockedRequests: report.blockedRequests,
+              browserErrors: report.browserErrors,
+              privacy: report.privacy,
+            };
+            let detail = JSON.stringify(evidence, null, 2);
+            while (detail.length > 58000 && evidence.requests.length > 0) {
+              evidence.requests.pop();
+              detail = JSON.stringify(evidence, null, 2);
+            }
+            if (detail.length > 58000) {
+              evidence.blockedRequests = evidence.blockedRequests.slice(0, 25);
+              evidence.browserErrors = evidence.browserErrors.slice(0, 25);
+              detail = JSON.stringify(evidence, null, 2);
+            }
+            if (detail.length > 60000) throw new Error('Sanitized evidence exceeds GitHub check output limit.');
+            const { data } = await github.rest.checks.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: 'TGVIDX sanitized browser evidence',
+              head_sha: context.sha,
+              external_id: `${context.runId}:${context.runAttempt}`,
+              status: 'completed',
+              conclusion: 'success',
+              started_at: report.capturedAt,
+              completed_at: new Date().toISOString(),
+              output: {
+                title: `Captured ${report.requests.length} browser requests`,
+                summary: `Sanitized Chromium trace for the public TGVIDX embed. Captured ${report.requests.length} requests, blocked ${report.blockedRequests.length} private or over-limit destinations, and recorded ${report.browserErrors.length} browser errors. Request/response header values, cookies, bodies, and query values are omitted.`,
+                text: `\`\`\`json\n${detail}\n\`\`\``,
+              },
+            });
+            core.info(`Sanitized evidence is available through check run ${data.id}.`);
       - name: Upload the sanitized browser trace
         if: always()
         uses: actions/upload-artifact@v4
