@@ -3978,27 +3978,23 @@
   .elf-panel .elf-seg-group button { min-height: 38px; font-size: 12px; }
 }
 
-/* Startup audio language chooser: a simple, wide capsule over the picture. */
+/* Compact startup audio choices, matching the low, floating reference row. */
 .elf-audio-start-picker {
   position: absolute;
-  top: 70%;
+  top: 86%;
   left: 50%;
   z-index: 8;
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: clamp(8px, 1cqw, 14px);
-  width: min(96%, 1200px);
+  gap: clamp(4px, 0.8cqw, 12px);
+  width: min(92%, 680px);
   max-width: calc(100% - 16px);
-  height: clamp(58px, 7.5cqw, 100px);
-  padding: 0 18px 0 24px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 999px;
-  background: rgba(43, 41, 42, 0.94);
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.22);
+  height: clamp(56px, 6.5cqw, 78px);
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: rgba(255, 255, 255, 0.94);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -4029,22 +4025,23 @@
 .elf-audio-start-option {
   flex: 0 0 auto;
   max-width: min(220px, 34cqw);
-  min-height: clamp(40px, 5cqw, 62px);
-  padding: 0 clamp(9px, 1.15cqw, 18px);
+  min-height: clamp(40px, 5cqw, 70px);
+  padding: 0 clamp(10px, 1.6cqw, 24px);
   overflow: hidden;
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.82);
-  font: 600 clamp(14px, 1.8cqw, 24px)/1 var(--elf-font);
+  color: rgba(255, 255, 255, 0.76);
+  font: 600 clamp(15px, 1.8cqw, 27px)/1 var(--elf-font);
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 160ms ease, transform 160ms ease;
+  transition: color 160ms ease, background 160ms ease, transform 160ms ease;
 }
 .elf-audio-start-option:hover { color: #fff; }
 .elf-audio-start-option:active { transform: scale(0.97); }
 .elf-audio-start-option[data-selected='true'] {
+  background: rgba(255, 255, 255, 0.16);
   color: #fff;
   font-weight: 700;
 }
@@ -4060,24 +4057,24 @@
   display: grid;
   place-items: center;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 0;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.14);
-  color: rgba(255, 255, 255, 0.9);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.78);
   cursor: pointer;
-  transition: background 160ms ease, color 160ms ease, transform 160ms ease;
+  transition: color 160ms ease, transform 160ms ease;
 }
-.elf-audio-start-close:hover { background: rgba(255, 255, 255, 0.23); color: #fff; }
+.elf-audio-start-close:hover { color: #fff; }
 .elf-audio-start-close:active { transform: scale(0.92); }
-.elf-audio-start-close svg { display: block; width: 18px; height: 18px; }
+.elf-audio-start-close svg { display: block; width: 20px; height: 20px; }
 @container elf-player (max-width: 620px) {
-  .elf-audio-start-picker { gap: 4px; padding-inline: 12px; }
+  .elf-audio-start-picker { gap: 2px; }
   .elf-audio-start-options { justify-content: space-around; gap: 0; }
-  .elf-audio-start-option { min-height: 38px; padding-inline: 8px; font-size: 14px; }
+  .elf-audio-start-option { min-height: 42px; padding-inline: 8px; font-size: 15px; }
   .elf-audio-start-close { flex-basis: 32px; width: 32px; height: 32px; }
 }
 @container elf-player (max-width: 420px) {
-  .elf-audio-start-picker { width: calc(100% - 16px); }
+  .elf-audio-start-picker { width: calc(100% - 12px); }
   .elf-audio-start-option { max-width: 140px; padding-inline: 7px; font-size: 13px; }
   .elf-audio-start-close { flex-basis: 30px; width: 30px; height: 30px; }
 }

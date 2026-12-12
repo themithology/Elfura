@@ -166,14 +166,18 @@ try {
   const rect=picker.getBoundingClientRect();
   const frame=picker.parentElement.getBoundingClientRect();
   const selectedOption=picker.querySelector('.elf-audio-start-option[data-selected="true"]');
-  return {visible:picker?.getAttribute('aria-hidden')==='false',choiceIds:choices.map(choice=>choice.id),trackIds:tracks.map(track=>track.id),selectedLang:tracks.find(track=>track.id===selected?.id)?.lang,widthRatio:rect.width/frame.width,centerX:(rect.left+rect.width/2-frame.left)/frame.width,centerY:(rect.top+rect.height/2-frame.top)/frame.height,selectedBackground:getComputedStyle(selectedOption).backgroundColor};
+  return {visible:picker?.getAttribute('aria-hidden')==='false',choiceIds:choices.map(choice=>choice.id),trackIds:tracks.map(track=>track.id),selectedLang:tracks.find(track=>track.id===selected?.id)?.lang,widthRatio:rect.width/frame.width,centerX:(rect.left+rect.width/2-frame.left)/frame.width,centerY:(rect.top+rect.height/2-frame.top)/frame.height,pickerBackground:getComputedStyle(picker).backgroundColor,selectedBackground:getComputedStyle(selectedOption).backgroundColor};
  });
  assert.equal(startPicker.visible,true,'the startup language row appears over playback');
  assert.deepEqual(startPicker.choiceIds,startPicker.trackIds,'the row is built from the runtime-discovered audio tracks');
  assert.equal(startPicker.selectedLang,'ja','the active language is highlighted at stream start');
- assert(startPicker.widthRatio>=0.85,`the chooser is a wide horizontal capsule, not a compact row (width ratio ${startPicker.widthRatio})`);
- assert(Math.abs(startPicker.centerX-0.5)<0.02&&Math.abs(startPicker.centerY-0.7)<0.04,'the capsule is centered horizontally and placed over the picture');
- assert.match(startPicker.selectedBackground,/rgba\(0, 0, 0, 0\)|transparent/,'the active language stays a simple label without a prominent chip');
+ assert(startPicker.widthRatio>=0.38&&startPicker.widthRatio<=0.58,
+  `the selector stays compact and close to the reference row width (${startPicker.widthRatio})`);
+ assert(Math.abs(startPicker.centerX-0.5)<0.02&&Math.abs(startPicker.centerY-0.86)<0.04,
+  'the compact row is centered horizontally and placed near the bottom of the picture');
+ assert.match(startPicker.pickerBackground,/rgba\(0, 0, 0, 0\)|transparent/,'the row has no full-width capsule behind it');
+ assert.match(startPicker.selectedBackground,/rgba\(255, 255, 255, 0\.16\)/,
+  'only the selected language receives a subtle pill highlight');
  await page.locator('.elf-audio-start-close').click();
  assert.equal(await page.locator('.elf-audio-start-picker').getAttribute('data-visible'),'false','the optional close button dismisses the startup row');
  await setBrowserFullscreen(false);

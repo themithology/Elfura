@@ -34,11 +34,16 @@ assert.match(controls, /const AUDIO_START_PICKER_AUTO_HIDE_MS = 7_000/);
 assert.match(controls, /private scheduleAudioStartPickerAutoHide\(delayMs = AUDIO_START_PICKER_AUTO_HIDE_MS\)[\s\S]*?window\.setTimeout/);
 assert.match(controls, /scheduleAudioStartPickerAutoHide\(AUDIO_START_PICKER_AFTER_SELECTION_MS\)/);
 assert.match(styles, /\.elf-audio-start-picker\[data-visible='true'\][\s\S]*?pointer-events: auto/);
-assert.match(styles, /\.elf-audio-start-picker \{[\s\S]*?top: 70%[\s\S]*?z-index: 8;[\s\S]*?width: min\(96%, 1200px\)/);
-assert.match(styles, /\.elf-ep-wheel-overlay \{[\s\S]*?z-index: 9;/,'the episode selector must remain above the wide startup chooser');
-assert.match(styles, /\.elf-audio-start-option\[data-selected='true'\]\s*\{[^}]*color: #fff;[^}]*font-weight: 700;/);
-assert.doesNotMatch(styles.match(/\.elf-audio-start-option\[data-selected='true'\]\s*\{[^}]*\}/)?.[0] ?? '', /background: #f5f5f6/,
-  'the selected language remains a simple label instead of a prominent chip');
+assert.match(styles, /\.elf-audio-start-picker \{[\s\S]*?top: 86%[\s\S]*?z-index: 8;[\s\S]*?width: min\(92%, 680px\)[\s\S]*?background: transparent;/,
+  'the selector is a compact, transparent row positioned low over fullscreen playback');
+assert.match(styles, /\.elf-ep-wheel-overlay \{[\s\S]*?z-index: 9;/,'the episode selector must remain above the startup audio choices');
+const selectedAudioOptionRule = styles.match(/\.elf-audio-start-option\[data-selected='true'\]\s*\{[^}]*\}/)?.[0] ?? '';
+assert.match(selectedAudioOptionRule, /background: rgba\(255, 255, 255, 0\.16\);[^}]*color: #fff;[^}]*font-weight: 700;/,
+  'the selected language gets a subtle rounded highlight like the reference');
+assert.doesNotMatch(selectedAudioOptionRule, /background: #f5f5f6/,
+  'the selected highlight stays translucent rather than a bright solid chip');
+assert.match(styles, /\.elf-audio-start-close \{[^}]*border: 0;[^}]*background: transparent;/,
+  'the close affordance stays a plain X without its own button circle');
 
 assert.match(controls, /import \{ solarIcon \} from '\.\/solar-icons'/);
 assert.match(controls, /button\.dataset\.twist = direction/);
