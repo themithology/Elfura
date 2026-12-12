@@ -3983,7 +3983,7 @@
   position: absolute;
   top: 70%;
   left: 50%;
-  z-index: 9;
+  z-index: 8;
   box-sizing: border-box;
   display: flex;
   align-items: center;

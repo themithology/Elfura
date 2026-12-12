@@ -28,7 +28,8 @@ assert.match(controls, /const AUDIO_START_PICKER_AUTO_HIDE_MS = 7_000/);
 assert.match(controls, /private scheduleAudioStartPickerAutoHide\(delayMs = AUDIO_START_PICKER_AUTO_HIDE_MS\)[\s\S]*?window\.setTimeout/);
 assert.match(controls, /scheduleAudioStartPickerAutoHide\(AUDIO_START_PICKER_AFTER_SELECTION_MS\)/);
 assert.match(styles, /\.elf-audio-start-picker\[data-visible='true'\][\s\S]*?pointer-events: auto/);
-assert.match(styles, /\.elf-audio-start-picker \{[\s\S]*?top: 70%[\s\S]*?width: min\(96%, 1200px\)/);
+assert.match(styles, /\.elf-audio-start-picker \{[\s\S]*?top: 70%[\s\S]*?z-index: 8;[\s\S]*?width: min\(96%, 1200px\)/);
+assert.match(styles, /\.elf-ep-wheel-overlay \{[\s\S]*?z-index: 9;/,'the episode selector must remain above the wide startup chooser');
 assert.match(styles, /\.elf-audio-start-option\[data-selected='true'\]\s*\{[^}]*color: #fff;[^}]*font-weight: 700;/);
 assert.doesNotMatch(styles.match(/\.elf-audio-start-option\[data-selected='true'\]\s*\{[^}]*\}/)?.[0] ?? '', /background: #f5f5f6/,
   'the selected language remains a simple label instead of a prominent chip');
