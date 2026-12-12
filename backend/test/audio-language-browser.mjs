@@ -164,17 +164,21 @@ try {
   const tracks=window.__elfura.player.getAudioTracks();
   const selected=choices.find(choice=>choice.selected);
   const rect=picker.getBoundingClientRect();
-  const frame=picker.parentElement.getBoundingClientRect();
+  const shell=picker.closest('.elf-shell');
+  const shellRect=shell.getBoundingClientRect();
+  const timeline=document.querySelector('.elf-timeline-row').getBoundingClientRect();
+  const scrub=document.querySelector('.elf-scrub-rail').getBoundingClientRect();
   const selectedOption=picker.querySelector('.elf-audio-start-option[data-selected="true"]');
-  return {visible:picker?.getAttribute('aria-hidden')==='false',choiceIds:choices.map(choice=>choice.id),trackIds:tracks.map(track=>track.id),selectedLang:tracks.find(track=>track.id===selected?.id)?.lang,widthRatio:rect.width/frame.width,centerX:(rect.left+rect.width/2-frame.left)/frame.width,centerY:(rect.top+rect.height/2-frame.top)/frame.height,pickerBackground:getComputedStyle(picker).backgroundColor,selectedBackground:getComputedStyle(selectedOption).backgroundColor};
+  return {visible:picker?.getAttribute('aria-hidden')==='false',choiceIds:choices.map(choice=>choice.id),trackIds:tracks.map(track=>track.id),selectedLang:tracks.find(track=>track.id===selected?.id)?.lang,widthRatio:rect.width/shellRect.width,centerX:(rect.left+rect.width/2-shellRect.left)/shellRect.width,pickerBottom:rect.bottom,timelineTop:timeline.top,scrubTop:scrub.top,pickerBackground:getComputedStyle(picker).backgroundColor,selectedBackground:getComputedStyle(selectedOption).backgroundColor};
  });
  assert.equal(startPicker.visible,true,'the startup language row appears over playback');
  assert.deepEqual(startPicker.choiceIds,startPicker.trackIds,'the row is built from the runtime-discovered audio tracks');
  assert.equal(startPicker.selectedLang,'ja','the active language is highlighted at stream start');
  assert(startPicker.widthRatio>=0.38&&startPicker.widthRatio<=0.58,
   `the selector stays compact and close to the reference row width (${startPicker.widthRatio})`);
- assert(Math.abs(startPicker.centerX-0.5)<0.02&&Math.abs(startPicker.centerY-0.86)<0.04,
-  'the compact row is centered horizontally and placed near the bottom of the picture');
+ assert(Math.abs(startPicker.centerX-0.5)<0.02,'the compact row remains centered horizontally');
+ assert(startPicker.pickerBottom<=startPicker.timelineTop&&startPicker.pickerBottom<=startPicker.scrubTop,
+  `the selector sits completely above the timeline and progress rail (picker bottom ${startPicker.pickerBottom}, timeline top ${startPicker.timelineTop}, rail top ${startPicker.scrubTop})`);
  assert.match(startPicker.pickerBackground,/rgba\(0, 0, 0, 0\)|transparent/,'the row has no full-width capsule behind it');
  assert.match(startPicker.selectedBackground,/rgba\(255, 255, 255, 0\.16\)/,
   'only the selected language receives a subtle pill highlight');

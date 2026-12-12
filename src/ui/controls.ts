@@ -841,7 +841,9 @@ export class PlayerUI {
     audioStartClose.setAttribute('aria-label', 'Close audio track choices');
     audioStartClose.onclick = () => this.hideAudioStartPicker(true);
     this.audioStartPicker.append(this.audioStartPickerList, audioStartClose);
-    shell.appendChild(this.audioStartPicker);
+    // Keep the startup choice row in the dock flow, directly above the timeline.
+    // It must never overlay the scrub/progress rail.
+    bottomDock.insertBefore(this.audioStartPicker, this.timelineRow);
   }
 
   private iconBtn(icon: string, label: string): HTMLButtonElement {

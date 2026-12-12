@@ -34,8 +34,10 @@ assert.match(controls, /const AUDIO_START_PICKER_AUTO_HIDE_MS = 7_000/);
 assert.match(controls, /private scheduleAudioStartPickerAutoHide\(delayMs = AUDIO_START_PICKER_AUTO_HIDE_MS\)[\s\S]*?window\.setTimeout/);
 assert.match(controls, /scheduleAudioStartPickerAutoHide\(AUDIO_START_PICKER_AFTER_SELECTION_MS\)/);
 assert.match(styles, /\.elf-audio-start-picker\[data-visible='true'\][\s\S]*?pointer-events: auto/);
-assert.match(styles, /\.elf-audio-start-picker \{[\s\S]*?top: 86%[\s\S]*?z-index: 8;[\s\S]*?width: min\(92%, 680px\)[\s\S]*?background: transparent;/,
-  'the selector is a compact, transparent row positioned low over fullscreen playback');
+assert.match(controls, /bottomDock\.insertBefore\(this\.audioStartPicker, this\.timelineRow\)/,
+  'startup audio choices are in the dock flow above the seek timeline');
+assert.match(styles, /\.elf-audio-start-picker \{[\s\S]*?z-index: 8;[\s\S]*?width: min\(92%, 680px\)[\s\S]*?height: 0;[\s\S]*?background: transparent;[\s\S]*?transition: height 240ms/,
+  'the selector expands as a compact transparent row without overlaying the progress rail');
 assert.match(styles, /\.elf-ep-wheel-overlay \{[\s\S]*?z-index: 9;/,'the episode selector must remain above the startup audio choices');
 const selectedAudioOptionRule = styles.match(/\.elf-audio-start-option\[data-selected='true'\]\s*\{[^}]*\}/)?.[0] ?? '';
 assert.match(selectedAudioOptionRule, /background: rgba\(255, 255, 255, 0\.16\);[^}]*color: #fff;[^}]*font-weight: 700;/,
