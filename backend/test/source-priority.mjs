@@ -607,8 +607,8 @@ try {
     'a standalone ladder in another language still leads a matching single-quality source');
   assert(japaneseKeys.indexOf('multi-quality') < japaneseKeys.indexOf('fixed-2160'),
     'the requested Japanese language and a higher fixed resolution cannot demote a measured ladder');
-  assert(japaneseKeys.indexOf('reported-ja') < japaneseKeys.indexOf('reported-hi'),
-    'reported single-language choices remain separate and the matching report breaks equal-quality ties');
+  assert(japaneseKeys.indexOf('reported-hi') < japaneseKeys.indexOf('reported-ja'),
+    'report-only language claims remain separate and cannot break equal-quality automatic ties');
   assert(japaneseKeys.indexOf('reported-ja') < japaneseKeys.indexOf('wrong-runtime-multilang'),
     'runtime-mismatched multilingual content remains behind title-matched sources');
 
@@ -706,6 +706,48 @@ try {
     'the Quality & Server list applies the Source 2 versus Source 6 reliability rule');
   assert.equal(player.chooseBestStartupSource(playerSource6Reported, 'hi')?.id, playerSource2ThreeQuality.id,
     'initial playback chooses Source 2 despite Source 6’s report-only Hindi match');
+
+  // Screenshot-shaped automatic startup: Source 1 is only a report-only 480p
+  // claim; Sources 2/6 advertise better quality but their Hindi lists are also
+  // unverified. With repeated local stalls on Source 6, the healthy Source 2
+  // lane starts instead of Source 1 or the apparently stronger buffer-prone lane.
+  const startupSource1 = option('startup-source-1-report-480', {
+    sourceId: 'source-1', quality: '480p', reportedAudioLangs: ['hi'],
+  });
+  const startupSource2 = option('startup-source-2-reported-two', {
+    sourceId: 'source-2', quality: '1080p', qualityLadder: [1080, 720],
+    reportedAudioLangs: ['en', 'hi'],
+  });
+  const startupSource6 = option('startup-source-6-reported-three', {
+    sourceId: 'source-6', quality: '1080p', qualityLadder: [1080, 720, 480],
+    reportedAudioLangs: ['en', 'hi', 'te'],
+  });
+  player.sources = [startupSource6, startupSource1, startupSource2];
+  player.currentSource = null;
+  player.desiredAudioLang = 'hi';
+  player.sourceBufferingHistory = new Map();
+  assert.equal(player.chooseBestStartupSource(startupSource1, 'hi')?.id, startupSource6.id,
+    'without learned stalls, the measured three-quality ladder is the best ready startup source');
+  player.sourceBufferingHistory.set('source-6', {
+    stallCount: 2, totalStallMs: 8_000, updatedAt: Date.now(),
+  });
+  assert.equal(player.isSourceBufferingProne('source-6'), true);
+  const screenshotStartup = player.chooseBestStartupSource(startupSource1, 'hi');
+  assert.equal(screenshotStartup?.id, startupSource2.id,
+    'learned buffering demotes Source 6 within the unknown-audio ladder tier, while Source 1 remains below both');
+  assert.equal(player.chooseInitialSource(screenshotStartup, 'hi')?.id, startupSource2.id,
+    'the startup health check preserves the combined ranking instead of re-selecting the report-only 480p primary');
+  const sameQualityReport = option('same-quality-report-hi', {
+    sourceId: 'source-3', quality: '1080p', reportedAudioLangs: ['hi'],
+  });
+  const sameQualityUnknown = option('same-quality-unknown', {
+    sourceId: 'source-4', quality: '1080p',
+  });
+  assert.equal(player.compareSourcePriority(sameQualityReport, sameQualityUnknown, 'hi'), 0,
+    'a provider-reported language does not gain an automatic ranking advantage over an equal unknown source');
+  player.desiredAudioLang = null;
+  player.currentSource = null;
+  player.sourceBufferingHistory = new Map();
 
   const startupBestUnverified = option('startup-best-unverified', {
     qualityLadder: [1080, 720], multiAudio: true, availableAudioLangs: ['en', 'hi'],

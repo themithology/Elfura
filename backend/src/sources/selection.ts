@@ -130,16 +130,13 @@ export function playbackOptionTier(option: PlaybackPriorityOption, preferredLang
     : 0;
 }
 
-/** Measured language match outranks a provider-reported source-level choice. */
+/** Only measured audio metadata can bias automatic source ranking. Provider reports remain display/search hints. */
 export function playbackLanguageTier(option: PlaybackPriorityOption, preferredLang?: string | null): number {
   const preferred = preferredLang ? normalizeLang(preferredLang).code : 'und';
   if (preferred === 'und') return 0;
   const wantedBase = preferred.split('-')[0];
   const measured = measuredLanguageCodes(option);
-  if (measured.some(language => language.split('-')[0] === wantedBase)) return 0;
-  if (!measured.length && (option.reportedAudioLangs ?? []).some(language =>
-    normalizeLang(language).code.split('-')[0] === wantedBase)) return 1;
-  return 2;
+  return measured.some(language => language.split('-')[0] === wantedBase) ? 0 : 1;
 }
 
 function hasMeasuredQuality(option: PlaybackPriorityOption): boolean {

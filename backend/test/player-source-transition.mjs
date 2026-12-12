@@ -159,6 +159,52 @@ try {
     assert(requests.every((request) => request.headers?.['X-Playback-Token'] === 'fixture-token'));
   }
 
+  // The same bounded prewarm works for a CORS-enabled external HLS origin, the
+  // transport used by manual source selection. No backend playback token leaks
+  // to that media host.
+  {
+    const video = makeVideo();
+    const player = Object.create(ElfuraPlayer.prototype);
+    const requests = [];
+    Object.assign(player, {
+      video,
+      input: { config: { api: 'https://player.example/api/v1/playback', pltoken: 'private-token' } },
+      decorate: url => url,
+    });
+    const externalBodies = new Map([
+      ['/fixture/master.m3u8', [
+        '#EXTM3U',
+        '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=320x180',
+        'video.m3u8',
+      ].join('\n')],
+      ['/fixture/video.m3u8', playlist(['v0.ts', 'v1.ts', 'v2.ts'])],
+      ['/fixture/v1.ts', 'external-video-fragment-at-playhead'],
+      ['/fixture/init.mp4', 'external-init'],
+      ['/fixture/key.bin', 'external-key'],
+    ]);
+    globalThis.fetch = async (rawUrl, init = {}) => {
+      const url = new URL(String(rawUrl));
+      requests.push({ origin: url.origin, path: url.pathname, headers: init.headers ?? {} });
+      const body = externalBodies.get(url.pathname);
+      return body === undefined
+        ? new Response('not found', { status: 404 })
+        : new Response(body, { status: 200, headers: { 'Cache-Control': 'public, max-age=3600' } });
+    };
+    const candidate = {
+      id: 'external-better-hls', sourceId: 'source-8', type: 'hls',
+      url: 'https://media.example/fixture/master.m3u8', quality: 'auto', audioTracks: [], subtitles: [],
+    };
+    assert.equal(player.canPreProbeViaFetch(candidate), false,
+      'general metadata fetch probes remain limited to trusted origins');
+    assert.equal(player.canPrewarmSourceSwitch(candidate), true,
+      'automatic activation can use bounded CORS prewarm for the same external HLS source');
+    assert.equal(await player.prewarmSourceSwitch(candidate, null), true,
+      'the external source manifest, rendition, and playhead fragment are reachable');
+    assert(requests.some(request => request.origin === 'https://media.example' && request.path === '/fixture/v1.ts'));
+    assert(requests.every(request => request.headers['X-Playback-Token'] === undefined),
+      'backend playback credentials are never sent to an external media origin');
+  }
+
   // Automatic promotion must wait off-stream for warm-up. The fallback keeps
   // advancing during that time, and the new engine receives the freshest time.
   {

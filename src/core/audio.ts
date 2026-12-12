@@ -29,6 +29,8 @@ export interface AudioTrack {
   /** Native: index into hls.audioTracks. External: media URL. Source: canonical lang tag. */
   ref: number | string;
   default?: boolean;
+  /** Provider metadata only; it cannot confirm the language of the audible track. */
+  reported?: boolean;
   codec?: string;
   channels?: number;
 }
@@ -601,20 +603,26 @@ export function buildTrackList(input: {
 
   const discovered = input.discoveredSourceLangs ?? [];
   if (discovered.length > 0) {
-    // If active stream is a single-audio dub whose single native track reported 'und'
-    // ("Audio"), upgrade its lang/label to the active source's known dub language.
-    const activeSourceEntry = discovered.find((d) => d.active);
+    // Measured source evidence must win deduplication against a report-only
+    // claim for the same language, regardless of provider/list order.
+    const orderedDiscovered = [
+      ...discovered.filter((entry) => !entry.reported),
+      ...discovered.filter((entry) => entry.reported),
+    ];
+    // Prefer a measured active source when one exists. A report-only active
+    // source does not establish which language is audible.
+    const activeSourceEntry = discovered.find((entry) => entry.active && !entry.reported) ??
+      discovered.find((entry) => entry.active);
     if (out.length === 1 && out[0].lang === 'und' && activeSourceEntry) {
       const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
       // Only measured source metadata can relabel an engine-native track. A
-      // provider report remains a separate `source` choice and never invents
-      // an in-manifest language switch.
+      // provider report remains a separate, explicitly marked choice.
       if (activeLang !== 'und' && !activeSourceEntry.reported) {
         out[0].lang = activeLang;
         out[0].label = languageLabel(activeLang, activeSourceEntry.label);
         out[0].default = true;
       }
-    } else if (out.length === 0 && activeSourceEntry) {
+    } else if (out.length === 0 && activeSourceEntry && !activeSourceEntry.reported) {
       const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
       if (activeLang !== 'und') {
         out.push({
@@ -628,20 +636,20 @@ export function buildTrackList(input: {
       }
     }
 
-    for (const d of discovered) {
+    for (const d of orderedDiscovered) {
       const cLang = trackLanguage(d.lang, d.label);
       if (cLang === 'und') continue;
-      const alreadyCovered = out.some((t) =>
-        cLang === 'und' ? t.lang === 'und' : matchScore(cLang, t.lang) === 0,
-      );
+      const alreadyCovered = out.some((t) => matchScore(cLang, t.lang) === 0);
       if (alreadyCovered) continue;
+      const language = languageLabel(cLang, d.label);
       out.push({
         id: `source:${cLang}`,
         kind: 'source',
         lang: cLang,
-        label: uniqueLabel(languageLabel(cLang, d.label)),
+        label: uniqueLabel(d.reported ? `Reported: ${language}` : language),
         ref: cLang,
-        default: !!d.active,
+        default: !d.reported && !!d.active,
+        ...(d.reported ? { reported: true } : {}),
       });
     }
   }

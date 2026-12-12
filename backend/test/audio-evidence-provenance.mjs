@@ -57,8 +57,10 @@ const preferredOrder = selectPlaybackCandidates([
   { adapter, candidate: genericFallback },
   { adapter, candidate: reportedPreference },
 ], 'hi');
-assert.equal(preferredOrder[0].candidate.url, reportedPreference.url,
-  'a provider-reported language choice ranks ahead of an unknown fallback for the requested language');
+assert.equal(preferredOrder[0].candidate.url, genericFallback.url,
+  'a provider-reported language choice does not outrank an otherwise equal unknown source automatically');
+assert.equal(preferredOrder[1].candidate.url, reportedPreference.url,
+  'report-only choices remain available after automatic ranking without gaining a language-match advantage');
 
 const measuredSingle = {
   ...claimedOnly,

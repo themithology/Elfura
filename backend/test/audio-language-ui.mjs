@@ -35,6 +35,11 @@ assert.deepEqual(reportedTracks.filter(t=>t.kind==='source').map(t=>t.lang).sort
   'provider reports produce selectable source-language choices');
 assert.equal(reportedTracks.find(t=>t.kind==='native')?.lang,'und',
   'a provider report never relabels an unknown native track or fabricates a native switch');
+assert.equal(reportedTracks.find(t=>t.lang==='fr')?.label,'Reported: French');
+assert.equal(reportedTracks.find(t=>t.lang==='fr')?.reported,true,
+  'source-level claims stay visibly marked as unverified choices');
+assert.equal(reportedTracks.find(t=>t.lang==='fr')?.default,false,
+  'a report-only language is never presented as active by default');
 const confirmed=buildTrackList({native:[{id:0,lang:'en',label:'English'}],discoveredSourceLangs:[{lang:'en'}]});
 assert.equal(confirmed.length,1);
 assert.deepEqual(buildTrackList({discoveredSourceLangs:[{lang:'und',active:true}]}),[],
@@ -103,10 +108,10 @@ assert.equal(reportedIngress.audioTracks.length,0,
   'reported languages remain separate from sidecar audio assets');
 player.sources=[reportedIngress];player.currentSource=reportedIngress;player.audioTracks=[];player.currentAudio=null;
 player.mergeNativeAudio([]);
-assert.deepEqual(player.getAudioTracks().map(({kind,lang,label})=>({kind,lang,label})).sort((a,b)=>a.lang.localeCompare(b.lang)),[
- {kind:'source',lang:'de',label:'German'},
- {kind:'source',lang:'fr',label:'French'},
-],'reported provider languages populate selectable source-level choices, not native tracks');
+assert.deepEqual(player.getAudioTracks().map(({kind,lang,label,reported})=>({kind,lang,label,reported:!!reported})).sort((a,b)=>a.lang.localeCompare(b.lang)),[
+ {kind:'source',lang:'de',label:'Reported: German',reported:true},
+ {kind:'source',lang:'fr',label:'Reported: French',reported:true},
+],'reported provider languages remain visibly unverified source-level choices, not native tracks');
 const reportedSearch=Object.create(ElfuraPlayer.prototype);
 Object.assign(reportedSearch,{
  input:{config:{persistAudio:false}},sources:[reportedIngress],currentSource:null,currentAudio:null,
@@ -119,10 +124,12 @@ Object.assign(reportedSearch,{
  probeRawCandidateForLanguage:async candidate=>{reportedSearch.currentSource=candidate;return {ok:true};},
 });
 assert.equal(await reportedSearch.setAudio('source:fr'),true,
-  'selecting a reported language searches the source-language candidate path');
+  'a deliberate reported-language choice may search and select its source lane');
 assert.equal(reportedSearch.currentSource.id,'fixture-reported:1');
-assert.deepEqual({kind:reportedSearch.currentAudio.kind,lang:reportedSearch.currentAudio.lang},
- {kind:'source',lang:'fr'},'the selected claim remains a source choice instead of a fabricated native track');
+assert.equal(reportedSearch.currentAudio,null,
+ 'a source selected from a report does not become engine-confirmed audio');
+assert.equal(reportedSearch.desiredAudioLang,'fr',
+ 'the requested language remains stored separately from the unknown active language');
 assert.equal(reportedSearch.currentSource.audioLang,undefined,
   'selecting a source report never rewrites it as measured manifest evidence');
 player.sources=[listedSource];player.currentSource=primary;player.audioTracks=[];player.currentAudio=null;

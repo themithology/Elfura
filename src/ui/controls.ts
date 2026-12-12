@@ -184,6 +184,13 @@ const audioBadgeLabel = (lang?: string | null): string => {
   return base.toUpperCase();
 };
 
+const sameAudioLanguage = (a?: string | null, b?: string | null): boolean => {
+  const left = canonLang(a);
+  const right = canonLang(b);
+  return left !== 'und' && right !== 'und' &&
+    (left === right || left.split('-')[0] === right.split('-')[0]);
+};
+
 interface DisplayMedia {
   mediaType: 'movie' | 'tv';
   mainTitle: string;
@@ -2013,10 +2020,24 @@ export class PlayerUI {
   private syncAudioQuickLabel(): void {
     const st = this.player.getState();
     const tracks = this.player.getAudioTracks();
-    const selected = tracks.find((t) => (st.audioId ? t.id === st.audioId : t.lang === st.audioLang));
-    const source = this.player.getSources().find((s) => s.id === st.source);
-    const lang = selected?.lang ?? st.audioLang ?? source?.audioLang ?? null;
-    const label = selected?.label?.trim() || (lang && lang !== 'und' ? languageLabel(lang) : 'Unknown');
+    const selected = tracks.find((track) => st.audioId ? track.id === st.audioId : track.lang === st.audioLang);
+    const requestedReport = !selected && st.preferredAudioLang
+      ? tracks.find((track) => track.reported && sameAudioLanguage(track.lang, st.preferredAudioLang))
+      : undefined;
+    // Only the active engine track establishes the audible language. A pending
+    // preference and provider report remain visibly qualified as intent/claim.
+    const lang = selected?.lang ?? st.audioLang ?? null;
+    const requestedLabel = st.preferredAudioLang
+      ? languageLabel(st.preferredAudioLang)
+      : null;
+    const label = selected?.label?.trim() ||
+      (requestedReport
+        ? `Requested · ${requestedReport.label}`
+        : lang && lang !== 'und'
+          ? languageLabel(lang)
+          : requestedLabel
+            ? `Requested: ${requestedLabel}`
+            : 'Unknown');
     const compact = lang && lang !== 'und' ? lang.slice(0, 2).toUpperCase() : label.slice(0, 3).toUpperCase();
     this.audioQuickBtn.dataset.langKnown = String(Boolean(lang && lang !== 'und'));
     this.audioCurrentLabel.textContent = label;
@@ -2073,20 +2094,24 @@ export class PlayerUI {
       ? (document.activeElement as HTMLElement).dataset.audioTrackId ?? ''
       : '';
     const selectedTrack = tracks.find((track) => state.audioId && track.id === state.audioId)
-      ?? tracks.find((track) => state.audioLang && track.lang === state.audioLang)
-      ?? tracks.find((track) => track.default)
-      ?? tracks[0];
+      ?? tracks.find((track) => state.audioLang && track.lang === state.audioLang);
 
     this.audioStartPickerList.replaceChildren();
     for (const track of tracks) {
       const label = track.label?.trim() || (track.lang && track.lang !== 'und' ? languageLabel(track.lang) : 'Audio');
       const selected = track.id === selectedTrack?.id;
+      const requested = !selected && sameAudioLanguage(track.lang, state.preferredAudioLang);
       const option = el('button', 'elf-audio-start-option') as HTMLButtonElement;
       option.type = 'button';
       option.dataset.audioTrackId = track.id;
       option.dataset.selected = String(selected);
+      option.dataset.requested = String(requested);
       option.setAttribute('aria-pressed', String(selected));
-      option.setAttribute('aria-label', selected ? `${label}, selected` : `Select ${label} audio`);
+      option.setAttribute('aria-label', selected
+        ? `${label}, selected`
+        : requested
+          ? `${label}, requested but not confirmed as active`
+          : `Select ${label} audio`);
       option.title = label;
       option.textContent = label;
       option.onclick = () => {
@@ -2968,7 +2993,9 @@ export class PlayerUI {
     if (audioTracks.length > 0) {
       for (const track of audioTracks) {
         const selected = st.audioId ? track.id === st.audioId : track.lang === st.audioLang;
-        const row = this.row(track.label, selected ? 'Selected' : '', selected, () => {
+        const requested = !selected && sameAudioLanguage(track.lang, st.preferredAudioLang);
+        const status = selected ? 'Selected' : requested ? 'Requested' : '';
+        const row = this.row(track.label, status, selected, () => {
           this.hasRenderedAudioSelection = true;
           void this.player.setAudio(track.id);
           this.renderPanelBody(true);

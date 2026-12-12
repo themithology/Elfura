@@ -1,5 +1,5 @@
 // Regression coverage for provider-reported source-language choices. Claims
-// remain separate from measured audio and relay annotations, but can guide selection.
+// remain selectable separately from measured audio, but do not steer automatic ranking.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { build } from 'esbuild';
@@ -30,8 +30,15 @@ const adapter = { id: 'source-3', label: 'Source 3', traits: [] };
 const selected = selectPlaybackCandidates(rows.candidates.map(candidate => ({ adapter, candidate })), 'hi');
 const selectedHindiClaim = selected.find(entry => entry.candidate.url === rows.candidates[0].url)?.candidate;
 assert(selectedHindiClaim, 'a provider-reported source choice remains available');
-assert.equal(selected[0].candidate.url, rows.candidates[0].url,
-  'a requested provider-reported language ranks ahead of unknown fallbacks');
+const sameTierReportComparison = selectPlaybackCandidates([
+  { adapter, candidate: {
+    key: 'unknown-same-tier', url: 'https://media.fixture.example/watch?fixture=unknown-same-tier',
+    type: 'hls', quality: '1080p', rank: 0,
+  } },
+  { adapter, candidate: { ...rows.candidates[0], rank: 1 } },
+], 'hi');
+assert.equal(sameTierReportComparison[0].candidate.key, 'unknown-same-tier',
+  'a report-only Hindi claim does not displace an otherwise equal unknown source automatically');
 assert.equal(selectedHindiClaim.audioLang, undefined);
 assert.equal(selectedHindiClaim.availableAudioLangs, undefined);
 assert.equal(selectedHindiClaim.multiAudio, false);

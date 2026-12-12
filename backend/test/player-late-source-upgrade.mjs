@@ -256,6 +256,95 @@ try {
     'reported Hindi is not passed as a verified target track on Source 2');
   assert.equal(loadCalls.length, 1, 'the ranked Source 2 source is activated once');
 
+  // Screenshot-shaped startup: Source 1 is a 480p fallback with only a
+  // provider-reported Hindi claim; Source 2 has a measured 2-quality bilingual
+  // ladder; Source 6 has 3 qualities but this browser has learned it often
+  // buffers. A playing mobile element can report HAVE_CURRENT_DATA (2) without
+  // HAVE_FUTURE_DATA (3), and must not deadlock the off-stream promotion.
+  const startupScreenshotSource1 = lane('screenshot-source-1', 'source-1', '480p', undefined, {
+    type: 'hls',
+    reportedAudioLangs: ['hi'],
+  });
+  const startupScreenshotSource2 = lane('screenshot-source-2', 'source-2', '1080p', [1080, 720], {
+    multiAudio: true,
+    availableAudioLangs: ['en', 'hi'],
+  });
+  const startupScreenshotSource6 = lane('screenshot-source-6', 'source-6', '1080p', [1080, 720, 480], {
+    multiAudio: true,
+    availableAudioLangs: ['en', 'hi'],
+  });
+  player.sources = [startupScreenshotSource6, startupScreenshotSource1, startupScreenshotSource2];
+  player.currentSource = startupScreenshotSource1;
+  player.currentAudio = null;
+  player.desiredAudioLang = 'hi';
+  player.manualSourceGroup = null;
+  player.manualSourceAutoUpgradeBlocked = false;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.lateSourceUpgradeProbeRetryAfter.clear();
+  player.qualityMode = 'auto';
+  player.video.readyState = 2;
+  player.video.paused = false;
+  player.video.ended = false;
+  player.video.seeking = false;
+  player.sourceBufferingHistory = new Map([['source-6', {
+    stallCount: 2,
+    totalStallMs: 8_000,
+    updatedAt: Date.now(),
+  }]]);
+  assert.equal(player.isSourceBufferingProne('source-6'), true,
+    'the regression marks Source 6 as often buffering on this browser');
+  player.reorderSourcesHierarchy('hi');
+  preparationCalls.length = 0;
+  loadCalls.length = 0;
+  player.prewarmSourceSwitch = async (candidate, preferredLang) => {
+    preparationCalls.push({ id: candidate.id, preferredLang });
+    return true;
+  };
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(player.currentSource?.id, startupScreenshotSource2.id,
+    'Auto promotes the measured Source 2 ladder even when active playback only has HAVE_CURRENT_DATA');
+  assert.deepEqual(preparationCalls.map(call => call.id), [startupScreenshotSource2.id],
+    'Source 2 wins the hard hierarchy and the known-buffering Source 6 is not warmed');
+  assert.equal(loadCalls.length, 1, 'the best screenshot source is attached once');
+  assert.equal(player.getSources()[0]?.id, startupScreenshotSource2.id,
+    'the displayed source order agrees with the automatic promotion');
+
+  // Report-only HLS lanes remain eligible for a quality upgrade when they do
+  // not displace a confirmed language choice; the claim is not passed to the
+  // warmup as though it were an engine-confirmed target rendition.
+  const activeEnglishHls = lane('active-english-hls', 'source-1', '720p', undefined, {
+    type: 'hls', audioLang: 'en', availableAudioLangs: ['en'],
+  });
+  const reportOnlyHindiHls = lane('report-only-hindi-hls', 'source-2', '1080p', undefined, {
+    type: 'hls', reportedAudioLangs: ['hi'],
+  });
+  player.sources = [activeEnglishHls, reportOnlyHindiHls];
+  player.currentSource = activeEnglishHls;
+  player.currentAudio = null;
+  player.desiredAudioLang = 'hi';
+  player.sourceBufferingHistory = new Map();
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.lateSourceUpgradeProbeRetryAfter.clear();
+  player.lateSourceUpgradeAttempted = false;
+  player.qualityMode = 'auto';
+  player.video.readyState = 2;
+  player.video.paused = false;
+  preparationCalls.length = 0;
+  loadCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(player.currentSource?.id, reportOnlyHindiHls.id,
+    'the better report-only HLS quality lane is not filtered from automatic promotion');
+  assert.deepEqual(preparationCalls.map(call => call.id), [reportOnlyHindiHls.id]);
+  assert.equal(preparationCalls[0]?.preferredLang, null,
+    'a report-only Hindi claim is not treated as a confirmed warmup rendition');
+
   // A source already present in the initial list is considered when playback
   // becomes healthy, even if no source-hydration update happens afterwards.
   player.sources = [active720, laterMultilingual];
@@ -739,6 +828,60 @@ try {
   player.lateSourceUpgradeInFlight = true;
   player.lateSourceUpgradeLoadSeq = 10;
   player.lateSourceUpgradePending = true;
+  // Reproduce an automatic/manual mismatch for the exact same cross-origin HLS
+  // option. Manual selection attaches it directly, while auto-promotion used to
+  // discard it before prewarming because `canPreProbeViaFetch` was same-origin only.
+  const crossOriginHls = lane('cross-origin-hls', 'source-20', '1080p', [1080, 720], {
+    url: 'https://media.example/master.m3u8',
+    multiAudio: true,
+    availableAudioLangs: ['en', 'hi'],
+  });
+  player.sources = [active720, crossOriginHls];
+  player.currentSource = active720;
+  player.manualSourceGroup = null;
+  player.manualSourceAutoUpgradeBlocked = false;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.lateSourceUpgradeProbeRetryAfter.clear();
+  player.qualityMode = 'auto';
+  player.desiredAudioLang = null;
+  player.video.readyState = 4;
+  player.video.paused = false;
+  player.video.seeking = false;
+  player.canPreProbeViaFetch = () => false;
+  assert.equal(player.canPrewarmSourceSwitch(crossOriginHls), true,
+    'CORS-capable external HLS remains eligible for bounded automatic warm-up');
+  player.prewarmSourceSwitch = async (candidate, preferredLang) => {
+    preparationCalls.push({ id: candidate.id, preferredLang });
+    return true;
+  };
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(player.currentSource?.id, crossOriginHls.id,
+    'automatic promotion can activate the same cross-origin source that is manually selectable');
+  assert.deepEqual(preparationCalls.map(call => call.id), [crossOriginHls.id]);
+  assert.equal(loadCalls.length, 1);
+  const automaticActivation = { url: loadCalls[0].url, typeHint: loadCalls[0].typeHint };
+
+  player.clearLateSourceUpgradeInFlight();
+  player.currentSource = active720;
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.failedSourceIds.clear();
+  player.failedFingerprints.clear();
+  loadCalls.length = 0;
+  assert.equal(await player.setSource(crossOriginHls.id), true,
+    'manual selection of the same option remains supported');
+  assert.deepEqual(
+    { url: loadCalls[0].url, typeHint: loadCalls[0].typeHint },
+    automaticActivation,
+    'automatic and manual activation use the same source URL and engine type',
+  );
+
   const manualBasic = lane('manual-basic', 'source-7', '720p');
   const manualAdaptive = lane('manual-adaptive', 'source-7', '1080p', [1080, 720]);
   const manualMultilingual = lane('manual-multilingual', 'source-7', '720p', undefined, {
