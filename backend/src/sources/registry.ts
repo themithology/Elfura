@@ -1160,11 +1160,11 @@ export class SourceRegistry {
                 }
             }
         }
-        // Reachability and title correctness remain hard gates. A selected
-        // language is the first tier; among options in that language, a real
-        // measured ladder leads before single-rendition resolution. Otherwise,
-        // maximum quality leads. Provider reports never become measured tracks
-        // or ABR ladders.
+        // Reachability and title correctness remain hard gates. Within those
+        // eligible options, a real measured multi-quality ladder leads every
+        // single-rendition source regardless of language or resolution. The
+        // existing language/quality ranking only orders candidates of the same
+        // ladder class. Provider reports never become measured tracks or ABR ladders.
         const preferredSortLanguage = params.preferredLang && normalizeLang(params.preferredLang).code !== 'und'
             ? params.preferredLang
             : null;

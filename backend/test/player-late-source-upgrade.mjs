@@ -237,8 +237,8 @@ try {
   assert.equal(loadCalls.length, 1);
 
   // A URL audio language affects initial resolution only; later automatic
-  // source upgrades return to quality-first ordering instead of treating that
-  // URL hint as a persistent hard language tier.
+  // source upgrades use the normal ladder-first ranking instead of treating
+  // that URL hint as a persistent hard language tier.
   const urlHintHighEnglish = lane('url-hint-high-en', 'source-4', '2160p', [2160, 1080], {
     audioLang: 'en', availableAudioLangs: ['en'],
   });
@@ -266,8 +266,8 @@ try {
   assert.equal(preparationCalls.at(-1)?.preferredLang, '',
     'the URL hint is not passed to a later automatic cutover preflight');
 
-  // Keep the historical low-resolution fallback rule: a multilingual 480p-only
-  // source must not replace an available Source 1 lane automatically.
+  // A multilingual 480p-only source has no adaptive ladder and remains a
+  // single-quality fallback, so it does not replace a stronger active stream.
   const multilingual480Fallback = lane('multilingual-480-fallback', 'source-8', '480p', undefined, {
     type: 'hls',
     multiAudio: true,
@@ -288,9 +288,80 @@ try {
   player.maybeUpgradeToBetterLateSource();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(player.currentSource?.id, active720.id,
-    'a measured multi-language claim cannot lift a 480p-only lane over Source 1');
+    'a measured multi-language claim without a real ladder cannot lift a fixed 480p lane over Source 1');
   assert.equal(loadCalls.length, 0);
   assert.equal(preparationCalls.length, 0);
+
+  // Real ladders are different: even a 480p adaptive lane beats a 2160p
+  // single-quality stream during automatic late-source promotion.
+  const fixed2160 = lane('fixed-2160-single', 'source-6', '2160p', undefined, {
+    animePriority: true,
+    measuredBytes: 9_000_000,
+    audioLang: 'en',
+    availableAudioLangs: ['en'],
+  });
+  const adaptive480 = lane('adaptive-480', 'source-7', '480p', [480, 360], {
+    audioLang: 'en',
+    availableAudioLangs: ['en'],
+  });
+  player.sources = [fixed2160, adaptive480];
+  player.currentSource = fixed2160;
+  player.manualSourceGroup = null;
+  player.manualSourceAutoUpgradeBlocked = false;
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeAttempted = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.qualityMode = 'auto';
+  player.desiredAudioLang = null;
+  player.currentAudio = null;
+  video.readyState = 4;
+  video.paused = false;
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, adaptive480.id,
+    'automatic promotion selects the real multi-quality ladder ahead of fixed quality, language, provider and byte-size ranking');
+  assert.equal(preparationCalls[0]?.id, adaptive480.id);
+  assert.equal(loadCalls.length, 1);
+
+  // A URL/stored language tier must not block an otherwise eligible ladder
+  // from a single-audio source. Warm it with its own default track instead of
+  // falsely rejecting it for lacking the requested language.
+  const fixedHindi = lane('fixed-hindi-2160', 'source-8', '2160p', undefined, {
+    audioLang: 'hi',
+    availableAudioLangs: ['hi'],
+  });
+  const adaptiveEnglish = lane('adaptive-english-720', 'source-9', '720p', [720, 480], {
+    audioLang: 'en',
+    availableAudioLangs: ['en'],
+  });
+  player.sources = [fixedHindi, adaptiveEnglish];
+  player.currentSource = fixedHindi;
+  player.manualSourceGroup = null;
+  player.manualSourceAutoUpgradeBlocked = false;
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeAttempted = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.qualityMode = 'auto';
+  player.desiredAudioLang = 'hi';
+  player.currentAudio = null;
+  player.urlAudioPreferenceOverridden = true;
+  player.input.provenance = undefined;
+  video.readyState = 4;
+  video.paused = false;
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, adaptiveEnglish.id,
+    'a single-audio ladder upgrades even when an automatic language preference matches only the fixed source');
+  assert.equal(preparationCalls[0]?.id, adaptiveEnglish.id);
+  assert.equal(preparationCalls[0]?.preferredLang, null,
+    'the mismatched language preference does not veto prewarming the adaptive source');
+  assert.equal(loadCalls.length, 1);
 
   // An explicit rendition choice must not be overridden by source ranking.
   player.currentSource = active720;
@@ -506,11 +577,11 @@ try {
   assert.equal(preparationCalls.length, 0);
 
   await player.setSource(manualAdaptive.id);
-  assert.equal(player.manualSourceAutoUpgradeBlocked, false,
-    'choosing a measured multi-quality source keeps normal priority promotion available');
+  assert.equal(player.manualSourceAutoUpgradeBlocked, true,
+    'a deliberate multi-quality source pick also pins that exact source against auto-promotion');
   await player.setSource(manualMultilingual.id);
-  assert.equal(player.manualSourceAutoUpgradeBlocked, false,
-    'measured multilingual audio breadth also counts when a source has no quality ladder');
+  assert.equal(player.manualSourceAutoUpgradeBlocked, true,
+    'a deliberate multilingual source pick remains pinned even without a quality ladder');
 
   player.input.config.mediaType = 'tv';
   player.input.config.season = 1;

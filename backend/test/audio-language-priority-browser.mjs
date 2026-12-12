@@ -1,7 +1,7 @@
-// Live combined-resolver browser regression: honor requested Hindi, rank the
-// highest genuinely available compatible quality, keep a measured Hindi
-// multi-audio/adaptive choice available, decode real video, and honor manual
-// quality selection on that real HLS lane.
+// Live combined-resolver browser regression: choose a verified measured
+// multi-quality source ahead of fixed-quality sources, retain Hindi ranking
+// within the eligible ladder class, decode real video, and honor manual
+// quality selection on a real HLS multi-audio lane.
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -138,7 +138,7 @@ try {
   // multilingual/quality-rich provider joins. Keep first playback fast, then
   // require the late-wave path to surface the best measured Hindi option while
   // retaining a real HLS multi-audio/adaptive choice in the source list.
-  step = 'preferred-hindi-quality-resolution';
+  step = 'multi-quality-source-priority';
   await page.waitForFunction(() => {
     const options = window.__elfura?.player?.getSources?.() ?? [];
     const hindiMeasured = option => [option.audioLang, ...(option.availableAudioLangs ?? [])]
@@ -158,16 +158,20 @@ try {
       }
       return 0;
     };
-    const rankedHindi = options.filter(option => option.livenessUnverified !== true &&
-      option.animeUnverified !== true && option.runtimeMatch !== false && hindiMeasured(option));
+    const eligible = options.filter(option => option.livenessUnverified !== true &&
+      option.animeUnverified !== true && option.runtimeMatch !== false);
+    const adaptive = eligible.filter(option => heights(option).length > 1);
+    const priorityClass = adaptive.length ? adaptive : eligible;
+    const rankedHindi = priorityClass.filter(hindiMeasured);
     const top = options[0];
     const hasAdaptiveHindiHls = options.some(option => option.type === 'hls' &&
       option.livenessUnverified !== true && option.animeUnverified !== true &&
       option.runtimeMatch !== false && option.multiAudio === true && hindiMeasured(option) &&
       heights(option).length > 1);
     return !!top && !top.livenessUnverified && top.animeUnverified !== true &&
-      top.runtimeMatch !== false && hindiMeasured(top) && rankedHindi.length > 0 && hasAdaptiveHindiHls &&
-      quality(top) === Math.max(...rankedHindi.map(quality));
+      top.runtimeMatch !== false && (!adaptive.length || heights(top).length > 1) &&
+      (!rankedHindi.length || (hindiMeasured(top) && quality(top) === Math.max(...rankedHindi.map(quality)))) &&
+      hasAdaptiveHindiHls;
   }, null, { timeout: 45_000, polling: 100 });
   const priorityResolutionElapsedMs = Date.now() - startedAt;
   const discovery = await page.evaluate(() => {
@@ -209,25 +213,42 @@ try {
       runtimeMatch: option.runtimeMatch ?? null,
     } : null;
     const top = options[0];
+    const eligible = options.filter(option => option.livenessUnverified !== true &&
+      option.animeUnverified !== true && option.runtimeMatch !== false);
+    const eligibleAdaptive = eligible.filter(option => heights(option).length > 1);
+    const priorityClass = eligibleAdaptive.length ? eligibleAdaptive : eligible;
     const hindiAdaptiveHls = options.find(option => option.type === 'hls' &&
       option.livenessUnverified !== true && option.animeUnverified !== true &&
       option.runtimeMatch !== false && option.multiAudio === true && hindiMeasured(option) &&
       heights(option).length > 1);
-    const preferredHindi = options.filter(option => option.livenessUnverified !== true &&
-      option.animeUnverified !== true && option.runtimeMatch !== false && hindiMeasured(option));
+    const preferredHindi = priorityClass.filter(hindiMeasured);
     const bestHindiQuality = preferredHindi.length
       ? Math.max(...preferredHindi.map(quality))
       : 0;
-    return { top: safe(top), hindiAdaptiveHls: safe(hindiAdaptiveHls), bestHindiQuality, count: options.length };
+    return {
+      top: safe(top),
+      hindiAdaptiveHls: safe(hindiAdaptiveHls),
+      hasEligibleAdaptive: eligibleAdaptive.length > 0,
+      hasPriorityHindi: preferredHindi.length > 0,
+      bestHindiQuality,
+      count: options.length,
+    };
   });
   assert.ok(discovery.top, 'combined resolver returned no source options');
   assert.ok(discovery.hindiAdaptiveHls, 'a verified Hindi HLS source with a measured adaptive ladder must remain available');
   const topHasHindi = discovery.top.languages.some(language => /^(hi|hin)(-|$)/i.test(String(language)));
+  const topHasAdaptiveLadder = discovery.top.qualityLadder.length > 1;
   assert.equal(discovery.top.livenessUnverified, false, 'the top source must be live-verified');
   assert.notEqual(discovery.top.runtimeMatch, false, 'runtime-mismatched streams must remain fallbacks');
-  assert.equal(topHasHindi, true, 'the top source must match the requested Hindi language using measured evidence');
-  assert.equal(discovery.top.qualityRank, discovery.bestHindiQuality,
-    'the top Hindi source must offer the maximum quality among verified measured Hindi options');
+  if (discovery.hasEligibleAdaptive) {
+    assert.equal(topHasAdaptiveLadder, true,
+      'an eligible multi-quality source must lead every fixed-quality source');
+  }
+  if (discovery.hasPriorityHindi) {
+    assert.equal(topHasHindi, true, 'Hindi remains the language priority within the chosen ladder class');
+    assert.equal(discovery.top.qualityRank, discovery.bestHindiQuality,
+      'the top Hindi source offers the maximum quality within the highest-priority ladder class');
+  }
   assert.ok(priorityResolutionElapsedMs < 25_000,
     `preferred Hindi source resolution took ${priorityResolutionElapsedMs}ms (25s limit)`);
 
@@ -247,8 +268,10 @@ try {
     ? automatic.audio.selectedLanguage ?? automatic.audio.stateLanguage
     : automatic.audio.stateLanguage ?? automatic.source?.audioLang ??
       automatic.source?.availableAudioLangs?.find(language => /^(hi|hin)(-|$)/i.test(language));
-  assert.match(String(automaticHindi ?? ''), /^(hi|hin)(-|$)/i,
-    'automatic playback must retain the measured Hindi source/audio choice');
+  if (discovery.hasPriorityHindi) {
+    assert.match(String(automaticHindi ?? ''), /^(hi|hin)(-|$)/i,
+      'automatic playback must retain Hindi when an eligible top-priority source provides it');
+  }
   assert.ok(priorityPlaybackElapsedMs < 25_000,
     `selected-language playback took ${priorityPlaybackElapsedMs}ms (25s limit)`);
 
@@ -373,7 +396,7 @@ try {
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
-      `### Real quality-first Hindi browser ${report.success ? 'passed' : 'failed'}\n\n\`\`\`json\n${serialized}\`\`\`\n`,
+      `### Real multi-quality priority browser ${report.success ? 'passed' : 'failed'}\n\n\`\`\`json\n${serialized}\`\`\`\n`,
     );
   }
 }

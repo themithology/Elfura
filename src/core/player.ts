@@ -174,11 +174,6 @@ function sourceHasRealQualityLadder(source: SourceOption): boolean {
   return sourceMeasuredQualityHeights(source).length > 1;
 }
 
-/** A source has the extra choice breadth that should keep Auto source ranking active. */
-function sourceHasPriorityChoiceBreadth(source: SourceOption): boolean {
-  return sourceHasRealQualityLadder(source) || sourceMeasuredLanguageCodes(source).length > 1;
-}
-
 /** Provider claims stay distinct from measured tracks, but may be source choices when no measured language exists. */
 function reportedSourceLanguages(source: Pick<SourceOption, 'audioLang' | 'availableAudioLangs' | 'reportedAudioLangs'>): string[] {
   if (sourceHasMeasuredAudioLanguage(source)) return [];
@@ -596,7 +591,7 @@ export class ElfuraPlayer {
   // A manual server choice is a group preference: try its sibling options before
   // silently hopping to another provider when the selected option fails.
   private manualSourceGroup: string | null = null;
-  /** A low-capability manual pick blocks Auto promotions until the episode changes. */
+  /** Any deliberate source pick pins that source against automatic upgrades until the episode changes. */
   private manualSourceAutoUpgradeBlocked = false;
   private failedSourceIds = new Set<string>();
   private failedFingerprints = new Set<string>();
@@ -923,7 +918,7 @@ export class ElfuraPlayer {
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
     this.manualSourceGroup = opt.sourceId;
-    this.manualSourceAutoUpgradeBlocked = !sourceHasPriorityChoiceBreadth(opt);
+    this.manualSourceAutoUpgradeBlocked = true;
     this.languageSearchDeadended = false;
     const optionAudioLang = sourceSingleAudioLang(opt);
     if (canonLang(optionAudioLang) !== 'und') {
@@ -1112,13 +1107,11 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Rank sources consistently: preserve healthy, runtime-correct playback,
-   * put sources capped at 480p in the final media tier, honor a requested
-   * language, then demote providers with repeated local buffering evidence.
-   * Within a language tier that can serve the request, measured adaptive
-   * ladders lead single-rendition sources; unrelated fallbacks and language-
-   * neutral ranking remain maximum-quality-first. Provider claims do not inflate
-   * measured quality or audio-language breadth.
+   * Rank eligible sources consistently: failed, unverified, and known
+   * runtime-mismatched candidates remain hard fallback tiers. Otherwise a real
+   * measured multi-quality ladder leads every single-rendition source before
+   * resolution, language, provider/buffering, or other convenience rules.
+   * Provider claims do not inflate measured quality or audio-language breadth.
    */
   reorderSourcesHierarchy(preferredLang?: string | null): void {
     if (this.sources.length <= 1) return;
@@ -1293,7 +1286,7 @@ export class ElfuraPlayer {
       return;
     }
     if (this.manualSourceAutoUpgradeBlocked) {
-      // Respect a deliberate basic-source pick for the rest of this episode.
+      // Respect any deliberate source pick for the rest of this episode.
       // Fatal playback errors still use the normal failover path below.
       this.lateSourceUpgradePending = false;
       this.clearLateSourceUpgradeWait();
@@ -1337,16 +1330,10 @@ export class ElfuraPlayer {
 
     const preferredLang = this.automaticSourcePriorityLanguage();
     const hasPreferredLang = !!preferredLang && canonLang(preferredLang) !== 'und';
-    if (hasPreferredLang) {
-      const activeTrackMatches = !!this.currentAudio && matchScore(preferredLang!, this.currentAudio.lang) >= 0;
-      const currentSourceMatches = sourceOptionMatchesLanguage(current, preferredLang!);
-      if (!activeTrackMatches && !currentSourceMatches) {
-        // Do not replace a source while the requested audio has not been found.
-        this.lateSourceUpgradePending = false;
-        this.clearLateSourceUpgradeWait();
-        return;
-      }
-    }
+    const activeTrackMatches = hasPreferredLang && !!this.currentAudio &&
+      matchScore(preferredLang!, this.currentAudio.lang) >= 0;
+    const currentSourceMatches = hasPreferredLang && sourceOptionMatchesLanguage(current, preferredLang!);
+    const currentLanguageUnmatched = hasPreferredLang && !activeTrackMatches && !currentSourceMatches;
 
     // A manual source pick is a provider-family preference. Upgrade only among
     // that family (or the configured source), never silently hop elsewhere.
@@ -1372,8 +1359,11 @@ export class ElfuraPlayer {
         (!candidate.livenessUnverified ||
           (this.lateSourceUpgradeProbeRetryAfter.get(probeKey(candidate)) ?? 0) <= now) &&
         (!requiredSource || candidate.sourceId === requiredSource) &&
-        (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!)) &&
-        this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang) &&
+        (!hasPreferredLang || sourceOptionMatchesLanguage(candidate, preferredLang!) ||
+          sourceHasRealQualityLadder(candidate)) &&
+        (!currentLanguageUnmatched || sourceHasRealQualityLadder(candidate)) &&
+        (sourceHasRealQualityLadder(candidate) ||
+          this.selectedLanguageTier(candidate, preferredLang) <= this.selectedLanguageTier(current, preferredLang)) &&
         this.compareSourcePriority(rankCandidate(candidate), current, preferredLang) < 0,
       )
       .sort((a, b) =>
@@ -1408,8 +1398,12 @@ export class ElfuraPlayer {
 
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
+    const candidatePreferredLang = hasPreferredLang &&
+      !sourceOptionMatchesLanguage(best, preferredLang!)
+      ? null
+      : preferredLang;
     if (best.livenessUnverified) {
-      this.preflightLateSourceUpgrade(best, preferredLang);
+      this.preflightLateSourceUpgrade(best, candidatePreferredLang);
       return;
     }
     this.lateSourceUpgradeAttempted = true;
@@ -1424,7 +1418,7 @@ export class ElfuraPlayer {
     // Keep the current stream playing while we warm the target HLS manifest,
     // rendition playlist, selected audio playlist, and playhead fragment. A
     // failed or unsupported warm-up is a veto: never cut over to a cold source.
-    void this.prewarmSourceSwitch(best, preferredLang).then(prewarmed => {
+    void this.prewarmSourceSwitch(best, candidatePreferredLang).then(prewarmed => {
       if (warmupSeq !== this.lateSourceUpgradeWarmupSeq) return;
       if (this.destroyed ||
           this.episodeGeneration !== episodeGeneration ||
@@ -2096,7 +2090,7 @@ export class ElfuraPlayer {
     return 0;
   }
 
-  /** A source capped at 480p is a final fallback, regardless of audio breadth. */
+  /** A source capped at 480p is a final fallback within its measured ladder class. */
   private is480pOption(opt: SourceOption): boolean {
     return !opt.qualityLabelsUnreliable && this.qualityRank(opt) === 480;
   }
@@ -2112,7 +2106,7 @@ export class ElfuraPlayer {
     ) ?? selected;
   }
 
-  /** User language is a hard intent tier; capability ordering runs within each tier. */
+  /** User language orders options within the measured-ladder class. */
   private sourcePriorityTier(opt: SourceOption, preferredLang?: string | null): number {
     if (!preferredLang || canonLang(preferredLang) === 'und') return 0;
     return this.selectedLanguageTier(opt, canonLang(preferredLang));
@@ -2128,28 +2122,13 @@ export class ElfuraPlayer {
     return 2;
   }
 
-  /**
-   * Compare measured video capability before convenience features. The global
-   * 480p fallback tier stays last; otherwise, when both choices can serve the
-   * selected language, a measured adaptive ladder leads even a higher fixed
-   * rendition. Outside that language tier (or without a language selection),
-   * maximum quality leads. Provider counts alone never create a ladder.
-   */
-  private compareWithinSourcePriorityTier(
-    a: SourceOption,
-    b: SourceOption,
-    preferredLang?: string | null,
-  ): number {
+  /** Compare soft source priorities after hard failure/liveness/runtime gates. */
+  private compareWithinSourcePriorityTier(a: SourceOption, b: SourceOption): number {
+    const adaptiveDiff = Number(sourceHasRealQualityLadder(b)) - Number(sourceHasRealQualityLadder(a));
+    if (adaptiveDiff) return adaptiveDiff;
+
     const lowResolutionDiff = Number(this.is480pOption(a)) - Number(this.is480pOption(b));
     if (lowResolutionDiff) return lowResolutionDiff;
-
-    const lang = canonLang(preferredLang ?? this.desiredAudioLang ?? this.currentAudio?.lang ?? '');
-    const adaptiveLanguageMatch = lang !== 'und' &&
-      this.selectedLanguageTier(a, lang) < 2 && this.selectedLanguageTier(b, lang) < 2;
-    if (adaptiveLanguageMatch) {
-      const adaptiveDiff = Number(sourceHasRealQualityLadder(b)) - Number(sourceHasRealQualityLadder(a));
-      if (adaptiveDiff) return adaptiveDiff;
-    }
 
     const qualityDiff = this.qualityRank(b) - this.qualityRank(a);
     if (qualityDiff) return qualityDiff;
@@ -2171,6 +2150,8 @@ export class ElfuraPlayer {
     if (unverifiedDiff) return unverifiedDiff;
     const runtimeDiff = Number(a.runtimeMatch === false) - Number(b.runtimeMatch === false);
     if (runtimeDiff) return runtimeDiff;
+    const adaptiveDiff = Number(sourceHasRealQualityLadder(b)) - Number(sourceHasRealQualityLadder(a));
+    if (adaptiveDiff) return adaptiveDiff;
     const lowResolutionDiff = Number(this.is480pOption(a)) - Number(this.is480pOption(b));
     if (lowResolutionDiff) return lowResolutionDiff;
 
@@ -2182,7 +2163,7 @@ export class ElfuraPlayer {
     const bufferingDiff = Number(this.isSourceBufferingProne(a.sourceId)) -
       Number(this.isSourceBufferingProne(b.sourceId));
     if (bufferingDiff) return bufferingDiff;
-    const capabilityDiff = this.compareWithinSourcePriorityTier(a, b, lang);
+    const capabilityDiff = this.compareWithinSourcePriorityTier(a, b);
     if (capabilityDiff) return capabilityDiff;
 
     // Preserve the old Source 1 fallback ordering only when measured media
@@ -2487,11 +2468,10 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Race candidates without letting a lower-priority source abort a preferred
-   * audio/layout probe. The requested language is the first tier; among
-   * compatible sources, measured adaptive ladders precede single-rendition
-   * resolution. Unrelated-language fallbacks remain maximum-quality-first and
-   * retain a short latency grace so a clearly better stream is not missed.
+   * Race candidates without letting a single-rendition source abort a
+   * multi-quality probe. After hard liveness/runtime tiers, measured ladders
+   * outrank every single-rendition candidate; language and quality order
+   * candidates within that ladder class.
    */
   private async raceCandidatesBatch(
     batch: SourceOption[],
@@ -2554,6 +2534,9 @@ export class ElfuraPlayer {
               if (otherConfidence !== optConfidence) return otherConfidence < optConfidence;
               const otherRuntimeFallback = Number(other.runtimeMatch === false);
               if (otherRuntimeFallback !== optRuntimeFallback) return otherRuntimeFallback < optRuntimeFallback;
+              const otherHasAdaptiveLadder = sourceHasRealQualityLadder(other);
+              const optHasAdaptiveLadder = sourceHasRealQualityLadder(opt);
+              if (otherHasAdaptiveLadder !== optHasAdaptiveLadder) return otherHasAdaptiveLadder;
               return this.sourcePriorityTier(other, targetLang) < optPriorityTier;
             });
             const hasHigherPriorityInFlight = batch.some((other, j) => {
@@ -2562,12 +2545,12 @@ export class ElfuraPlayer {
                   Number(other.runtimeMatch === false) !== optRuntimeFallback) return false;
               const otherTier = this.sourcePriorityTier(other, targetLang);
               return otherTier === optPriorityTier &&
-                this.compareWithinSourcePriorityTier(other, opt, targetLang) < 0;
+                this.compareWithinSourcePriorityTier(other, opt) < 0;
             });
-            // A higher reachability/runtime/language class must settle before
-            // a lower class can win. For a language-compatible candidate, wait
-            // for any strictly better quality/choice offer; unrelated fallback
-            // races keep a short grace so startup remains responsive.
+            // A higher reachability/runtime/ladder/language class must settle
+            // before a lower class can win. Within a class, wait for a better
+            // quality/choice offer when the candidate serves the requested
+            // language; unrelated soft-ranking races retain a short grace.
             if (pending === 0 || (!hasHigherClassInFlight && !hasHigherPriorityInFlight)) {
               finish();
               return;
@@ -2963,7 +2946,13 @@ export class ElfuraPlayer {
         // backend's confirmed fallback. It stays available for the bounded
         // setAudio probe below rather than being opened blindly here.
         const languageMatch = this.findLivenessVerifiedLanguageMatch(effectiveBootLang);
-        const initial = languageMatch ?? this.chooseInitialSource(data.primary, effectiveBootLang) ?? this.sources[0];
+        const rankedInitial = this.input.config.source
+          ? data.primary ?? languageMatch
+          : languageMatch && data.primary &&
+              this.compareSourcePriority(languageMatch, data.primary, effectiveBootLang) < 0
+            ? languageMatch
+            : data.primary ?? languageMatch;
+        const initial = this.chooseInitialSource(rankedInitial, effectiveBootLang) ?? this.sources[0];
         await this.activateSourceOption(initial, false);
         // An explicit/stored language request may have no row-level label in the
         // first response (for example, a multi-audio manifest still being measured).
@@ -3303,6 +3292,16 @@ export class ElfuraPlayer {
     this.initialAudioApplied = true;
     this.desiredAudioLang = targetLang;
 
+    // A boot/stored language preference is automatic source ranking, not a
+    // deliberate source change. Do not let it switch away from a healthy
+    // measured multi-quality source solely to reach a lower-priority lane.
+    if (this.initialAudioPreferenceDispatch && targetLang !== 'und' && this.currentSource &&
+        !this.isCandidateFailed(this.currentSource) && sourceHasRealQualityLadder(this.currentSource) &&
+        !sourceOptionMatchesLanguage(this.currentSource, targetLang) &&
+        !(this.currentAudio && matchScore(targetLang, this.currentAudio.lang) >= 0)) {
+      return false;
+    }
+
     // A user-requested language switch is a fresh attempt. Startup/failover
     // probes may have marked a usable dub as failed after a transient timeout;
     // setSource already clears these flags for manual server picks, so do the
@@ -3316,7 +3315,7 @@ export class ElfuraPlayer {
         source.id !== this.currentSource?.id &&
         !this.isCandidateFailed(source) &&
         this.selectedLanguageTier(source, targetLang) === 0 &&
-        this.compareWithinSourcePriorityTier(source, this.currentSource!, targetLang) < 0,
+        this.compareWithinSourcePriorityTier(source, this.currentSource!) < 0,
       );
 
     // A healthy active source must not short-circuit a search when a measured
@@ -3491,11 +3490,10 @@ export class ElfuraPlayer {
       return false;
     };
 
-    // Keep the user's manually selected provider family first; within it, use
-    // the same 480p-last, language-aware ranking as the source list. A measured
-    // adaptive ladder leads compatible single-rendition choices; unrelated
-    // fallbacks remain maximum-quality-first. A multilingual lane can still be
-    // checked for an unlisted target, but its language count only breaks ties.
+    // Keep the user's manually selected provider family first; within it, a
+    // measured multi-quality lane leads every single-rendition source. The
+    // requested language and remaining source priorities order each class. A
+    // multilingual lane can still be checked for an unlisted target.
     const candidates = this.sources
       .filter((s) => !this.isCandidateFailed(s) && !excludeIds.has(s.id) && matchesOrCanCarryLang(s))
       .sort((a, b) =>
@@ -5387,9 +5385,9 @@ export class ElfuraPlayer {
   }
 
   /**
-   * Walk `sources` on fatal error. If an audio language is actively selected,
-   * first try all remaining raw sources of that selected language before
-   * showing the unavailable-language notice and falling back.
+   * Walk `sources` on fatal error. An explicit/stored language can trigger a
+   * focused recovery search, unless an eligible measured adaptive fallback
+   * should proceed through the normal ladder-first ranking immediately.
    */
   private failover(): void {
     this.clearLateSourceUpgradeInFlight();
@@ -5400,7 +5398,15 @@ export class ElfuraPlayer {
       // language gauntlet or bias later failover. Explicit/stored preferences
       // retain their language-aware recovery behavior.
       const failoverLang = this.hasInitialOnlyUrlAudioPreference() ? '' : this.desiredAudioLang;
-      if (failoverLang && !this.languageSearchDeadended && !this.manualSourceGroup) {
+      const hasEligibleMultiQualityFallback = this.sources.some(source =>
+        source.id !== this.currentSource?.id &&
+        !this.isCandidateFailed(source) &&
+        !source.livenessUnverified && !source.animeUnverified &&
+        source.runtimeMatch !== false &&
+        sourceHasRealQualityLadder(source),
+      );
+      if (failoverLang && !this.languageSearchDeadended && !this.manualSourceGroup &&
+          !hasEligibleMultiQualityFallback) {
         void this.searchRawSourcesForLanguage(failoverLang, languageLabel(failoverLang), new Set(this.failedSourceIds));
         return;
       }
@@ -5417,9 +5423,7 @@ export class ElfuraPlayer {
       // where evidence allows, then use the same language-aware priority order.
       const lang = failoverLang;
       const manualRank = (s: SourceOption): number =>
-        selectedManualGroup
-          ? Number(s.sourceId === selectedManualGroup)
-          : Number(s.sourceId === this.currentSource?.sourceId);
+        selectedManualGroup ? Number(s.sourceId === selectedManualGroup) : 0;
       ordered.sort((a, b) =>
         manualRank(b) - manualRank(a) || this.compareSourcePriority(a, b, lang));
       const next = ordered[0];

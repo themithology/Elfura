@@ -69,16 +69,15 @@ export function playbackQualityRank(option: PlaybackPriorityOption): number {
   return 0;
 }
 
-/** A source capped at 480p is a final fallback, regardless of audio breadth. */
+/** A source capped at 480p is a final fallback within its ladder class. */
 function is480pOption(option: PlaybackPriorityOption): boolean {
   return !option.qualityLabelsUnreliable && playbackQualityRank(option) === 480;
 }
 
 /**
- * Language preference is a hard user-intent tier; other features are compared
- * inside that tier. With no preference every source starts in the same tier,
- * so a measured 4K source is not buried beneath a lower-resolution stream only
- * because the latter advertises more audio or rendition choices.
+ * The language tier orders sources within the already-selected ladder class.
+ * A measured multi-quality ladder is compared first by
+ * {@link comparePlaybackOptionPriority}, regardless of the requested language.
  */
 export function playbackOptionTier(option: PlaybackPriorityOption, preferredLang?: string | null): number {
   return preferredLang && normalizeLang(preferredLang).code !== 'und'
@@ -104,12 +103,11 @@ function hasMeasuredQuality(option: PlaybackPriorityOption): boolean {
 
 /**
  * Shared Auto-source order: after the caller's liveness/correctness checks, a
- * source capped at 480p is always the final media tier. A requested language
- * is the first tier; within a matching language tier, a measured adaptive
- * ladder beats a single-rendition source before resolution is compared. With
- * no requested language (or among unrelated fallbacks), maximum resolution
- * leads. Provider choice claims never create measured ladder/language breadth.
- * Runtime correctness, liveness and speed stay caller-level signals.
+ * real measured multi-quality ladder is the first presentation priority. It
+ * leads every single-rendition source regardless of language, resolution,
+ * provider, or convenience ranking. Among equal ladder classes, the existing
+ * 480p, language, and quality preferences still apply. Provider counts/labels
+ * never create a ladder; liveness and runtime correctness remain caller gates.
  */
 export function comparePlaybackOptionPriority(
   a: PlaybackPriorityOption,
@@ -117,6 +115,9 @@ export function comparePlaybackOptionPriority(
   preferredLang?: string | null,
 ): number {
   const hasPreferredLanguage = !!preferredLang && normalizeLang(preferredLang).code !== 'und';
+  const adaptiveDiff = Number(hasRealQualityLadder(b)) - Number(hasRealQualityLadder(a));
+  if (adaptiveDiff) return adaptiveDiff;
+
   const lowResolutionDiff = Number(is480pOption(a)) - Number(is480pOption(b));
   if (lowResolutionDiff) return lowResolutionDiff;
 
@@ -124,15 +125,6 @@ export function comparePlaybackOptionPriority(
   const languageTierB = playbackOptionTier(b, preferredLang);
   const languageDiff = languageTierA - languageTierB;
   if (languageDiff) return languageDiff;
-
-  // When the requested language is available (measured or reported), prefer an
-  // actually measured adaptive ladder over a fixed/single-rendition source,
-  // even when that fixed source advertises a higher resolution. Unrelated
-  // language fallbacks and language-neutral ranking remain resolution-first.
-  if (hasPreferredLanguage && languageTierA < 2 && languageTierB < 2) {
-    const adaptiveDiff = Number(hasRealQualityLadder(b)) - Number(hasRealQualityLadder(a));
-    if (adaptiveDiff) return adaptiveDiff;
-  }
 
   const qualityDiff = playbackQualityRank(b) - playbackQualityRank(a);
   if (qualityDiff) return qualityDiff;
@@ -394,11 +386,10 @@ export function selectPlaybackCandidates(
     ...entry.candidate,
     sourceId: entry.adapter.id,
   });
-  // Correctness and liveness precede presentation priority. A requested
-  // language is the first tier; among compatible options, a measured adaptive
-  // ladder leads single-rendition sources. Unrelated fallbacks and neutral
-  // ranking remain maximum-quality-first. Provider-only claims do not create
-  // measured ladder or language breadth.
+  // Correctness and liveness are hard eligibility tiers. Within each tier, a
+  // measured multi-quality ladder leads every single-rendition source; the
+  // remaining language/quality rules only order candidates of the same class.
+  // Provider-only claims do not create measured ladder or language breadth.
   single.sort((a, b) =>
     Number(b.alive) - Number(a.alive) ||
     a.tier - b.tier ||

@@ -60,6 +60,12 @@ const multiLane = {
   url: MULTI_URL, quality: '1080p', multiAudio: true, availableAudioLangs: ['en', 'hi'], fingerprint: 'fp-multi',
   audioTracks: [], subtitles: [], latencyHintMs: 700,
 };
+const adaptiveLane = {
+  ...enLane,
+  id: 'adaptive-mp4', sourceId: 'source-adaptive', label: 'Source 4 · Adaptive',
+  type: 'hls', quality: '1080p', qualityLadder: [1080, 720], fingerprint: 'fp-adaptive',
+  availableAudioLangs: ['en'],
+};
 
 const makeFetchHandler = () => {
   const json = (payload, status = 200) =>
@@ -267,8 +273,8 @@ try {
   }
 
   // T3: URL audio language only biases the initial selection. Once a lane
-  // fails, automatic failover uses the quality-first chain instead of re-running
-  // the requested-language gauntlet or keeping the URL hint as a hard tier.
+  // fails, automatic failover uses the normal priority chain instead of
+  // re-running the requested-language gauntlet or keeping the URL hint as a hard tier.
   {
     const { player, searches, restore } = makePlayer(false);
     try {
@@ -288,12 +294,41 @@ try {
       await settle();
       assert.equal(searches(), 0, 'URL audio must not start a later failover language search');
       assert.equal(player.currentSource?.id, 'best-en-mp4',
-        'later URL-origin failover uses measured quality-first ordering');
+        'later URL-origin failover uses the measured ladder-first priority order');
     } finally {
       try { player.destroy(); } catch { /* best effort */ }
       restore();
     }
-    console.log('✓ T3 URL audio is initial-only; later failover uses the normal quality-first chain');
+    console.log('✓ T3 URL audio is initial-only; later failover uses the normal priority chain');
+  }
+
+  // T4: an eligible measured adaptive lane wins the failover race before a
+  // fixed-quality Hindi lane, even with a stored Hindi preference. This must
+  // also bypass the exhaustive language gauntlet on the automatic path.
+  {
+    const { player, searches, restore } = makePlayer(false);
+    try {
+      const fixedHindi = {
+        ...hiLane, id: 'fixed-hindi-mp4', fingerprint: 'fp-fixed-hindi',
+      };
+      player.sources = [hiLane, fixedHindi, adaptiveLane];
+      player.currentSource = hiLane;
+      player.currentAudio = null;
+      player.desiredAudioLang = 'hi';
+      player.input.provenance = undefined;
+      player.activateSourceOption = async (option) => { player.currentSource = option; };
+
+      player.failover();
+      await settle();
+      assert.equal(searches(), 0,
+        'an eligible adaptive fallback bypasses language re-probing');
+      assert.equal(player.currentSource?.id, adaptiveLane.id,
+        'a measured adaptive lane outranks a fixed Hindi failover choice');
+    } finally {
+      try { player.destroy(); } catch { /* best effort */ }
+      restore();
+    }
+    console.log('✓ T4 measured adaptive failover outranks a fixed Hindi lane without a language gauntlet');
   }
 
   console.log('Failover language dead-end: all regressions pass.');

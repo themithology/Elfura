@@ -90,7 +90,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
   live-audio-priority:
-    name: live Hindi priority, HLS selection, and manual quality
+    name: live multi-quality priority, HLS selection, and manual quality
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -101,7 +101,7 @@ jobs:
       - run: npm run build
       - name: Install Chromium runtime
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
-      - name: Verify quality-first Hindi selection and adaptive audio choices in Chromium
+      - name: Verify multi-quality source priority and adaptive audio choices in Chromium
         run: node backend/test/audio-language-priority-browser.mjs
         env:
           NODE_ENV: production
