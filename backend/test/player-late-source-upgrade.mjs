@@ -55,6 +55,7 @@ const video = {
   paused: false,
   ended: false,
   readyState: 4,
+  seeking: false,
   muted: false,
   volume: 1,
   playbackRate: 1,
@@ -274,6 +275,41 @@ try {
   assert.equal(player.currentSource?.id, laterMultilingual.id,
     'the playing event promotes the best source even while the UI buffering flag is not cleared yet');
   assert.equal(loadCalls.length, 1);
+
+  // A better lane discovered during a seek must wait for a stable playhead, then
+  // retry automatically on `seeked` rather than remaining pending forever.
+  player.sources = [active720, laterMultilingual];
+  player.currentSource = active720;
+  player.pendingSourceGroups = [];
+  player.lateSourceUpgradePending = false;
+  player.lateSourceUpgradeInFlight = false;
+  player.lateSourceUpgradeProbeInFlight = false;
+  player.lateSourceUpgradeAttempted = false;
+  player.lateSourceUpgradeProbeRetryAfter.clear();
+  player.manualSourceGroup = null;
+  player.manualSourceAutoUpgradeBlocked = false;
+  player.qualityMode = 'auto';
+  player.desiredAudioLang = null;
+  player.currentAudio = null;
+  video.readyState = 4;
+  video.paused = false;
+  video.ended = false;
+  video.seeking = true;
+  video.currentTime = 627;
+  loadCalls.length = 0;
+  preparationCalls.length = 0;
+  player.maybeUpgradeToBetterLateSource();
+  assert.equal(player.currentSource?.id, active720.id, 'the source is not replaced while the viewer is seeking');
+  assert.equal(player.lateSourceUpgradePending, true, 'the better-source request remains pending during the seek');
+  assert.equal(loadCalls.length, 0, 'no source attaches while the playhead is moving');
+  video.seeking = false;
+  mediaListeners.get('seeked')?.();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.currentSource?.id, laterMultilingual.id,
+    'the pending promotion resumes automatically when the seek completes');
+  assert.equal(loadCalls.length, 1, 'the settled playhead triggers exactly one automatic source attach');
+  assert.equal(loadCalls[0]?.startHint, 627, 'promotion after a seek resumes at the new playhead');
+  video.currentTime = 418; // restore the common fixture position for later cases
 
   // A URL audio language affects initial resolution only; later automatic
   // source upgrades use the normal ladder-first ranking instead of treating

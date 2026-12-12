@@ -221,6 +221,58 @@ try {
       `same-track noise ${bestWindow?.sameTrackNoise ?? 'unmeasured'})`,
     );
   }
+
+  step = 'Source 3 repeated scrub seeking';
+  await page.locator('.elf-shell').hover({ position: { x: 24, y: 24 } });
+  await page.waitForFunction(() => window.__elfura?.player?.shell?.dataset?.ui === 'visible', null, { timeout: 5_000 });
+  const scrub = page.locator('.elf-scrub');
+  const scrubBox = await scrub.boundingBox();
+  if (!scrubBox || scrubBox.width < 20) throw new Error('Source 3 seek rail is not visible');
+  const seekTimeline = await page.evaluate(async () => {
+    const player = window.__elfura.player;
+    const video = player.video;
+    video.muted = true;
+    if (video.paused) await player.play();
+    return {
+      duration: Number.isFinite(video.duration) ? video.duration : null,
+      frames: video.getVideoPlaybackQuality().totalVideoFrames,
+      paused: video.paused,
+    };
+  });
+  if (!(seekTimeline.duration > 30) || seekTimeline.paused) {
+    throw new Error('Source 3 was not advancing on a seekable VOD timeline');
+  }
+  const source3ScrubSeeks = [];
+  for (const position of [0.36, 0.58]) {
+    const targetTime = seekTimeline.duration * position;
+    const startFrames = await page.evaluate(() => window.__elfura.player.video.getVideoPlaybackQuality().totalVideoFrames);
+    const x = scrubBox.x + scrubBox.width * position;
+    const y = scrubBox.y + scrubBox.height / 2;
+    await page.mouse.move(scrubBox.x + scrubBox.width * 0.12, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForFunction(({ target, frames }) => {
+      const video = window.__elfura?.player?.video;
+      return video && !video.seeking && video.readyState >= 2 &&
+        Math.abs(video.currentTime - target) < 4 &&
+        video.getVideoPlaybackQuality().totalVideoFrames > frames;
+    }, { target: targetTime, frames: startFrames }, { timeout: 25_000, polling: 100 });
+    const state = await page.evaluate(() => ({
+      time: window.__elfura.player.video.currentTime,
+      frames: window.__elfura.player.video.getVideoPlaybackQuality().totalVideoFrames,
+      seeking: window.__elfura.player.video.seeking,
+      readyState: window.__elfura.player.video.readyState,
+    }));
+    source3ScrubSeeks.push({
+      targetSec: Math.round(targetTime),
+      actualSec: Math.round(state.time),
+      decodedFrames: state.frames,
+      seeking: state.seeking,
+      readyState: state.readyState,
+    });
+  }
+  report.seekRegression = { passed: true, attempts: source3ScrubSeeks };
   report.success = true;
   console.log(`::notice title=NxshaBrowser::${JSON.stringify(report)}`);
 } catch (error) {

@@ -1415,7 +1415,10 @@ export class ElfuraPlayer {
     // The player and UI install `playing` listeners in order; the shell's
     // buffering flag may still be true when this handler runs, before the UI's
     // later listener clears it. Trust media readiness, not that stale UI flag.
-    if (!video || video.readyState < 3 || video.paused || video.ended) {
+    if (!video || video.readyState < 3 || video.paused || video.ended || video.seeking) {
+      // Keep the request pending while playback is starting, buffering, or
+      // completing a viewer seek. canplay/seeked/timeupdate will retry once
+      // the current playhead is stable instead of dropping this upgrade.
       this.lateSourceUpgradePending = true;
       return;
     }
@@ -5939,6 +5942,11 @@ export class ElfuraPlayer {
       this.emit('pause', {});
     });
     v.addEventListener('seeking', () => this.clearSourceBufferingObservation());
+    const retryPendingLateSourceUpgrade = () => {
+      if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
+    };
+    v.addEventListener('canplay', retryPendingLateSourceUpgrade);
+    v.addEventListener('seeked', retryPendingLateSourceUpgrade);
     v.addEventListener('ended', () => {
       this.emit('ended', {});
       if (this.input.config.autoplayNextEp || this.input.config.next) this.emit('episode:next', {});
@@ -5974,6 +5982,19 @@ export class ElfuraPlayer {
       const payload = { time: v.currentTime, duration: d };
       this.bus.emit('timeupdate', payload);
       this.bridge.postTime(payload);
+
+      // A pending automatic upgrade can outlive the event that first found it
+      // (for example, playback briefly had no future data during a seek). Retry
+      // on advancing media time as a final readiness edge, without waking a
+      // candidate probe or audio search that is already in progress.
+      if (this.lateSourceUpgradePending &&
+          !this.lateSourceUpgradeInFlight &&
+          !this.lateSourceUpgradeProbeInFlight &&
+          (this.audioSelectionInFlight ?? 0) === 0 &&
+          !this.activeProbe &&
+          !this.exhaustedRecoveryInFlight) {
+        this.maybeUpgradeToBetterLateSource();
+      }
 
       if (
         (this.input.config.mediaType === 'tv' || this.mediaInfo?.type === 'tv') &&

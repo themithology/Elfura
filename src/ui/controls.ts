@@ -2410,8 +2410,10 @@ export class PlayerUI {
     });
     this.scrub.addEventListener('pointermove', (e) => {
       if (this.locked) return;
+      // Keep dragging as a visual preview. Rewriting currentTime for every
+      // pointer event makes HLS engines repeatedly abort and restart fragment
+      // loads; commit one seek when the pointer is released instead.
       preview(e.clientX);
-      if (this.dragging) this.player.seek(ratio(e.clientX) * (Number.isFinite(v.duration) ? v.duration : 0));
     });
     const end = (e: PointerEvent) => {
       if (!this.dragging) return;
