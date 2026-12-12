@@ -101,6 +101,7 @@ let browser,page,step='start';const requests=[];const browserDiagnostics={pageEr
 const keepDiagnostic=(list,value)=>{list.push(value);if(list.length>40)list.shift();};
 try {
  browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});page=await browser.newPage();
+ await page.clock.install();
  page.on('pageerror',error=>keepDiagnostic(browserDiagnostics.pageErrors,error.message));
  page.on('console',message=>{if(message.type()==='error')keepDiagnostic(browserDiagnostics.consoleErrors,message.text());});
  page.on('requestfailed',request=>keepDiagnostic(browserDiagnostics.failedRequests,{path:new URL(request.url()).pathname,error:request.failure()?.errorText??null}));
@@ -148,19 +149,35 @@ try {
  assert(chromeIcons.captions.includes('>CC</text>'),'subtitles use the compact closed-caption badge');
  await page.waitForFunction(()=>document.querySelector('.elf-audio-start-picker')?.dataset.visible==='true',null,{timeout:10000});
  const startPicker=await page.evaluate(()=>{
+  const picker=document.querySelector('.elf-audio-start-picker');
   const choices=[...document.querySelectorAll('.elf-audio-start-option')].map(option=>({id:option.dataset.audioTrackId,selected:option.getAttribute('aria-pressed')==='true'}));
   const tracks=window.__elfura.player.getAudioTracks();
   const selected=choices.find(choice=>choice.selected);
-  return {visible:document.querySelector('.elf-audio-start-picker')?.getAttribute('aria-hidden')==='false',choiceIds:choices.map(choice=>choice.id),trackIds:tracks.map(track=>track.id),selectedLang:tracks.find(track=>track.id===selected?.id)?.lang};
+  const rect=picker.getBoundingClientRect();
+  const frame=picker.parentElement.getBoundingClientRect();
+  const selectedOption=picker.querySelector('.elf-audio-start-option[data-selected="true"]');
+  return {visible:picker?.getAttribute('aria-hidden')==='false',choiceIds:choices.map(choice=>choice.id),trackIds:tracks.map(track=>track.id),selectedLang:tracks.find(track=>track.id===selected?.id)?.lang,widthRatio:rect.width/frame.width,centerX:(rect.left+rect.width/2-frame.left)/frame.width,centerY:(rect.top+rect.height/2-frame.top)/frame.height,selectedBackground:getComputedStyle(selectedOption).backgroundColor};
  });
  assert.equal(startPicker.visible,true,'the startup language row appears over playback');
  assert.deepEqual(startPicker.choiceIds,startPicker.trackIds,'the row is built from the runtime-discovered audio tracks');
  assert.equal(startPicker.selectedLang,'ja','the active language is highlighted at stream start');
+ assert(startPicker.widthRatio>=0.85,`the chooser is a wide horizontal capsule, not a compact row (width ratio ${startPicker.widthRatio})`);
+ assert(Math.abs(startPicker.centerX-0.5)<0.02&&Math.abs(startPicker.centerY-0.7)<0.04,'the capsule is centered horizontally and placed over the picture');
+ assert.match(startPicker.selectedBackground,/rgba\(0, 0, 0, 0\)|transparent/,'the active language stays a simple label without a prominent chip');
+ await page.locator('.elf-audio-start-close').click();
+ assert.equal(await page.locator('.elf-audio-start-picker').getAttribute('data-visible'),'false','the optional close button dismisses the startup row');
+ await page.reload({waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>window.__elfura?.player?.video?.readyState>=2,null,{timeout:20000,polling:100});
+ await page.waitForFunction(()=>document.querySelector('.elf-audio-start-picker')?.dataset.visible==='true',null,{timeout:10000});
+ await page.clock.fastForward(7_100);
+ await page.waitForFunction(()=>document.querySelector('.elf-audio-start-picker')?.dataset.visible==='false',null,{timeout:2_000});
+ assert.equal(await page.locator('.elf-audio-start-picker').getAttribute('aria-hidden'),'true','the chooser automatically hides after its startup timeout');
+ await page.reload({waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>window.__elfura?.player?.video?.readyState>=2,null,{timeout:20000,polling:100});
+ await page.waitForFunction(()=>document.querySelector('.elf-audio-start-picker')?.dataset.visible==='true',null,{timeout:10000});
  await page.locator('.elf-audio-start-option').filter({hasText:'English'}).click();
  await page.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.id==='fixture-audio-primary:2'&&p.video.readyState>=2&&p.getState().audioLang==='en'},null,{timeout:20000,polling:100});
  await page.waitForFunction(()=>document.querySelector('.elf-audio-start-option[data-selected="true"]')?.textContent?.includes('English'));
- await page.locator('.elf-audio-start-close').click();
- assert.equal(await page.locator('.elf-audio-start-picker').getAttribute('data-visible'),'false','the close X dismisses the startup row');
  step='menu';await page.locator('.elf-top .elf-audio-quick:not(.elf-subtitle-quick)').evaluate(button=>button.click());
  const splitColumns=await page.locator('.elf-track-grid').evaluate(grid=>({count:grid.querySelectorAll('.elf-track-column').length,columns:getComputedStyle(grid).gridTemplateColumns,headings:[...grid.querySelectorAll('.elf-col-heading')].map(el=>el.textContent)}));
  assert.equal(await page.locator('.elf-panel-sidebar').evaluate(sidebar=>getComputedStyle(sidebar).display),'none',

@@ -42,6 +42,8 @@ const BRAND_ICON_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABQElEQVR42u3bMW7CQBCFYSf0zg3ScACEuAARUqBC3AIiUTmgdLlBjpGOinNwCwo6SqjQMEix5MKJbbyzsdb/SK+zrH2fLHuLdSQiUZsTAQAAAC4Te1h03FSArmavSQzLjzVHzahpAGn5dBKj8uef+59cIViUt0DIlheXCHUX9vRLeZcIeeWzCL3/fgLW8vckRuVv863pNOEdYIFgXt71V8AlwquP8hb7ABcI3spb7QTrIHgtb7kVvgfBe/kigIHmrUZ2BQhfmWs/CsofNMsaa5loHqsAfEp4s81DyCv/rLlImDMrAzCUcOe9DMBLwAArAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACA1p8SC/mc4FRafFJ0o3mQCmeF+5q5ZhFARnnlhR8nAQCg9QBXIzKsKaB4oWUAAAAASUVORK5CYII=';
 
 const DEFAULT_BRAND_NAME = 'TheOGPirateBot';
+const AUDIO_START_PICKER_AUTO_HIDE_MS = 7_000;
+const AUDIO_START_PICKER_AFTER_SELECTION_MS = 3_500;
 
 /* ---------------------------------------------------------------------- */
 /* Crisp Reference Icons (SVG strings built once, zero hot-path overhead) */
@@ -288,6 +290,8 @@ export class PlayerUI {
   private ratingIntroKey = '';
   private audioStartPicker!: HTMLElement;
   private audioStartPickerList!: HTMLElement;
+  private audioStartPickerTimer = 0;
+  private audioStartPickerSessionSignature = '';
   private audioStartPickerDismissed = false;
   private unavailableScreen!: HTMLElement;
   private unavailableBackdrop!: HTMLImageElement;
@@ -972,6 +976,10 @@ export class PlayerUI {
   }
 
   private showInitialLoading(): void {
+    this.audioStartPickerSessionSignature = '';
+    this.audioStartPickerDismissed = false;
+    this.hasStartedPlayback = false;
+    this.hideAudioStartPicker(false);
     this.loadingActive = true;
     this.slowLoadingActive = false;
     const session = ++this.loadingQuoteSession;
@@ -1531,12 +1539,25 @@ export class PlayerUI {
     });
     bus.on('sources', () => {
       if (this.loadingActive) this.loadingStatus.textContent = 'Source found. Preparing playback…';
-      this.audioStartPickerDismissed = false;
-      this.hideAudioStartPicker(false);
-      this.hasStartedPlayback = false;
-      this.hideRatingIntro();
-      shell.dataset.pauseScreen = 'false';
-      shell.dataset.brandFull = 'true';
+      const cfg = this.player.config;
+      const sessionSignature = JSON.stringify([
+        cfg.tmdb ?? '', cfg.anilist ?? '', cfg.anilistEpisode ?? '',
+        cfg.mediaType ?? '', cfg.season ?? '', cfg.episode ?? '',
+      ]);
+      const sessionChanged = sessionSignature !== this.audioStartPickerSessionSignature;
+      this.audioStartPickerSessionSignature = sessionSignature;
+      if (sessionChanged || !this.hasStartedPlayback) {
+        this.audioStartPickerDismissed = false;
+        this.hideAudioStartPicker(false);
+        this.hasStartedPlayback = false;
+        this.hideRatingIntro();
+        shell.dataset.pauseScreen = 'false';
+        shell.dataset.brandFull = 'true';
+      } else {
+        // Audio selection can reorder the same source list. Keep playback
+        // chrome and the startup chooser alive; this is not a new playback.
+        this.syncAudioQuickLabel();
+      }
       this.syncMediaMetadata();
       this.syncCapabilities();
       this.rebuildPanelIfOpen();
@@ -1674,8 +1695,6 @@ export class PlayerUI {
     bus.on('episodeChange', (d) => {
       const ev = d as { season?: number; episode?: number } | undefined;
       this.slowNoticeShown = false;
-      this.audioStartPickerDismissed = false;
-      this.hideAudioStartPicker(false);
       this.showInitialLoading();
       this.nextEpDismissedKey = '';
       this.nextSeasonRequested = 0;
@@ -1994,7 +2013,7 @@ export class PlayerUI {
     this.syncAudioStartPicker();
   }
 
-  /** Show the compact language row once playback has begun and alternatives exist. */
+  /** Show the startup language row once playback has begun and alternatives exist. */
   private syncAudioStartPicker(): void {
     const tracks = this.player.getAudioTracks();
     if (tracks.length < 2) {
@@ -2009,12 +2028,26 @@ export class PlayerUI {
       this.player.shell.dataset.unavailable === 'true'
     ) return;
 
+    const wasVisible = this.audioStartPicker.dataset.visible === 'true';
     this.audioStartPicker.dataset.visible = 'true';
     this.audioStartPicker.setAttribute('aria-hidden', 'false');
+    if (!wasVisible) this.scheduleAudioStartPickerAutoHide();
     this.renderAudioStartPicker();
   }
 
+  private scheduleAudioStartPickerAutoHide(delayMs = AUDIO_START_PICKER_AUTO_HIDE_MS): void {
+    clearTimeout(this.audioStartPickerTimer);
+    this.audioStartPickerTimer = window.setTimeout(() => {
+      this.audioStartPickerTimer = 0;
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && this.audioStartPicker.contains(focused)) focused.blur();
+      this.hideAudioStartPicker(true);
+    }, delayMs);
+  }
+
   private hideAudioStartPicker(dismiss: boolean): void {
+    clearTimeout(this.audioStartPickerTimer);
+    this.audioStartPickerTimer = 0;
     if (dismiss) this.audioStartPickerDismissed = true;
     this.audioStartPicker.dataset.visible = 'false';
     this.audioStartPicker.setAttribute('aria-hidden', 'true');
@@ -2043,7 +2076,11 @@ export class PlayerUI {
       option.setAttribute('aria-label', selected ? `${label}, selected` : `Select ${label} audio`);
       option.title = label;
       option.textContent = label;
-      option.onclick = () => { void this.player.setAudio(track.id); };
+      option.onclick = () => {
+        option.blur();
+        this.scheduleAudioStartPickerAutoHide(AUDIO_START_PICKER_AFTER_SELECTION_MS);
+        void this.player.setAudio(track.id);
+      };
       this.audioStartPickerList.appendChild(option);
     }
     if (focusedId) {
