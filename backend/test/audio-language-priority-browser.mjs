@@ -1,7 +1,7 @@
 // Live combined-resolver browser regression: choose a verified measured
 // multi-quality source ahead of fixed-quality sources, retain Hindi ranking
-// within the eligible ladder class, decode real video, and honor manual
-// quality selection on a real HLS multi-audio lane.
+// within the eligible ladder class, compare decoded Hindi/alternate audio at a
+// shared playhead, and honor manual quality on the real HLS multi-audio lane.
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -9,6 +9,10 @@ import { createBackendServer } from '../../dist/backend/index.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
+import {
+  compareAudioTracksAtAnchors,
+  installAudioOutputMeter,
+} from './audio-output-audit.mjs';
 
 const config = loadBackendConfig();
 const { server } = createBackendServer({ ...config, isProd: false });
@@ -61,6 +65,14 @@ async function snapshot() {
         selectedTrackId: Number.isInteger(hls?.audioTrack) ? hls.audioTrack : null,
         trackCount: tracks.length,
         availableLanguages: [...new Set(tracks.map(track => String(track.lang ?? 'und')))].slice(0, 12),
+        nativeChoices: (player?.getAudioTracks?.() ?? [])
+          .filter(track => track.kind === 'native')
+          .map(track => ({
+            id: track.id,
+            ref: typeof track.ref === 'number' ? track.ref : null,
+            language: String(track.lang ?? 'und'),
+            label: track.label,
+          })),
       },
       quality: {
         mode: state?.qualityMode ?? null,
@@ -99,9 +111,10 @@ async function snapshot() {
 }
 
 try {
+  const chromiumArgs = chromiumBinary.args.filter(argument => argument !== '--mute-audio');
   browser = await chromium.launch({
     executablePath: await chromiumBinary.executablePath(),
-    args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
+    args: [...chromiumArgs, '--autoplay-policy=no-user-gesture-required'],
   });
   page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   await page.goto(`${base}/embed/movie/27205?lang=hi&autoplay=1&muted=1`, {
@@ -317,6 +330,54 @@ try {
   assert.ok(qualityPlayback.quality.levels.length > 1, 'the real HLS engine must expose multiple quality levels');
   assert.ok(qualityPlayback.quality.effectiveHeight > 0, 'the browser must report a rendered HLS quality level');
 
+  step = 'decoded-hindi-audio-output';
+  const meter = await installAudioOutputMeter(page);
+  assert.ok(meter.supported && meter.state === 'running',
+    `Chromium could not capture decoded audio output (${meter.reason ?? meter.state ?? 'unsupported'})`);
+  const hindiChoice = qualityPlayback.audio.nativeChoices.find(choice =>
+    /^(hi|hin)(-|$)/i.test(choice.language) && Number.isInteger(choice.ref));
+  const alternateChoice = qualityPlayback.audio.nativeChoices.find(choice =>
+    choice.language !== 'und' && !/^(hi|hin)(-|$)/i.test(choice.language) && Number.isInteger(choice.ref));
+  assert.ok(hindiChoice && alternateChoice,
+    'the active HLS engine must expose Hindi and a distinct labelled comparison track');
+  const audioAnchorsSec = await page.evaluate(() => {
+    const video = window.__elfura.player.video;
+    const latestSafeAnchor = Number.isFinite(video.duration) && video.duration > 12
+      ? Math.floor(video.duration - 10)
+      : 300;
+    return [...new Set([90, 180, 300]
+      .map(anchor => Math.min(anchor, latestSafeAnchor))
+      .filter(anchor => anchor > 0))];
+  });
+  const acousticSwitch = await compareAudioTracksAtAnchors({
+    page,
+    primaryTrack: { id: hindiChoice.id, lang: hindiChoice.language, ref: hindiChoice.ref },
+    comparisonTrack: { id: alternateChoice.id, lang: alternateChoice.language, ref: alternateChoice.ref },
+    anchorsSec: audioAnchorsSec,
+    sourceId: qualityTestSource.id,
+  });
+  report = {
+    success: false,
+    step,
+    title: 'Inception',
+    tmdbId: '27205',
+    requestedLanguage: 'hi',
+    qualityTestSource,
+    qualityPlayback,
+    acousticSwitch,
+  };
+  assert.ok(acousticSwitch.passed,
+    `decoded Hindi-versus-${alternateChoice.language} output did not differ measurably at a shared playhead ` +
+      `(windows: ${JSON.stringify(acousticSwitch.windows.map(window => ({
+        anchorSec: window.anchorSec,
+        measurable: window.measurable,
+        aligned: window.aligned,
+        switchedOutputDistance: window.switchedOutputDistance,
+        sameTrackNoise: window.sameTrackNoise,
+        requiredDistance: window.requiredDistance,
+      })))})`);
+  await page.evaluate(async () => window.__elfura?.player?.video?.play());
+
   step = 'manual-quality-change-playback';
   const activeHeight = qualityPlayback.quality.videoHeight || qualityPlayback.quality.effectiveHeight ||
     qualityPlayback.quality.currentLevelHeight;
@@ -375,6 +436,7 @@ try {
     firstPlayback,
     automatic,
     qualityPlayback,
+    acousticSwitch,
     manualQualityHeight: manualHeight,
     manualQualityChange: manualQuality,
   };

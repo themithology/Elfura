@@ -1,4 +1,4 @@
-name: Audio language UI, fixtures, and live Nxsha regression
+name: Audio language UI, fixtures, and live decoded-output regression
 on:
   workflow_dispatch:
   push:
@@ -11,6 +11,7 @@ on:
       - 'backend/src/sources/types.ts'
       - 'backend/test/audio-evidence-provenance.mjs'
       - 'backend/test/audio-language*'
+      - 'backend/test/audio-output-audit.mjs'
       - 'backend/test/player-audio-retry.mjs'
       - 'backend/test/player-audio-autoswitch.mjs'
       - 'backend/test/player-late-source-upgrade.mjs'
@@ -58,7 +59,7 @@ jobs:
       - name: Verify browser controls, source metadata discovery, and audio switching against local fixtures
         run: node backend/test/audio-language-browser.mjs
   live-nxsha:
-    name: real Nxsha playback and Hindi-track switch
+    name: real Nxsha playback and engine-confirmed audio switch
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -69,7 +70,7 @@ jobs:
       - run: npm run build
       - name: Resolve live Source 3 and install Chromium runtime
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
-      - name: Test live Nxsha playback and Hindi audio track switching
+      - name: Test live Nxsha playback and decoded multi-audio switching
         run: node backend/test/nxsha-elfura-browser.mjs
         env:
           NODE_ENV: production
@@ -90,7 +91,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
   live-audio-priority:
-    name: live multi-quality priority, HLS selection, and manual quality
+    name: live HLS priority, decoded Hindi output, and manual quality
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -101,7 +102,7 @@ jobs:
       - run: npm run build
       - name: Install Chromium runtime
         run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
-      - name: Verify multi-quality source priority and adaptive audio choices in Chromium
+      - name: Verify source priority, decoded Hindi comparison, and adaptive quality in Chromium
         run: node backend/test/audio-language-priority-browser.mjs
         env:
           NODE_ENV: production
