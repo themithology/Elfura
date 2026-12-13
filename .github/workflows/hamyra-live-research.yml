@@ -1,0 +1,46 @@
+name: Hamyra public-page research (no integration)
+
+# Research-only live observation: no source adapter, source registration, media
+# playback, ad-gate interaction, or use of production secrets.
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/f096dc27-elfura]
+    paths:
+      - '.github/workflows/hamyra-live-research.yml'
+      - 'scripts/hamyra-live-research.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hamyra-public-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  passive-browser-observation:
+    name: public landing page and passive network metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install isolated headless-browser dependencies
+        run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Observe public Hamyra metadata (no gate interaction; segment requests blocked)
+        env:
+          HAMYRA_RESEARCH_URL: https://hamyra.xyz/
+          HAMYRA_RESEARCH_OUTPUT: ${{ runner.temp }}/hamyra-public-research-${{ github.run_id }}.json
+        run: node scripts/hamyra-live-research.mjs
+      - name: Upload sanitized research evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hamyra-public-research-${{ github.run_id }}
+          path: ${{ runner.temp }}/hamyra-public-research-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 14
