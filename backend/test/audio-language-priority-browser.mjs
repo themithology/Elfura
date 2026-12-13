@@ -373,28 +373,27 @@ try {
       measuredHeights(source).length > 1 && !is4K(source) && !player.isCandidateFailed(source),
     ).sort((a, b) => player.compareSourcePriority(a, b, 'hi'));
     let candidate;
-    let fallback;
+    let fallbacks;
     for (const possibleCandidate of adaptiveHindiCandidates) {
-      const possibleFallback = originalSources.filter(source =>
+      const possibleFallbacks = originalSources.filter(source =>
         source.id !== possibleCandidate.id && source.sourceId !== possibleCandidate.sourceId &&
         !(source.fingerprint && possibleCandidate.fingerprint && source.fingerprint === possibleCandidate.fingerprint) &&
         (source.type === 'hls' || source.type === 'mp4') &&
         source.livenessUnverified !== true && source.animeUnverified !== true && source.runtimeMatch !== false &&
-        source.multiAudio !== true && measuredLanguages(source).length === 1 &&
-        measuredHeights(source).length < 2 && !is4K(source) && hasMeasuredHindi(source) &&
+        source.multiAudio !== true && measuredHeights(source).length < 2 && !is4K(source) &&
         player.compareSourcePriority(source, possibleCandidate, 'hi') > 0,
       ).sort((a, b) =>
-        player.compareSourcePriority(b, a, 'hi') ||
-        measuredHeights(a).length - measuredHeights(b).length,
-      )[0];
-      if (possibleFallback) {
+        player.compareSourcePriority(a, b, 'hi') ||
+        measuredHeights(b).length - measuredHeights(a).length,
+      );
+      if (possibleFallbacks.length) {
         candidate = possibleCandidate;
-        fallback = possibleFallback;
+        fallbacks = possibleFallbacks.slice(0, 4);
         break;
       }
     }
-    if (!candidate || !fallback) {
-      return { available: false, reason: 'no-verified-fixed-hindi-fallback-below-non-4k-adaptive-candidate' };
+    if (!candidate || !fallbacks?.length) {
+      return { available: false, reason: 'no-verified-fixed-fallback-below-non-4k-adaptive-hindi-candidate' };
     }
 
     window.__lateAudioUpgradeRestore = {
@@ -416,8 +415,8 @@ try {
     player.lateHydrationToken++;
     player.clearLateSourceUpgradeProbe?.();
     player.clearLateSourceUpgradeInFlight?.();
-    player.pendingSourceGroups = [candidate.sourceId];
-    player.sources = [fallback];
+    player.pendingSourceGroups = [];
+    player.sources = [];
     player.clearLateSourceUpgradeWait?.();
     player.manualSourceGroup = null;
     player.manualSourceAutoUpgradeBlocked = false;
@@ -429,17 +428,17 @@ try {
     player.initialAudioApplied = true;
     player.urlAudioPreferenceOverridden = true;
     delete player.input.config.lang;
-    await player.activateSourceOption(fallback, true, false);
     return {
       available: true,
-      fallback: {
+      fallbacks: fallbacks.map(fallback => ({
         id: fallback.id,
         sourceId: fallback.sourceId,
         quality: fallback.quality,
         audioLang: fallback.audioLang ?? null,
+        availableAudioLangs: fallback.availableAudioLangs ?? [],
         multiAudio: fallback.multiAudio === true,
         qualityLadder: measuredHeights(fallback),
-      },
+      })),
       candidate: {
         id: candidate.id,
         sourceId: candidate.sourceId,
@@ -454,35 +453,74 @@ try {
   assert.equal(lateUpgradeSetup.available, true,
     `live late-promotion setup unavailable: ${lateUpgradeSetup.reason ?? 'unknown reason'}`);
 
-  await page.waitForFunction(fallbackId => {
-    const player = window.__elfura?.player;
-    const video = player?.video;
-    return player?.currentSource?.id === fallbackId && video?.readyState >= 2 &&
-      video.videoWidth > 0 && video.currentTime > 1 &&
-      video.getVideoPlaybackQuality().totalVideoFrames > 0 && !video.paused;
-  }, lateUpgradeSetup.fallback.id, { timeout: 45_000, polling: 100 });
-  const fallbackBeforeChoice = await snapshot();
-  const explicitLanguageChoice = await page.evaluate(async () => {
-    const player = window.__elfura?.player;
-    if (!player) return null;
-    const accepted = await player.setAudio('hi');
-    const state = player.getState();
-    return {
-      accepted,
-      requestedLanguage: state.preferredAudioLang ?? null,
-      confirmedLanguage: state.audioLang ?? null,
-      activeSourceId: player.currentSource?.id ?? null,
-      timeSec: Number.isFinite(player.video.currentTime) ? player.video.currentTime : null,
-    };
-  });
-  assert.equal(explicitLanguageChoice?.activeSourceId, lateUpgradeSetup.fallback.id,
+  const fallbackAttempts = [];
+  let explicitLanguageChoice = null;
+  for (const fallback of lateUpgradeSetup.fallbacks) {
+    try {
+      await page.evaluate(async fallbackId => {
+        const player = window.__elfura?.player;
+        const restore = window.__lateAudioUpgradeRestore;
+        if (!player || !restore) throw new Error('late-upgrade browser state was lost');
+        const source = restore.sources.find(option => option.id === fallbackId);
+        if (!source) throw new Error('verified fallback source was not retained');
+        player.sources = [source];
+        player.pendingSourceGroups = [];
+        player.clearLateSourceUpgradeWait?.();
+        player.manualSourceGroup = null;
+        player.manualSourceAutoUpgradeBlocked = false;
+        player.qualityMode = 'auto';
+        player.lateSourceUpgradePending = false;
+        player.desiredAudioLang = null;
+        player.currentAudio = null;
+        await player.activateSourceOption(source, true, false);
+      }, fallback.id);
+      await page.waitForFunction(fallbackId => {
+        const player = window.__elfura?.player;
+        const video = player?.video;
+        return player?.currentSource?.id === fallbackId && video?.readyState >= 2 &&
+          video.videoWidth > 0 && video.currentTime > 1 &&
+          video.getVideoPlaybackQuality().totalVideoFrames > 0 && !video.paused;
+      }, fallback.id, { timeout: 18_000, polling: 100 });
+      const choice = await page.evaluate(async () => {
+        const player = window.__elfura?.player;
+        if (!player) return null;
+        const accepted = await player.setAudio('hi');
+        const state = player.getState();
+        return {
+          accepted,
+          requestedLanguage: state.preferredAudioLang ?? null,
+          confirmedLanguage: state.audioLang ?? null,
+          activeSourceId: player.currentSource?.id ?? null,
+          measuredLanguages: [...new Set(
+            (player.currentSource?.availableAudioLangs ?? [])
+              .filter(language => typeof language === 'string')
+              .map(language => language.toLowerCase())
+              .filter(language => language !== 'und' && language !== 'mul'),
+          )],
+          timeSec: Number.isFinite(player.video.currentTime) ? player.video.currentTime : null,
+        };
+      });
+      fallbackAttempts.push({ id: fallback.id, accepted: choice?.accepted, confirmedLanguage: choice?.confirmedLanguage });
+      if (choice?.accepted && /^(hi|hin)(-|$)/i.test(choice.confirmedLanguage ?? '') &&
+          choice.activeSourceId === fallback.id) {
+        explicitLanguageChoice = choice;
+        lateUpgradeSetup.fallback = fallback;
+        break;
+      }
+    } catch (error) {
+      fallbackAttempts.push({ id: fallback.id, error: String(error).slice(0, 240) });
+    }
+  }
+  assert.ok(explicitLanguageChoice,
+    `no live verified fallback exposed a Hindi track: ${JSON.stringify(fallbackAttempts)}`);
+  assert.equal(explicitLanguageChoice.activeSourceId, lateUpgradeSetup.fallback.id,
     'the explicit language request must not replace the healthy fallback before the late source arrives');
-  assert.equal(explicitLanguageChoice?.requestedLanguage, 'hi',
+  assert.equal(explicitLanguageChoice.requestedLanguage, 'hi',
     'Hindi remains the desired language across the viewer\'s explicit choice');
-  assert.equal(explicitLanguageChoice?.accepted, true,
-    'the low-quality fallback must verify the viewer\'s explicit Hindi selection');
-  assert.match(explicitLanguageChoice?.confirmedLanguage ?? '', /^(hi|hin)(-|$)/i,
+  assert.match(explicitLanguageChoice.confirmedLanguage ?? '', /^(hi|hin)(-|$)/i,
     'the fallback reports Hindi only after confirming its active track');
+  lateUpgradeSetup.fallback.measuredLanguages = explicitLanguageChoice.measuredLanguages;
+  const fallbackBeforeChoice = await snapshot();
 
   await page.evaluate(({ candidateId }) => {
     const player = window.__elfura?.player;
@@ -490,6 +528,7 @@ try {
     if (!player || !restore) throw new Error('late-upgrade browser state was lost');
     const candidate = restore.sources.find(source => source.id === candidateId);
     if (!candidate) throw new Error('live adaptive source was not retained for delayed arrival');
+    player.pendingSourceGroups = [candidate.sourceId];
     let delivered = false;
     const originalFetch = restore.fetch;
     const interceptLateSource = async (input, init) => {
