@@ -39,10 +39,17 @@ function privateHost(hostname) {
 function safeUrl(raw) {
   try {
     const url = new URL(raw);
-    const path = url.pathname.split('/').map((segment) => {
+    const segments = url.pathname.split('/');
+    const challengeIndex = segments.findIndex((segment, index) => segment === 'cdn-cgi' && segments[index + 1] === 'challenge-platform');
+    if (challengeIndex >= 0) {
+      // Cloudflare challenge routes embed one-time values in path segments.
+      return `${url.origin}${segments.slice(0, challengeIndex + 2).join('/')}/:opaque`;
+    }
+    const path = segments.map((segment) => {
       let decoded = segment;
       try { decoded = decodeURIComponent(segment); } catch { /* keep the encoded segment */ }
-      if (/^[a-f\d]{24,}$/i.test(decoded) || /^[a-z\d_-]{32,}$/i.test(decoded)) return ':opaque';
+      if (/^[a-f\d]{12,}$/i.test(decoded) || /^[a-z\d_-]{24,}$/i.test(decoded) ||
+          (decoded.length >= 24 && /[:=]/.test(decoded)) || /^\d{13,}$/.test(decoded)) return ':opaque';
       return segment;
     }).join('/');
     // Deliberately omit username/password, search, and hash: these may carry session tokens.
