@@ -3116,6 +3116,11 @@ export class ElfuraPlayer {
                   ))) {
                 void this.setInitialAudioPreference(wanted);
               }
+              // Group recovery is a separate late-arrival path from wave
+              // hydration. Reevaluate even when the current fallback already
+              // confirms the requested language; otherwise a better adaptive or
+              // multilingual lane can remain available but never be promoted.
+              this.maybeUpgradeToBetterLateSource();
             }
             if ((recovered.sources ?? []).some((s) => s.sourceId === recoveryId && s.multiAudio)) break;
             }

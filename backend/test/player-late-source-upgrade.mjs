@@ -803,6 +803,126 @@ try {
     'new multi-language/multi-quality evidence can promote a source after startup');
   assert.equal(loadCalls.length, 1);
 
+  // A viewer can explicitly confirm Hindi on the first verified fallback while
+  // a slower source group is still resolving. Recovery-group arrivals must run
+  // the same automatic promotion check as the polling/wave hydration path.
+  const recoveryFallback = lane('recovery-fallback', 'source-1', '480p', undefined, {
+    type: 'hls', audioLang: 'hi', availableAudioLangs: ['hi'], runtimeMatch: true,
+  });
+  const recoveredAdaptiveHindi = lane('recovered-adaptive-hindi', 'source-2', '1080p', [1080, 720], {
+    multiAudio: true, availableAudioLangs: ['en', 'hi'], runtimeMatch: true,
+  });
+  const recoveryVideoListeners = new Map();
+  const recoveryVideo = {
+    currentTime: 418, duration: 7_200, paused: false, ended: false, readyState: 4,
+    seeking: false, muted: false, volume: 1, playbackRate: 1,
+    addEventListener(type, listener) { recoveryVideoListeners.set(type, listener); },
+    removeEventListener() {}, removeAttribute() {}, load() {},
+    async play() { this.paused = false; }, pause() { this.paused = true; },
+  };
+  const recoveryEmitted = [];
+  const recoveryLoads = [];
+  const recoveryPreparations = [];
+  const recoveryPlayer = Object.create(ElfuraPlayer.prototype);
+  Object.assign(recoveryPlayer, {
+    sources: [], sourceGroups: [], pendingSourceGroups: [], currentSource: null,
+    currentAudio: null, audioTracks: [{
+      id: 'native:hi', kind: 'native', lang: 'hi', label: 'Hindi', ref: 0, default: true,
+    }], subtitleTracks: [], failedSourceIds: new Set(), failedFingerprints: new Set(),
+    measuredRttByFp: new Map(), desiredAudioLang: null, initialAudioApplied: false,
+    initialAudioPreferenceDispatch: false, urlAudioPreferenceOverridden: false,
+    audioSelectionInFlight: 0, audioSearchSeq: 0, audioRequestSeq: 0,
+    audioSearchInflight: new Map(), activeProbe: null, hls: { audioTrack: 0 }, dash: null,
+    HlsClass: null, DashClass: null, qualityLevels: [], qualityMode: 'auto', effectiveHeight: 0,
+    fatalCount: 0, engineLoadSeq: 0, engineKind: null, episodeGeneration: 0,
+    resolveGeneration: 0, manualSourceGroup: null, manualSourceAutoUpgradeBlocked: false,
+    lateHydrationToken: 0, lateSourceUpgradeInFlight: false, lateSourceUpgradeAttempted: false,
+    lateSourceUpgradeLoadSeq: 0, lateSourceUpgradePending: false, lateSourceUpgradeDeferredAt: 0,
+    lateSourceUpgradeTimer: null, lateSourceUpgradeRetryTimer: null,
+    lateSourceUpgradeProbeInFlight: false, lateSourceUpgradeProbeSeq: 0,
+    lateSourceUpgradeProbeRetryAfter: new Map(), codecSupportCache: new Map(),
+    exhaustedRecoveryAttempted: false, exhaustedRecoveryInFlight: false,
+    sourceMetadataProbeKeys: new Set(), resolveAbort: null, destroyed: false,
+    video: recoveryVideo, shell: { dataset: { buffering: 'false' } },
+    input: {
+      config: {
+        tmdb: '123', mediaType: 'movie', api: '/api/v1/playback',
+        pltoken: 'fixture-token', persistAudio: false, persistSubs: false,
+      },
+      provenance: { lang: 'default' },
+    },
+    externalAudio: { deactivate() {}, destroy() {}, muted: false, setMuted: () => false },
+    bus: { clear() {} }, renderer: null, cues: [], currentSubtitle: null, zoomMode: 'fit',
+    attemptPulseAt: 0,
+    emit(event, payload) { recoveryEmitted.push({ event, payload }); },
+    mergeNativeAudio() {}, resolveSourceOption(option) { return option; },
+    prefetchArtwork: async () => {}, scheduleSourceMetadataHydration() {},
+    switchHlsAudioTrack: async trackId => trackId === 0,
+    async prewarmSourceSwitch(option, preferredLang) {
+      recoveryPreparations.push({ id: option.id, preferredLang });
+      return true;
+    },
+    async load(url, typeHint, startHint) {
+      recoveryLoads.push({ url, typeHint, startHint });
+      this.engineLoadSeq += 1;
+      // Engine teardown clears source-specific confirmations. The new source
+      // must confirm its own active track before it is shown as selected.
+      this.currentAudio = null;
+    },
+  });
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async rawUrl => {
+    const url = new URL(String(rawUrl));
+    if (url.pathname === '/api/v1/playback' && url.searchParams.get('source') === 'source-2') {
+      return Response.json({ ok: true, sources: [recoveredAdaptiveHindi] });
+    }
+    if (url.pathname === '/api/v1/playback') {
+      return Response.json({
+        ok: true, primary: recoveryFallback, sources: [recoveryFallback],
+        sourceGroups: ['source-2'], pendingSources: [], waveUpdates: false,
+      });
+    }
+    throw new Error(`unexpected recovery request ${url.pathname}`);
+  };
+  try {
+    await recoveryPlayer.resolveFromBackend();
+    assert.equal(recoveryPlayer.currentSource?.id, recoveryFallback.id,
+      'the fast verified fallback starts before the slower source group');
+    assert.equal(await recoveryPlayer.setAudio('hi'), true,
+      'the viewer explicitly selects and confirms Hindi on the fallback');
+    assert.equal(recoveryPlayer.currentAudio?.lang, 'hi');
+    assert.equal(recoveryPlayer.desiredAudioLang, 'hi');
+
+    const deadline = Date.now() + 5_000;
+    while (!recoveryPlayer.sources.some(source => source.id === recoveredAdaptiveHindi.id) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.ok(recoveryPlayer.sources.some(source => source.id === recoveredAdaptiveHindi.id),
+      'the delayed recovery group adds its verified adaptive Hindi source');
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(recoveryPlayer.currentSource?.id, recoveredAdaptiveHindi.id,
+      'a late recovery-group source promotes playback even after explicit language selection');
+    assert.equal(recoveryPreparations.at(-1)?.id, recoveredAdaptiveHindi.id,
+      'the recovery candidate is prewarmed as an automatic language/source upgrade');
+    assert.equal(recoveryPreparations.at(-1)?.preferredLang, 'hi',
+      'late candidate preparation uses the explicit Hindi preference');
+    assert.equal(recoveryPlayer.desiredAudioLang, 'hi',
+      'the viewer\'s chosen language remains the desired track across promotion');
+    assert.equal(recoveryPlayer.currentAudio, null,
+      'a source-specific audio confirmation is not carried across the engine reattach');
+    assert.equal(recoveryLoads.length, 2, 'the fallback and then the late adaptive source are attached once each');
+    assert.equal(recoveryLoads[1]?.startHint, 418, 'late promotion preserves the viewer\'s playhead');
+    assert.equal(recoveryVideo.currentTime, 418);
+    assert.equal(recoveryPlayer.manualSourceAutoUpgradeBlocked, false,
+      'an explicit audio-language choice does not pin the fallback source');
+  } finally {
+    recoveryPlayer.resolveAbort?.abort();
+    recoveryPlayer.clearLateSourceUpgradeProbe();
+    recoveryPlayer.clearLateSourceUpgradeWait();
+    recoveryPlayer.clearLateSourceUpgradeInFlight();
+    globalThis.fetch = previousFetch;
+  }
+
   if (hadDocument) globalThis.document = originalDocument;
   else delete globalThis.document;
 
