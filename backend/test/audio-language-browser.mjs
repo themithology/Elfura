@@ -30,6 +30,8 @@ const lateUpgradeCandidate={...manifestSource,id:'fixture-late-upgrade:1',source
 const priorityHindiMultiAudio={id:'fixture-priority-multi-audio:1',sourceId:'fixture-priority-multi-audio',label:'Fixture · Hindi Multi-Audio',type:'hls',url:'/fixture/priority-hindi-multi-audio.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],availableAudioLangs:['en','hi'],multiAudio:true,fingerprint:'priority-hindi-multi-audio',audioTracks:[],subtitles:[]};
 const priorityHindiMultiQuality={id:'fixture-priority-multi-quality:1',sourceId:'fixture-priority-multi-quality',label:'Fixture · Hindi Multi-Quality',type:'hls',url:'/fixture/priority-hindi-multi-quality.m3u8',quality:'auto',qualityOptions:3,qualityLadder:[270,180,90],audioLang:'hi',availableAudioLangs:['hi'],fingerprint:'priority-hindi-multi-quality',audioTracks:[],subtitles:[]};
 const priorityHindiFixed={id:'fixture-priority-fixed-hindi:1',sourceId:'fixture-priority-fixed-hindi',label:'Fixture · Fixed Hindi 2160p',type:'hls',url:'/fixture/fixed-hi.m3u8',quality:'2160p',qualityOptions:1,audioLang:'hi',availableAudioLangs:['hi'],fingerprint:'priority-fixed-hindi',audioTracks:[],subtitles:[]};
+const lateHindiFallback={...priorityHindiFixed,id:'fixture-late-hindi-fallback:1',sourceId:'source-1',label:'Fixture · Verified fixed Hindi fallback',quality:'480p',qualityOptions:1,qualityLadder:[480],fingerprint:'late-hindi-fallback'};
+const lateHindiRecoveryCandidate={...priorityHindiMultiAudio,id:'fixture-late-hindi-adaptive:1',sourceId:'source-2',label:'Fixture · Late Hindi multi-audio ABR',fingerprint:'late-hindi-adaptive'};
 const unmeasuredMultiSource={id:'fixture-multi-unmeasured:1',sourceId:'fixture-multi-unmeasured',label:'Fixture · Unmeasured HLS Multi-Audio',type:'hls',url:'/fixture/multi-unmeasured.m3u8',quality:'auto',audioTracks:[],subtitles:[]};
 const unmeasuredDashSource={id:'fixture-dash-unmeasured:1',sourceId:'fixture-dash-unmeasured',label:'Fixture · Unmeasured DASH Multi-Audio',type:'dash',url:'/fixture/multi-unmeasured.mpd',quality:'auto',audioTracks:[],subtitles:[]};
 const multiMasterMpd=`<?xml version="1.0"?>
@@ -77,6 +79,10 @@ let releaseLateUpgradeManifest=()=>{};
 let markLateUpgradeManifestRequested=()=>{};
 const lateUpgradeManifestRequested=new Promise(resolve=>{markLateUpgradeManifestRequested=resolve;});
 const lateUpgradeManifestGate=new Promise(resolve=>{releaseLateUpgradeManifest=resolve;});
+let releaseHindiRecovery=()=>{};
+let markHindiRecoveryRequested=()=>{};
+const hindiRecoveryRequested=new Promise(resolve=>{markHindiRecoveryRequested=resolve;});
+const hindiRecoveryGate=new Promise(resolve=>{releaseHindiRecovery=resolve;});
 const waitForSignal=async(signal,message)=>{
  let timeout;
  try{
@@ -88,6 +94,7 @@ const waitForSignal=async(signal,message)=>{
 };
 const waitForLateUpgradeSourceWave=()=>waitForSignal(lateUpgradeSourceWaveRequested,'automatic upgrade never discovered the late source wave');
 const waitForLateUpgradeManifestRequest=()=>waitForSignal(lateUpgradeManifestRequested,'automatic upgrade never preflighted the late candidate');
+const waitForHindiRecoveryRequest=()=>waitForSignal(hindiRecoveryRequested,'late recovery never requested the Hindi adaptive candidate');
 const waitForMetadataProbeRequests=async()=>{
  let timeout;
  try{
@@ -561,6 +568,115 @@ try {
  assert(multiQualityStartupRequests.includes('priority-hindi-multi-quality.m3u8')&&multiQualityStartupRequests.includes('priority-ladder-audio-hi.m3u8')&&multiQualityStartupRequests.includes('audio-hi.ts'),
   'startup fetched the Hindi ABR source and its actual Hindi audio media');
 
+ // An explicit Hindi selection on a verified fixed-quality fallback must not
+ // pin it. A real HLS multi-audio/ABR stream arrives later through the player's
+ // recovery-group request and should take over at the active playhead.
+ step='explicit Hindi choice before late recovery-group promotion';
+ await page.evaluate(()=>localStorage.clear());
+ await page.unroute('**/api/v1/playback**');
+ const hindiRecoveryInitial={json:{ok:true,primary:lateHindiFallback,sources:[lateHindiFallback],sourceGroups:['source-2'],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:8}}};
+ const hindiRecoveryWave={json:{ok:true,sources:[lateHindiRecoveryCandidate],sourceGroups:[],pendingSources:[]}};
+ await page.route('**/api/v1/playback**',async route=>{
+  const url=new URL(route.request().url());
+  if(url.searchParams.get('source')==='source-2'){
+   markHindiRecoveryRequested();
+   await hindiRecoveryGate;
+   return route.fulfill(hindiRecoveryWave);
+  }
+  return route.fulfill(hindiRecoveryInitial);
+ });
+ await page.goto(`${base}/embed/tv/46260/1/8?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>{
+  const p=window.__elfura?.player;
+  const video=p?.video;
+  return p?.currentSource?.id===lateHindiFallback.id&&video?.readyState>=2&&video.videoWidth>0&&
+   video.currentTime>0.5&&video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
+ },null,{timeout:20000,polling:100});
+ const explicitHindiChoice=await page.evaluate(async()=>{
+  const p=window.__elfura?.player;
+  if(!p)return null;
+  const accepted=await p.setAudio('hi');
+  const state=p.getState();
+  return {accepted,sourceId:p.currentSource?.id,requestedLanguage:state.preferredAudioLang??null,
+   confirmedLanguage:state.audioLang??null,time:p.video.currentTime};
+ });
+ assert.equal(explicitHindiChoice?.accepted,true,'the viewer explicitly selects and confirms Hindi on the healthy fallback');
+ assert.equal(explicitHindiChoice?.sourceId,lateHindiFallback.id,'the explicit audio choice does not replace the fallback');
+ assert.equal(explicitHindiChoice?.requestedLanguage,'hi','the explicit Hindi preference is stored before recovery');
+ assert.equal(explicitHindiChoice?.confirmedLanguage,'hi','the fallback reports its measured Hindi track as active');
+ await waitForHindiRecoveryRequest();
+ const beforeHindiRecovery=await page.evaluate(candidateId=>{
+  const p=window.__elfura?.player;
+  return {sourceId:p?.currentSource?.id,candidateListed:p?.getSources?.().some(source=>source.id===candidateId),
+   time:p?.video?.currentTime,playing:!p?.video?.paused,requestedLanguage:p?.getState?.().preferredAudioLang,
+   confirmedLanguage:p?.getState?.().audioLang};
+ },lateHindiRecoveryCandidate.id);
+ assert.equal(beforeHindiRecovery.sourceId,lateHindiFallback.id,'the verified fallback stays active while recovery is held');
+ assert.equal(beforeHindiRecovery.candidateListed,false,'the adaptive Hindi source is absent until recovery returns');
+ assert.equal(beforeHindiRecovery.playing,true,'recovery does not pause the healthy fallback');
+ assert.equal(beforeHindiRecovery.requestedLanguage,'hi','Hindi remains preferred while the source group is unresolved');
+ assert.equal(beforeHindiRecovery.confirmedLanguage,'hi','Hindi remains confirmed on the fallback during recovery');
+ await page.evaluate(expectedId=>{
+  const p=window.__elfura.player;
+  const video=p.video;
+  const load=p.load.bind(p);
+  const telemetry={loadStartedAt:null,startHint:null,loadStartTime:null,firstPlayingAt:null,firstPlayingTime:null};
+  p.load=async function(url,typeHint,startHintSec){
+   if(this.currentSource?.id===expectedId){
+    telemetry.loadStartedAt=performance.now();
+    telemetry.startHint=Number.isFinite(startHintSec)?startHintSec:null;
+    telemetry.loadStartTime=video.currentTime;
+   }
+   return load(url,typeHint,startHintSec);
+  };
+  video.addEventListener('playing',()=>{
+   if(telemetry.loadStartedAt===null||telemetry.firstPlayingAt!==null||p.currentSource?.id!==expectedId)return;
+   telemetry.firstPlayingAt=performance.now();
+   telemetry.firstPlayingTime=video.currentTime;
+  });
+  window.__lateHindiRecoveryTelemetry=telemetry;
+ },lateHindiRecoveryCandidate.id);
+ releaseHindiRecovery();
+ await page.waitForFunction(({expectedId,beforeTime})=>{
+  const p=window.__elfura?.player;
+  const video=p?.video;
+  const hls=p?.hls;
+  const tracks=hls?.audioTracks??[];
+  const selected=tracks[hls?.audioTrack];
+  const heights=p?.getQualityLevels?.().map(level=>level.height).filter(height=>height>0)??[];
+  const state=p?.getState?.();
+  return p?.currentSource?.id===expectedId&&p.currentSource?.multiAudio===true&&
+   p.currentSource?.livenessUnverified!==true&&new Set(heights).size===3&&
+   /^(hi|hin)(-|$)/i.test(selected?.lang??'')&&/^(hi|hin)(-|$)/i.test(state?.audioLang??'')&&
+   state?.preferredAudioLang==='hi'&&state?.qualityMode==='auto'&&video?.readyState>=2&&video.videoWidth>0&&
+   video.currentTime>beforeTime&&video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
+ },{expectedId:lateHindiRecoveryCandidate.id,beforeTime:beforeHindiRecovery.time},{timeout:30000,polling:100});
+ await page.waitForFunction(()=>window.__lateHindiRecoveryTelemetry?.firstPlayingAt!==null,null,{timeout:5000,polling:50});
+ const lateHindiRecovery=await page.evaluate(()=>{
+  const p=window.__elfura.player;
+  const telemetry=window.__lateHindiRecoveryTelemetry;
+  const tracks=p.hls?.audioTracks??[];
+  return {sourceId:p.currentSource?.id,sourceGroup:p.currentSource?.sourceId,multiAudio:p.currentSource?.multiAudio===true,
+   preferredLanguage:p.getState().preferredAudioLang,selectedLanguage:tracks[p.hls.audioTrack]?.lang??null,
+   stateLanguage:p.getState().audioLang,qualityMode:p.getState().qualityMode,
+   qualityHeights:[...new Set(p.getQualityLevels().map(level=>level.height).filter(height=>height>0))].sort((a,b)=>a-b),
+   playback:{time:p.video.currentTime,frames:p.video.getVideoPlaybackQuality().totalVideoFrames,paused:p.video.paused},telemetry};
+ });
+ assert.equal(lateHindiRecovery.sourceId,lateHindiRecoveryCandidate.id,'the later recovery-group source becomes active');
+ assert.equal(lateHindiRecovery.sourceGroup,'source-2','the new source came from the delayed recovery group');
+ assert.equal(lateHindiRecovery.preferredLanguage,'hi','automatic promotion keeps the explicit Hindi preference');
+ assert.match(lateHindiRecovery.selectedLanguage,/^(hi|hin)(-|$)/i,'the promoted HLS engine selects Hindi');
+ assert.match(lateHindiRecovery.stateLanguage,/^(hi|hin)(-|$)/i,'the player confirms Hindi on the promoted source');
+ assert.deepEqual(lateHindiRecovery.qualityHeights,[90,180,270],'the promoted HLS source exposes the measured adaptive ladder');
+ assert.equal(lateHindiRecovery.qualityMode,'auto','audio selection does not pin manual source quality');
+ assert(lateHindiRecovery.telemetry.startHint!==null&&
+  Math.abs(lateHindiRecovery.telemetry.startHint-lateHindiRecovery.telemetry.loadStartTime)<0.5,
+  'late promotion passes the latest fallback playhead directly to the replacement engine');
+ assert(Math.abs(lateHindiRecovery.telemetry.firstPlayingTime-lateHindiRecovery.telemetry.startHint)<2.5,
+  'promoted playback resumes at the explicit-choice playhead rather than restarting');
+ assert.equal(await page.evaluate(()=>window.__elfura.player.manualSourceAutoUpgradeBlocked),false,
+  'explicit Hindi selection does not pin the fallback source');
+
  // Reproduce the reported active-playback failure: start on a playable,
  // single-quality lane, discover a better multilingual/ABR row in a late wave,
  // then verify it off-stream before actually promoting and exposing the new
@@ -692,6 +808,6 @@ try {
  assert(lateUpgradeRequests.includes('late-upgrade.m3u8')&&lateUpgradeRequests.includes('video-90.m3u8')&&lateUpgradeRequests.includes('audio-en.m3u8'),
   'preflight and playback actually fetch the promoted source manifest and its rendition playlists');
  const lateUpgrade={duringLateUpgradeProbe,promotionGap,lateUpgradeActive,lateQualityOptions,lateQualitySelection,lateUpgradeRequests};
- console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,source3ScrubSeeks,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker,hindiMultiAudioStartup,hindiMultiQualityStartup,multiAudioStartupRequests,multiQualityStartupRequests,lateUpgrade}));
+ console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,source3ScrubSeeks,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker,hindiMultiAudioStartup,hindiMultiQualityStartup,multiAudioStartupRequests,multiQualityStartupRequests,lateHindiRecovery,lateUpgrade}));
 }catch(e){const state=await page?.evaluate(()=>{const p=window.__elfura?.player;return {source:p?.currentSource?.id,tracks:p?.getAudioTracks(),audio:p?.getState().audioLang,ready:p?.video?.readyState,qualityMode:p?.getState().qualityMode,effectiveHeight:p?.getState().effectiveHeight,qualityLevels:p?.getQualityLevels().map(level=>({id:level.id,height:level.height})),hlsAudioTrack:p?.hls?.audioTrack,hlsAudioTracks:p?.hls?.audioTracks?.map(track=>({id:track.id,lang:track.lang,name:track.name})),currentAudio:p?.currentAudio?{id:p.currentAudio.id,lang:p.currentAudio.lang,kind:p.currentAudio.kind}:null,desiredAudioLang:p?.desiredAudioLang,audioRequestSeq:p?.audioRequestSeq,audioSelectionInFlight:p?.audioSelectionInFlight,video:p?.video?{time:p.video.currentTime,paused:p.video.paused,width:p.video.videoWidth,height:p.video.videoHeight,frames:p.video.getVideoPlaybackQuality().totalVideoFrames}:null,hlsErrors:window.__elfuraHlsErrors??[],qualityMenu:[...document.querySelectorAll('.elf-quality-settings .elf-menu-item')].map(item=>item.textContent?.trim()),sources:p?.getSources?.().map(source=>({id:source.id,type:source.type,path:new URL(source.url,location.href).pathname,multiAudio:source.multiAudio===true,qualityLadder:source.qualityLadder??[],availableAudioLangs:source.availableAudioLangs??[]})),metadataProbeIds:[...(p?.sourceMetadataProbeKeys??[])].map(key=>key.slice(0,key.indexOf(String.fromCharCode(92)+'n')))}}).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests,browserDiagnostics}));process.exitCode=1;}
-finally{releaseUnmeasuredManifest();releaseUnmeasuredDashManifest();releaseLateUpgradeSourceWave();releaseLateUpgradeManifest();await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}
+finally{releaseUnmeasuredManifest();releaseUnmeasuredDashManifest();releaseLateUpgradeSourceWave();releaseLateUpgradeManifest();releaseHindiRecovery();await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}
