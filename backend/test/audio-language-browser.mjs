@@ -586,12 +586,12 @@ try {
   return route.fulfill(hindiRecoveryInitial);
  });
  await page.goto(`${base}/embed/tv/46260/1/8?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});
- await page.waitForFunction(()=>{
+ await page.waitForFunction(fallbackId=>{
   const p=window.__elfura?.player;
   const video=p?.video;
-  return p?.currentSource?.id===lateHindiFallback.id&&video?.readyState>=2&&video.videoWidth>0&&
+  return p?.currentSource?.id===fallbackId&&video?.readyState>=2&&video.videoWidth>0&&
    video.currentTime>0.5&&video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
- },null,{timeout:20000,polling:100});
+ },lateHindiFallback.id,{timeout:20000,polling:100});
  const explicitHindiChoice=await page.evaluate(async()=>{
   const p=window.__elfura?.player;
   if(!p)return null;
