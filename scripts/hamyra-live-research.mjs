@@ -271,3 +271,54 @@ const outputPath = resolve(process.env.HAMYRA_RESEARCH_OUTPUT || 'hamyra-live-re
 await mkdir(dirname(outputPath), { recursive: true });
 await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
 console.log(JSON.stringify(report, null, 2));
+
+// Surface a compact sanitized result as a check annotation so it can be read
+// through GitHub's API without downloading the artifact from external storage.
+const responseHosts = [...new Set((report.responses || []).map((row) => {
+  try { return new URL(row.route).hostname; } catch { return 'unknown'; }
+}))].sort();
+const summary = {
+  mode: report.mode,
+  target: report.target,
+  page: report.page && {
+    status: report.page.status ?? null,
+    finalUrl: report.page.finalUrl ?? null,
+    title: report.page.title ?? '',
+    documentLanguage: report.page.documentLanguage ?? '',
+    textFlags: report.page.textFlags ?? {},
+    counts: report.page.counts ?? {},
+    sameOriginLinks: report.page.sameOriginLinks ?? [],
+    mediaElements: report.page.mediaElements ?? [],
+    scriptRoutes: report.page.scriptRoutes ?? [],
+  },
+  responseHosts,
+  responses: report.responses ?? [],
+  hlsResponses: report.hlsResponses ?? [],
+  requestFailureCount: (report.requestFailures || []).reduce((count, row) => count + (row.count || 1), 0),
+  blockedPrivateRequests: report.blockedPrivateRequests ?? 0,
+  blockedMediaRequests: report.blockedMediaRequests ?? 0,
+  runnerError: report.runnerError ?? null,
+};
+let annotation = JSON.stringify(summary);
+if (annotation.length > 9_000) {
+  annotation = JSON.stringify({
+    truncated: true,
+    mode: summary.mode,
+    target: summary.target,
+    page: summary.page && {
+      status: summary.page.status,
+      finalUrl: summary.page.finalUrl,
+      title: summary.page.title,
+      textFlags: summary.page.textFlags,
+      counts: summary.page.counts,
+    },
+    responseHosts,
+    hlsResponses: summary.hlsResponses,
+    requestFailureCount: summary.requestFailureCount,
+    blockedPrivateRequests: summary.blockedPrivateRequests,
+    blockedMediaRequests: summary.blockedMediaRequests,
+    runnerError: summary.runnerError,
+  });
+}
+annotation = annotation.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+console.log(`::notice title=Hamyra sanitized live findings::${annotation}`);
