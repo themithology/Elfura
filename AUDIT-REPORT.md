@@ -115,23 +115,31 @@ design: checkbox `false` at the medium default, clicking it turns bold on
 (`fontWeight 700`) — still proving the toggle is visible and accessible.
 **Verified green on the runner.**
 
-### 2.3 Provider-side flakiness observed live (all passed at 11:30, degraded at 13:53)
-| Lane | Symptom |
+### 2.3 Provider-side flakiness — cross-source fallback verified working (c023740)
+
+| Lane | Symptom (live, this round) |
 |---|---|
-| **Nxsha (Source 3)** | every title `server-list-failed http=403` — provider started blocking GitHub runner IPs; also fails `Nxsha UHD` and `Nxsha server-lane audit`. |
-| **Multimovies (Source 2)** | `catalogue:403`, `vidbolt:403`, `nexus:403`, `filmu:502` → "no real Source 2 media bytes through the sealed relay". |
-| **AnimeSalt (Source 5)** | "returned no stream through the production registry after one bounded retry" (2 titles). |
+| **Nxsha (Source 3)** | server-lane audit green, but browser lanes intermittently 403 runner IPs (`Nxsha UHD`, `Audio language UI → real Nxsha playback`). |
+| **Multimovies (Source 2)** | `catalogue:403`, `vidbolt:403`, `nexus:403`, `vidrift:403` bursts → `Source 2 qualification` 404/empty. |
+| **Source 4/5/6** | intermittent 404/502/timeouts in `Live verification`; `Source 2–6 coverage` hit 3 relay `403`s mid-playback (43 requests, 40 ok). |
 
-Not code defects — but they show **single-provider fragility**: when one
-provider degrades, that source's titles go unplayable with no cross-source
-fallback for the exact title. Improvement: per-title fallback across sources
-when a provider returns zero streams.
+**Cross-source fallback already functions** — verified with real numbers:
+naruto first response at **2221 ms** carried source-6 (11 options) while
+source-3/4 were pending; source-3's **19 options arrived at 11.5 s** via the
+late wave and `pendingSources` drained by 22 s (same for inception: 4+9+22).
+A degraded provider costs only its own lane — titles on healthy sources play
+immediately. What remains is **single-provider titles during a provider
+outage**: no other source carries that content, and per the standing
+`source-health.ts` doctrine ("nothing automatic" — no auto-cooldown/benching;
+only operator `setEnabled` removes a source) no automatic pausing is added.
 
-### 2.4 Flaky browser interaction — episode transition
-`skip-browser.mjs` clicks `.elf-skip`; on the runner the click is intercepted
-by `.elf-surface` ("element not stable"). The identical test passed standalone
-in `skip and next episode browser regression` on the same branch. Improvement:
-retry the click / dispatch on the bound element instead of coordinate stability.
+### 2.4 FIXED — flaky browser interaction, episode transition (c023740)
+`skip-browser.mjs` clicked `.elf-skip` by coordinate actionability; the
+animating `.elf-skip` fill / `.elf-surface` overlay intermittently intercepted
+the click ("element not stable"). Fixed by dispatching the click directly on
+the bound element (`locator.evaluate(el => el.click())`) — the behavioural
+assertions (skip hides, next episode appears) are unchanged.
+`Skip and next episode browser regression` green at c023740.
 
 ### 2.5 CI infrastructure findings
 - **Manual `gh workflow run` is blocked** for this integration
@@ -146,37 +154,61 @@ retry the click / dispatch on the bound element instead of coordinate stability.
   `*.blob.core.windows.net`) are unreachable from this sandbox — annotations
   are the only log channel; `security-audit` was adapted accordingly.
 
-### 2.6 Minor / informational (reviewed, intentionally not changed)
-- `getClientIp` trusts `CF-Connecting-IP` / `X-Forwarded-For` — correct only
-  behind Cloudflare; document that direct exposure must strip those headers.
+### 2.6 Hardening — FIXED this round (c023740)
+- **`/api/v1/resolver-test`**: always-on 30/min/IP limiter; the response no
+  longer reveals the resolver URL or token length/last-4 (callers — pterodactyl
+  smoke script ×3 and `cluster-resolver-startup-fallback` — only read
+  `configured/ok/mode/reachable`; both verified green).
+- **`getClientIp` proxy trust**: new `ELFURA_TRUST_PROXY_HEADERS=0` disables
+  `CF-Connecting-IP` / `X-Forwarded-For` for direct-exposure deployments
+  (default keeps the trusting behaviour for the documented proxied topology).
+- **DNS rebinding on liveness probes**: every plain probe fetch now dials
+  through an undici Agent whose connect-time `lookup` rejects
+  private/loopback/link-local addresses at socket dial (fails closed, like an
+  unreachable host; redirects re-resolve through the same guarded path). Loaded
+  via lazy non-literal `require` so esbuild test bundles stay clean.
+  `vidly.ts:118` remains pinned by `approved-source-contract.mjs:182`
+  (contract update required together — unchanged).
+
+### 2.7 Minor / informational (reviewed, intentionally not changed)
 - `verifyPlaybackToken` skips the nonce check when no nonce was minted —
   acceptable for the current single-use flow; consider requiring nonces.
 - `resolveAllowedOrigin` echoes any `Origin` — intentional for embeds.
 - `SlidingWindowLimiter` evicts the oldest key when full — bounded memory,
   slightly weakens the window under abuse.
-- `/api/v1/resolver-test` is unauthenticated and echoes resolver URL +
-  token length/last-4 with no rate limit — add a limiter or gate it to
-  non-production.
-- `liveness.ts` / `vidly.ts` fetches still use native `redirect:'follow'`
-  (probe-only, no relay credentials) — candidate for
-  `fetchWithSafeUpstreamRedirects`; `vidly.ts:118` is pinned by
-  `approved-source-contract.mjs:182` and must be updated together.
-- Plain-fetch paths lack DNS-rebinding defense (hostname resolving private
-  passes the URL-only check; `guardedLookup` covers only `ticket.ro` and
-  some liveness paths).
+- `source-health.ts` stays "nothing automatic" by standing instruction —
+  no auto-cooldown/benching (see §2.3).
 
 ---
 
 ## 3. Verification status (this branch, via GitHub Actions)
 
-- **Latest fix commit: 10 workflows green**, including all three that were
-  red at the base commit: **Security audit**, **Offline resolver, relay, and
-  deployment regression** (full `npm test` on the runner), and **Audio
-  language UI** — plus Live source audit, Source 2–6 live coverage, Source 5
-  qualification, Roxy dashboard, Active-source diagnostics.
-- Remaining failures are all **provider-side** (documented in §2.3):
-  Nxsha returns 403 to runner IPs, Multimovies 404/502, AnimeSalt 404 —
-  the relay byte path itself keeps passing (`source-1 … checks=media-segment`).
-- Local full suite (`npm test`, 81 commands) green after every change;
-  `wave-http-pressure` also green locally at 150/500/1000 viewers in both
-  single and split topologies.
+### After the round-2 fix commit `c023740` — full battery: **13 green / 5 provider-side failures**
+
+- **Green (13)**: Security audit, Offline resolver/relay/deployment (full
+  `npm test` on the runner), **Skip and next episode browser regression**
+  (the flake — fixed), Source 1 full row, Source 5 qualification, Live source
+  audit, Nxsha full server-lane audit, Active-source playback + diagnostic,
+  Roxy dashboard, TGVIDX case study, Player play rejection.
+- **Failures (5, all provider-side)**: Live verification (source-4/5 404,
+  source-6 502/timeouts), Nxsha UHD (403 to runner IPs), Source 2
+  qualification (source-2 403/404), Audio language UI (its *Nxsha playback*
+  job: source-2 catalogue 403 → no options in 45 s; the other 3 jobs green),
+  Source 2–6 coverage (3 relay 403s mid-playback of 43 requests — resolution
+  itself perfect: 19+11 options, late waves intact).
+- **No speed regression**: first-response `initialElapsedMs` naruto **2221 ms**
+  (baseline 2218), inception **2234 ms** (baseline 2227) — within noise.
+  Round-2 speed work: `ADAPTER_RACE_MS` 1800→1500 (worst-case all-slow board
+  −300 ms) and `MAX_PROBES_PER_BATCH` 20→40 (big titles verify in one batch,
+  still capped by `PROCESS_PROBE_LIMIT=40`). The ~2.2 s first response is
+  dominated by the **test-pinned ≥900 ms fairness join** (resolver-late-waves
+  requires the 900 ms source to join) plus real upstream probe latency
+  (media-segment checks are assertion-enforced) — further cuts would break
+  pinned tests or verification quality.
+- Local full suite green after every change (66 checks, exit 0); startup
+  budget: fixture fast ≈1.1 s (<2.5 s), hung <3.8 s, stalled probe <3.1 s.
+
+### Baseline (pre-round-2, `17f28ce`): 10 green / 3 provider-side failures
+Security audit, Offline npm test, Audio language UI newly green there; same
+provider-failure family (Live verification, Nxsha UHD, Source 2 qualification).
+
