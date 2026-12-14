@@ -1071,8 +1071,20 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
 
     // 5. Uniform Stream Ingress / Egress Relay
     if ((method === 'GET' || method === 'HEAD') && pathname === '/api/v1/stream') {
+      // The housewarming gift for scrapers. Our own player is always
+      // same-origin on this path (vite proxies /api in dev; production serves
+      // player and API from one origin), while a browser running on someone
+      // else's page announces itself with `Sec-Fetch-Site: cross-site`.
+      // Node/CLI clients never send the header at all — the bot-UA gate owns
+      // those. Valid tickets are not a discriminator: scrapers carry them too.
+      const privatePropertyNotice =
+        "State? This? State? Hit the road, dude. This ain't no state property, this is private property";
       if (isLikelyAutomatedScraper(req, cfg.isProd)) {
-        sendJson(res, 403, { ok: false, error: 'automated scraper blocked' });
+        sendJson(res, 403, { ok: false, error: 'automated scraper blocked', message: privatePropertyNotice });
+        return;
+      }
+      if (req.headers['sec-fetch-site'] === 'cross-site') {
+        sendJson(res, 403, { ok: false, error: privatePropertyNotice });
         return;
       }
       const allowOrigin = resolveAllowedOrigin(req, cfg.allowedOrigins);

@@ -175,6 +175,26 @@ try {
   const loopRes = await call(base, stream(loopTicket));
   assert.equal(loopRes.status, 400, 'loopback upstream targets are refused at ticket open');
 
+  // Private-property notice: a browser on another site announces
+  // `Sec-Fetch-Site: cross-site`, so even a valid ticket scraped from our
+  // player is turned away with the meme — while neutral clients (our player,
+  // server-side audits, node fetch) never send the header and are untouched.
+  const hotlinkRes = await call(base, stream(wellFormed), { headers: { 'sec-fetch-site': 'cross-site' } });
+  assert.equal(hotlinkRes.status, 403, 'cross-site browser requests are refused even with a valid ticket');
+  const hotlinkBody = await hotlinkRes.json();
+  assert.match(hotlinkBody.error, /Hit the road, dude/, 'the meme greets hotlinkers');
+  assert.match(hotlinkBody.error, /private property/, 'the meme claims the property');
+
+  // The bot-UA gate on the stream path keeps its machine-readable error
+  // (classified by tgvidx-case-study) and carries the notice alongside.
+  const streamBot = await call(base, stream('not-a-real-ticket-at-all-0000000000000000000000'), {
+    headers: { 'User-Agent': 'curl/8.4.0' },
+  });
+  assert.equal(streamBot.status, 403, 'CLI user agents are blocked on the stream path');
+  const streamBotBody = await streamBot.json();
+  assert.equal(streamBotBody.error, 'automated scraper blocked', 'the classifier contract stays intact');
+  assert.match(streamBotBody.message, /Hit the road, dude/, 'the notice rides along');
+
   /* ------------------------------------------------------------------ */
   /* 4. Path traversal against the static file surface                   */
   /* ------------------------------------------------------------------ */
