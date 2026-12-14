@@ -177,23 +177,25 @@ try {
 
   // Private-property notice: a browser on another site announces
   // `Sec-Fetch-Site: cross-site`, so even a valid ticket scraped from our
-  // player is turned away with the meme — while neutral clients (our player,
-  // server-side audits, node fetch) never send the header and are untouched.
+  // player is turned away — with the meme as the entire response body, word
+  // for word (not wrapped in warning-style JSON). Neutral clients (our
+  // player, server-side audits, node fetch) never send the header and are
+  // untouched.
+  const MEME =
+    "State? This? State? Hit the road, dude. This ain't no state property, this is private property";
   const hotlinkRes = await call(base, stream(wellFormed), { headers: { 'sec-fetch-site': 'cross-site' } });
   assert.equal(hotlinkRes.status, 403, 'cross-site browser requests are refused even with a valid ticket');
-  const hotlinkBody = await hotlinkRes.json();
-  assert.match(hotlinkBody.error, /Hit the road, dude/, 'the meme greets hotlinkers');
-  assert.match(hotlinkBody.error, /private property/, 'the meme claims the property');
+  const hotlinkBody = await hotlinkRes.text();
+  assert.equal(hotlinkBody, MEME, 'the response body is the meme, word for word');
+  assert.match(hotlinkRes.headers.get('content-type') || '', /text\/plain/, 'the meme is plain text, not JSON');
 
-  // The bot-UA gate on the stream path keeps its machine-readable error
-  // (classified by tgvidx-case-study) and carries the notice alongside.
+  // The bot-UA gate on the stream path serves the same plain meme.
   const streamBot = await call(base, stream('not-a-real-ticket-at-all-0000000000000000000000'), {
     headers: { 'User-Agent': 'curl/8.4.0' },
   });
   assert.equal(streamBot.status, 403, 'CLI user agents are blocked on the stream path');
-  const streamBotBody = await streamBot.json();
-  assert.equal(streamBotBody.error, 'automated scraper blocked', 'the classifier contract stays intact');
-  assert.match(streamBotBody.message, /Hit the road, dude/, 'the notice rides along');
+  const streamBotBody = await streamBot.text();
+  assert.equal(streamBotBody, MEME, 'CLI scrapers get the meme verbatim too');
 
   /* ------------------------------------------------------------------ */
   /* 4. Path traversal against the static file surface                   */
