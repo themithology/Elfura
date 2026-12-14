@@ -160,7 +160,7 @@ try {
   assert(selectPlaybackCandidates([{adapter:adapter('fixture-anime-multi',()=>{},['animeEpisode']),candidate:unverifiedVariant}]).length===1);
 
   // Run the real player comparator, including late-list refresh and language changes.
-  const bundled=await build({entryPoints:['src/core/player.ts'],bundle:true,platform:'node',format:'esm',write:false,external:['hls.js','dashjs']});
+  const bundled=await build({entryPoints:['src/core/player.ts'],bundle:true,platform:'node',format:'esm',write:false,external:['hls.js','dashjs','@jellyfin/libass-wasm']});
   const {ElfuraPlayer}=await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
   const p=Object.create(ElfuraPlayer.prototype);
   p.failedSourceIds=new Set();p.failedFingerprints=new Set();p.currentSource=null;p.desiredAudioLang=null;p.currentAudio=null;p.emit=()=>{};

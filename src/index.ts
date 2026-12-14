@@ -9,6 +9,7 @@
  */
 
 import './ui/styles.css';
+import '@fontsource/fredoka/500.css';
 import { ElfuraPlayer, type ElfuraPlayerOptions } from './core/player';
 import { PlayerUI } from './ui/controls';
 import { schemaDocs } from './core/config';

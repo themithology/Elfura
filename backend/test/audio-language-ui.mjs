@@ -75,7 +75,7 @@ assert.deepEqual(manifestTracks.map(({kind,lang,label})=>({kind,lang,label})),[
 
 // Exercise the player's actual getAudioTracks() list with distinct `primary`
 // and `sources[]` objects, as they are after JSON decoding from the API.
-const playerBundle=await build({entryPoints:['src/core/player.ts'],bundle:true,platform:'node',format:'esm',write:false,external:['hls.js','dashjs']});
+const playerBundle=await build({entryPoints:['src/core/player.ts'],bundle:true,platform:'node',format:'esm',write:false,external:['hls.js','dashjs','@jellyfin/libass-wasm']});
 const {ElfuraPlayer}=await import(`data:text/javascript;base64,${Buffer.from(playerBundle.outputFiles[0].text).toString('base64')}`);
 const primary={id:'fixture-multi:1',sourceId:'fixture-multi',label:'Manifest Multi-Audio',type:'hls',url:'https://fixture.test/multi.m3u8',quality:'auto',fingerprint:'manifest-fp',audioTracks:[],subtitles:[]};
 const listedSource={...primary};

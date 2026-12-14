@@ -1,9 +1,10 @@
 /**
  * Elfura Player — Cue parsing
  * ===========================
- * WebVTT, SubRip (.srt) and a useful subset of SSA/ASS, normalised to one Cue
- * shape. Supported inline font tags and basic emphasis are represented as
- * safe styling data, not injected as HTML.
+ * WebVTT and SubRip (.srt) are normalised to the player's Cue shape. ASS/SSA
+ * playback is handled by the libass-backed renderer; the lightweight ASS cue
+ * extraction below is only for diagnostics and must not be used as a renderer.
+ * Inline markup is always represented as safe styling data, never injected HTML.
  */
 
 export interface CueSpan {
@@ -131,12 +132,8 @@ export function parseInline(raw: string): CueSpan[] {
     buf = '';
   };
 
-  // One pass over every construct that changes state, in source order:
-  //   {\b1} {\i1} {\u1}   SSA toggles ({\b0} etc. turn them off, {\b700} is on)
-  //   <b> </b> <i> </i> <u> </u>   WebVTT inline tags
-  //   <font face="..." size="..." color="...">   legacy subtitle styles
-  //   \N \n   hard and soft line breaks
-  // ASS positioning, colours and karaoke remain outside this simple renderer.
+  // One pass over supported markup, in source order. ASS playback itself goes
+  // through libass; this extractor deliberately does not approximate ASS tags.
   const TOKEN =
     /\{([^}]*)\}|<(\/?)([biu])\s*>|\\([Nn])|<\s*(\/?)font(?=\s|\/?>)((?:"[^"]*"|'[^']*'|[^'">])*)>|<\s*\/?\s*(?:lang|c|v|ruby|rt)[^>]*>/gi;
   let last = 0;

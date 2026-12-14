@@ -28,7 +28,7 @@ const playerBundle = (await build({
   platform: 'browser',
   format: 'esm',
   target: 'es2022',
-  external: ['hls.js', 'dashjs'],
+  external: ['hls.js', 'dashjs', '@jellyfin/libass-wasm'],
   write: false,
 })).outputFiles[0].text;
 const hlsModule = readFileSync('node_modules/hls.js/dist/hls.mjs');

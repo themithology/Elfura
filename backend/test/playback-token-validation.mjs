@@ -238,7 +238,7 @@ try {
     platform: 'node',
     format: 'esm',
     write: false,
-    external: ['hls.js', 'dashjs'],
+    external: ['hls.js', 'dashjs', '@jellyfin/libass-wasm'],
   });
   const { ElfuraPlayer } = await import(
     `data:text/javascript;base64,${Buffer.from(bundledPlayer.outputFiles[0].text).toString('base64')}`,

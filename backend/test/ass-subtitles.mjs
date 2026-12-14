@@ -1,22 +1,16 @@
-// ASS / SSA subtitle support, and the default look.
-//
-// ASS was advertised but broken in two independent ways, both found by parsing a
-// real file rather than by reading the code:
-//
-//   1. a valid .ass produced ZERO cues. The parser took the first `Format:` line
-//      it saw anywhere - which is in the style block - and then, having one,
-//      ignored the Events block's own `Format:` too. Every Dialogue line was
-//      parsed against the wrong field list and discarded, so the track silently
-//      never appeared.
-//   2. even once parsed, {\b1} {\i1} were stripped without being applied, so
-//      emphasis was lost. The comment above parseInline claimed support.
-//
-// Also pins the default style to the broadcast/anime look: bold white text with
-// a crisp black stroke and no box.
+// Lightweight parsing regressions for VTT/SRT and the legacy ASS text helper.
+// These parser assertions do NOT establish ASS playback compatibility: the
+// browser regression in ass-subtitles-browser.mjs exercises libass raster output.
+// Also pins the requested Fredoka Medium default look and style migration.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseCues, detectFormat, parseInline } from '../../src/subs/parser.ts';
-import { DEFAULT_SUB_STYLE, mergeStyle } from '../../src/subs/style.ts';
+import {
+  DEFAULT_SUB_STYLE,
+  clearStoredStyle,
+  loadStoredStyle,
+  mergeStyle,
+} from '../../src/subs/style.ts';
 
 // ---- detection ------------------------------------------------------------
 const assFile = `[Script Info]
@@ -141,8 +135,8 @@ assert.equal(taggedAss.cues[0].spans[0].fontSize, 24);
 // Bold white text, crisp black stroke, no box: the broadcast/anime style the
 // operator asked for, and what a well-authored ASS file looks like.
 assert.equal(DEFAULT_SUB_STYLE.color, '#ffffff', 'pure white fill');
-assert.match(DEFAULT_SUB_STYLE.fontFamily, /Trebuchet MS/, 'the reference is set in Trebuchet MS');
-assert.equal(DEFAULT_SUB_STYLE.fontWeight, 700, 'Trebuchet MS Bold');
+assert.match(DEFAULT_SUB_STYLE.fontFamily, /Fredoka/, 'the default typeface is Fredoka');
+assert.equal(DEFAULT_SUB_STYLE.fontWeight, 500, 'Fredoka Medium is the default weight');
 assert.equal(DEFAULT_SUB_STYLE.outline, true, 'the stroke is what makes it readable on bright frames');
 assert.equal(DEFAULT_SUB_STYLE.outlineColor, '#000000', 'uniform black border');
 assert.ok(DEFAULT_SUB_STYLE.outlineWidth >= 2, 'a thick stroke, not a hairline');
@@ -194,11 +188,55 @@ const merged = mergeStyle(DEFAULT_SUB_STYLE, { outlineWidth: 6 });
 assert.equal(merged.style.outlineWidth, 6, 'the stroke may be set thick');
 assert.deepEqual(merged.issues, [], 'a stroke of 6 is in range, not clamped');
 
-// A saved style is merged OVER the defaults, so a style stored under an old key
-// would pin every value and the new defaults would never reach the viewer. The
-// store version is what makes a revised look land once.
+// Migrate v2 records: untouched old defaults move to Fredoka Medium while
+// customized properties are retained and the migrated record is written as v3.
+const priorStorage = globalThis.localStorage;
+const styleStore = new Map();
+globalThis.localStorage = {
+  getItem: (key) => styleStore.get(key) ?? null,
+  setItem: (key, value) => styleStore.set(key, String(value)),
+  removeItem: (key) => styleStore.delete(key),
+};
+try {
+  const previousFont = '"Trebuchet MS", "Trebuchet", Tahoma, "Segoe UI", Arial, Helvetica, system-ui, sans-serif';
+  styleStore.set('elfura:subtitle-style:v2', JSON.stringify({
+    ...DEFAULT_SUB_STYLE,
+    fontFamily: previousFont,
+    fontWeight: 700,
+    color: '#3366cc',
+    fontSizePct: 165,
+    verticalPct: 12,
+  }));
+  const migratedDefaults = loadStoredStyle();
+  assert.equal(migratedDefaults?.fontFamily, DEFAULT_SUB_STYLE.fontFamily);
+  assert.equal(migratedDefaults?.fontWeight, 500);
+  assert.equal(migratedDefaults?.color, '#3366cc');
+  assert.equal(migratedDefaults?.fontSizePct, 165);
+  assert.equal(migratedDefaults?.verticalPct, 12);
+  assert.deepEqual(JSON.parse(styleStore.get('elfura:subtitle-style:v3')), migratedDefaults);
+
+  styleStore.delete('elfura:subtitle-style:v3');
+  styleStore.set('elfura:subtitle-style:v2', JSON.stringify({
+    ...DEFAULT_SUB_STYLE,
+    fontFamily: 'Georgia, "Times New Roman", serif',
+    fontWeight: 400,
+    outlineWidth: 4,
+  }));
+  const migratedCustom = loadStoredStyle();
+  assert.equal(migratedCustom?.fontFamily, 'Georgia, "Times New Roman", serif', 'an explicit old custom font survives');
+  assert.equal(migratedCustom?.fontWeight, 400, 'an explicitly changed weight survives');
+  assert.equal(migratedCustom?.outlineWidth, 4);
+  clearStoredStyle();
+  assert.equal(styleStore.has('elfura:subtitle-style:v3'), false);
+  assert.equal(styleStore.has('elfura:subtitle-style:v2'), false);
+} finally {
+  if (priorStorage === undefined) delete globalThis.localStorage;
+  else globalThis.localStorage = priorStorage;
+}
+
 const source = readFileSync(new URL('../../src/subs/style.ts', import.meta.url), 'utf8');
-assert.match(source, /elfura:subtitle-style:v2/, 'a revised default needs a new store key');
-assert.match(source, /LEGACY_STORE_KEY/, 'the previous key is still cleared with it');
+assert.match(source, /elfura:subtitle-style:v3/, 'a revised default needs a new store key');
+assert.match(source, /PREVIOUS_STORE_KEY/, 'the previous key is migrated instead of discarded');
+assert.match(source, /LEGACY_STORE_KEY/, 'the v1 ancestor is still cleared on reset');
 
 console.log('ass subtitles: ok');

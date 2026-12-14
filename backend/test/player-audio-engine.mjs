@@ -11,7 +11,7 @@ const buildModule = async (entry) => {
     platform: 'node',
     format: 'esm',
     write: false,
-    external: ['hls.js', 'dashjs'],
+    external: ['hls.js', 'dashjs', '@jellyfin/libass-wasm'],
   });
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 };

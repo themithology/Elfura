@@ -22,6 +22,17 @@ const nodeCount=topology==='split'?4:1;
 assert(Number.isSafeInteger(viewerCount)&&viewerCount>=150&&viewerCount<=5000,
  'ELFURA_PRESSURE_VIEWERS must be an integer from 150 to 5000');
 const timings={initial:[],late:[],retry:[]};
+const multiQualityMaster=[
+ '#EXTM3U',
+ '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="en",NAME="English",DEFAULT=YES,URI="audio-en.m3u8"',
+ '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",LANGUAGE="hi",NAME="Hindi",URI="audio-hi.m3u8"',
+ '#EXT-X-STREAM-INF:BANDWIDTH=700000,RESOLUTION=1280x720,AUDIO="aud"',
+ 'video-720.m3u8',
+ '#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1920x1080,AUDIO="aud"',
+ 'video-1080.m3u8',
+].join('\n');
+const mediaPlaylist='#EXTM3U\n#EXTINF:300,\nsegment.ts\n#EXT-X-ENDLIST\n';
+let qualityMasterReads=0;
 const percentile=(values,p)=>{
  const sorted=[...values].sort((a,b)=>a-b);
  return Math.round(sorted[Math.min(sorted.length-1,Math.ceil(p*sorted.length)-1)]||0);
@@ -31,8 +42,18 @@ const keep=setInterval(()=>{},1000);
 async function listen(server){servers.push(server);await new Promise(r=>server.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${server.address().port}`;}
 process.env.ROXY_DATA_DIR=tmp;process.env.ELFURA_SECRET=secret;process.env.ELFURA_RESOLVER_TOKEN=secret;
 process.env.ELFURA_SELF_TEST='0';process.env.REQUIRE_PLAYBACK_TOKEN='0';process.env.ALLOWED_ORIGINS='*';
-globalThis.fetch=async (input,init)=>String(input).startsWith('https://load-cdn.example/')
- ? new Response(new Uint8Array(2048),{status:206,headers:{'content-type':'video/mp4'}}) : original(input,init);
+globalThis.fetch=async (input,init)=>{
+ const url=new URL(String(input));
+ if(url.hostname!=='load-cdn.example')return original(input,init);
+ await wait(40); // keep enough upstream probes in flight to exercise the process-wide gate
+ if(url.pathname.endsWith('/adaptive.m3u8')) {
+  qualityMasterReads++;
+  return new Response(multiQualityMaster,{headers:{'content-type':'application/vnd.apple.mpegurl'}});
+ }
+ if(url.pathname.endsWith('.m3u8'))
+  return new Response(mediaPlaylist,{headers:{'content-type':'application/vnd.apple.mpegurl'}});
+ return new Response(new Uint8Array(2048),{status:206,headers:{'content-type':'video/mp4'}});
+};
 try {
  const cfg=loadBackendConfig({ELFURA_SECRET:secret,TMDB_API_KEY:'',OPENSUBTITLES_ENABLED:'0'});
  if (topology==='single') {
@@ -57,7 +78,15 @@ try {
    // arrive; otherwise a fast fixture can finish before later sockets are
    // accepted and this tests cache behavior instead of coalescing.
    if(['fixture-fast-1','fixture-fast-2','fixture-fast-3'].includes(id))await wait(700);
-   if(ms)await wait(q.tmdbId==='88888'?4500:ms);if(q.tmdbId==='88888' && id!=='fixture-slow-late')return {candidates:[]};if(id==='fixture-retry')await wait(400);if(id==='fixture-retry' && discoveries[n].get(k)===1)return {candidates:[]};return {candidates:[{key:k,url:`https://load-cdn.example/${k}.mp4`,type:'mp4',quality:'auto',rank:0}]};
+   if(ms)await wait(q.tmdbId==='88888'?4500:ms);
+   if(q.tmdbId==='88888' && id!=='fixture-slow-late')return {candidates:[]};
+   if(id==='fixture-retry')await wait(400);
+   if(id==='fixture-retry' && discoveries[n].get(k)===1)return {candidates:[]};
+   const candidates=[{key:k,url:`https://load-cdn.example/${k}.mp4`,type:'mp4',quality:'auto',rank:0}];
+   if(id==='fixture-fast-1')candidates.push({
+    key:`${k}-adaptive`,url:`https://load-cdn.example/${q.tmdbId}/adaptive.m3u8`,type:'hls',quality:'auto',rank:0,
+   });
+   return {candidates};
   }});
   registry.adapters=[makeAdapter('fixture-fast-1',0),makeAdapter('fixture-fast-2',0),makeAdapter('fixture-fast-3',0),makeAdapter('fixture-retry',0),makeAdapter('fixture-slow-late',3600)];
   const resolve=registry.resolvePlayback.bind(registry);
@@ -95,24 +124,36 @@ try {
  }
  const started=Date.now();const cpuStarted=process.cpuUsage();const first=await Promise.all(titles.map((_,i)=>get(i)));
  assert(first.every(x=>x.sources.some(s=>s.sourceId==='fixture-fast-1')&&x.pendingSources.includes('fixture-slow-late')));
+ const hasMeasuredAdaptiveOption=body=>body.sources.some(option=>option.sourceId==='fixture-fast-1'&&
+  option.type==='hls'&&Array.isArray(option.qualityLadder)&&option.qualityLadder.length>1&&
+  option.multiAudio===true&&option.availableAudioLangs?.includes('en')&&option.availableAudioLangs?.includes('hi'));
+ assert(first.every(hasMeasuredAdaptiveOption),'every pressured first response keeps measured Hindi/English audio and a real multi-quality HLS option');
+ const adaptivePrimary=first[0].primary;
+ assert.equal(adaptivePrimary.sourceId,'fixture-fast-1','measured adaptive playback leads first-play selection under pressure');
+ assert.deepEqual(adaptivePrimary.qualityLadder,[1080,720],'quality choices come from two actual HLS renditions');
+ assert.deepEqual(adaptivePrimary.availableAudioLangs,['en','hi'],'language recovery comes from the HLS audio renditions');
+ assert(qualityMasterReads>=uniqueTitleCount+1,'adaptive manifests were measured across the distinct pressured titles');
  if(topology==='split') {
   assert.deepEqual(scans.map(s=>s.filter(r=>!r.late).length),[13,13,13,13],'the shared title coalesces to one computation per node');
   const workload=await Promise.all(nodes.map(async url=>(await original(url+'/resolver/api/workload',{headers:{'x-elfura-resolver-token':secret}})).json()));
   assert.equal(workload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),viewerCount,'every viewer request reaches the resolver pool');
   assert(workload.every(x=>x.playback.started+x.playback.shared>=Math.floor(viewerCount/5)),'all 4 nodes share the load');
  } else {
-  assert.equal(scans.reduce((sum,rows)=>sum+rows.filter(r=>!r.late).length,0),viewerCount,'every viewer entered in-process playback resolution');
+  const initialResolves=scans.reduce((sum,rows)=>sum+rows.filter(r=>!r.late).length,0);
+  assert(initialResolves>=uniqueTitleCount+1&&initialResolves<viewerCount,'same-title viewers share active local resolution; late arrivals reuse the retained title wave');
   assert.equal(new Set(scans.flatMap(rows=>rows.filter(r=>!r.late).map(r=>r.title))).size,uniqueTitleCount+1,'48 unique titles plus the shared title reached resolution');
-  assert.equal(discoveries[0].get('fixture-fast-1:90000') > 0, true, 'the shared title reached discovery');
+  assert.equal(discoveries[0].get('fixture-fast-1:90000'),1,'the shared title reuses completed source discovery within its wave');
  }
  await wait(3800);
  const late=await Promise.all(titles.map((_,i)=>get(i,true)));
- assert(late.every(x=>x.sources.some(s=>s.sourceId==='fixture-slow-late')),'every viewer receives its second wave');
+ assert(late.every(x=>x.sources.some(s=>s.sourceId==='fixture-slow-late')&&hasMeasuredAdaptiveOption(x)),
+  'late waves add slower sources without losing measured multi-quality language options');
  if(topology==='split') {
   const lateWorkload=await Promise.all(nodes.map(async url=>(await original(url+'/resolver/api/workload',{headers:{'x-elfura-resolver-token':secret}})).json()));
   assert.equal(lateWorkload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),2*viewerCount,'late requests still reach the discovery owner');
  } else {
-  assert.equal(scans.reduce((sum,rows)=>sum+rows.filter(r=>r.late).length,0),viewerCount,'every viewer entered the late wave');
+  const lateResolves=scans.reduce((sum,rows)=>sum+rows.filter(r=>r.late).length,0);
+  assert(lateResolves>=uniqueTitleCount+1&&lateResolves<=viewerCount,'late-wave work remains bounded by actual viewer requests');
   assert.equal(new Set(scans.flatMap(rows=>rows.filter(r=>r.late).map(r=>r.title))).size,uniqueTitleCount+1,'late-wave requests still cover 48 unique titles plus the shared title');
  }
  for(let n=0;n<nodeCount;n++)assert.equal(discoveries[n].get('fixture-slow-late:90000'),1,'same-title concurrent discoveries coalesce per process');
@@ -137,7 +178,7 @@ try {
  const cpuCores=Math.round(((cpu.user+cpu.system)/(elapsedMs*1000))*100)/100;
  const rssMiB=Math.round(process.memoryUsage().rss/(1024*1024));
  const fastSharedDiscoveries=discoveries.reduce((sum,map)=>sum+(map.get('fixture-fast-1:90000')??0),0);
- console.log(`wave pressure: topology=${topology}, viewers=${viewerCount}, unique=${uniqueTitleCount}, shared=${viewerCount-uniqueTitleCount}, processes=${topology==='single'?1:4+1}, elapsedMs=${elapsedMs}, cpuCores=${cpuCores}, rssMiB=${rssMiB}, fastSharedDiscoveries=${fastSharedDiscoveries}, initial=${JSON.stringify(summarize(timings.initial))}, late=${JSON.stringify(summarize(timings.late))}, retry=${JSON.stringify(summarize(timings.retry))}`);
+ console.log(`wave pressure: topology=${topology}, viewers=${viewerCount}, unique=${uniqueTitleCount}, shared=${viewerCount-uniqueTitleCount}, processes=${topology==='single'?1:4+1}, elapsedMs=${elapsedMs}, cpuCores=${cpuCores}, rssMiB=${rssMiB}, fastSharedDiscoveries=${fastSharedDiscoveries}, adaptiveManifests=${qualityMasterReads}, initial=${JSON.stringify(summarize(timings.initial))}, late=${JSON.stringify(summarize(timings.late))}, retry=${JSON.stringify(summarize(timings.retry))}`);
 } finally {
  for(const server of servers.reverse()){server.closeAllConnections();await new Promise(r=>server.close(r));}
  globalThis.fetch=original;clearInterval(keep);rmSync(tmp,{recursive:true,force:true});

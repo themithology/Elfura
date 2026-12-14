@@ -27,9 +27,13 @@ import type { RawStreamCandidate } from './types.js';
 import { PolicyCache } from '../memory-policy.js';
 import { ProbeGate } from './probe-gate.js';
 
-// Per-request worker pools used to multiply by the number of viewers. Bound
-// actual simultaneous upstream probes across all resolves in this process.
-const probeGate = new ProbeGate(40);
+// Keep each title's burst bounded, but enforce the true process-wide ceiling in
+// one place. ProbeGate rotates queued work between resolve batches under load.
+const MAX_PROBES_PER_BATCH = 20;
+const PROCESS_PROBE_LIMIT = 40;
+const PROBE_QUEUE_TIMEOUT_MS = 3_000;
+const PROBE_NETWORK_TIMEOUT_MS = 3_000;
+const probeGate = new ProbeGate(PROCESS_PROBE_LIMIT);
 export function livenessWorkload(): { active: number; waiting: number; limit: number } { return probeGate.snapshot(); }
 
 const DEFAULT_PROBE_UA =
@@ -439,7 +443,8 @@ function awaitProbe(task: Promise<LivenessProbeOutcome>, signal?: AbortSignal): 
 
 async function runSingleProbe(
   cand: Pick<RawStreamCandidate, 'url' | 'type' | 'headers' | 'probeMp4Audio' | 'restrictedOrigin' | 'fallbackReferer'>,
-  outerSignal?: AbortSignal,
+  outerSignal: AbortSignal | undefined,
+  batchId: symbol,
 ): Promise<LivenessProbeOutcome> {
   if (!isSafeUpstreamUrl(cand.url) || (cand.restrictedOrigin && (!matchesRestrictedOrigin(cand.url, cand.restrictedOrigin) || cand.type !== 'hls'))) {
     return { alive: false, confirmedDead: true };
@@ -453,16 +458,17 @@ async function runSingleProbe(
   if (inflight) return awaitProbe(inflight, outerSignal);
 
   const task = (async (): Promise<LivenessProbeOutcome> => {
-    const t0 = performance.now();
-    const elapsed = () => Math.max(1, Math.round(performance.now() - t0));
     // A caller can stop waiting at its startup deadline without cancelling the
-    // shared 3s network probe. Successful late results warm the liveness cache
-    // for background recovery; no new request extends initial playback.
-    const sig = AbortSignal.timeout(3000);
-    const release = await probeGate.acquire(sig);
-    // A saturated queue or expired budget is uncertain, never proof of death.
+    // shared probe. Queue admission and upstream I/O get separate bounded windows:
+    // waiting behind other titles must not consume this candidate's network time.
+    const queueSignal = AbortSignal.timeout(PROBE_QUEUE_TIMEOUT_MS);
+    const release = await probeGate.acquire(queueSignal, batchId);
+    // A saturated queue or expired admission window is uncertain, never proof of death.
     if (!release) return { alive: false, confirmedDead: false };
 
+    const t0 = performance.now();
+    const elapsed = () => Math.max(1, Math.round(performance.now() - t0));
+    const sig = AbortSignal.timeout(PROBE_NETWORK_TIMEOUT_MS);
     try {
       if (cand.type === 'mp4') {
         let mp4Headers: Record<string, string> = {
@@ -864,7 +870,8 @@ export async function verifyAndFilterCandidatesDetailed(
 
   const outcomes = new Map<string, LivenessProbeOutcome>();
   const entries = [...uniqueTargets.entries()].sort((a, b) => a[1].priority - b[1].priority);
-  const concurrency = Math.min(20, entries.length);
+  const batchId = Symbol('liveness-probe-batch');
+  const concurrency = Math.min(MAX_PROBES_PER_BATCH, entries.length);
   let cursor = 0;
 
   await Promise.all(
@@ -872,7 +879,7 @@ export async function verifyAndFilterCandidatesDetailed(
       while (cursor < entries.length && !budgetSig.aborted) {
         const idx = cursor++;
         const [k, target] = entries[idx];
-        const res = await runSingleProbe(target, budgetSig);
+        const res = await runSingleProbe(target, budgetSig, batchId);
         outcomes.set(k, res);
       }
     }),

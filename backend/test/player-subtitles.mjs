@@ -10,7 +10,7 @@ const buildModule = async (entry) => {
     platform: 'node',
     format: 'esm',
     write: false,
-    external: ['hls.js', 'dashjs'],
+    external: ['hls.js', 'dashjs', '@jellyfin/libass-wasm'],
   });
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 };
@@ -36,15 +36,41 @@ function makePlayer(tracks) {
     cues: [],
     setEnabled(value) { this.enabled = value; },
     setCues(value) { this.cues = [...value]; },
+    setStyle(patch) { this.style = { ...this.style, ...patch }; },
+    refresh() {},
+  };
+  const assRenderer = {
+    content: null,
+    clearCount: 0,
+    timeOffset: 0,
+    async setTrack(content, isCurrent) {
+      if (!isCurrent()) return false;
+      this.content = content;
+      return true;
+    },
+    async clear() { this.content = null; this.clearCount++; },
+    setTimeOffset(value) { this.timeOffset = value; },
   };
   const player = Object.create(ElfuraPlayer.prototype);
   Object.assign(player, {
     subtitleTracks: tracks,
     currentSubtitle: null,
     subtitleRequestSeq: 0,
+    subtitlePreferredLang: null,
+    subtitleExplicitlyOff: false,
+    subtitleManualTrackId: null,
+    subtitleManualSourceKey: null,
+    subtitleSourceKey: null,
+    subtitleMatchSeq: 0,
+    subtitleDurationLoadSeq: -1,
+    subtitleDurationSec: null,
+    subtitleTimelineEndByUrl: new Map(),
+    subtitleTimelinePendingByUrl: new Map(),
+    engineLoadSeq: 0,
     cues: [],
     renderer,
-    input: { config: { subtitles: true } },
+    assRenderer,
+    input: { config: { subtitles: true, persistSubs: false } },
     hls: null,
     destroyed: false,
     emittedEvents: events,
@@ -84,6 +110,30 @@ try {
     assert.deepEqual(player.emittedEvents.filter((event) => event.name === 'subtitleError').map((event) => event.data), [
       { code: 'subtitle-load-failed', lang: 'hi', message: 'Subtitle request failed (HTTP 503)' },
     ]);
+  }
+
+  // ASS must reach libass as the original script. A nonempty partial parser cue
+  // list is not used as a substitute for styles, positioning, transforms, or
+  // karaoke; the DOM cue renderer stays empty for this track.
+  {
+    const track = { id: 'external:ja:0', lang: 'ja', label: 'Japanese ASS', kind: 'external', url: 'https://player.example/subs/episode.ass' };
+    const player = makePlayer([track]);
+    const script = `[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Fredoka,36,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2,1,2,30,30,24,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.50,0:00:03.00,Default,,0,0,0,,{\\an7\\pos(80,80)\\t(0,500,\\fscx120)}Positioned and transformed\n`;
+    globalThis.fetch = async () => response(script);
+
+    assert.equal(await player.setSubtitle(track.id), true);
+    assert.equal(player.assRenderer.content, script, 'the complete ASS script reaches the renderer intact');
+    assert.equal(player.cues.length, 0, 'ASS is not flattened into partial DOM cues');
+    assert.equal(player.renderer.cues.length, 0, 'the generic renderer cannot paint a second, lossy version');
+    player.setSubtitleStyle({ fontFamily: 'Georgia, serif' });
+    assert.equal(player.renderer.style.fontFamily, 'Georgia, serif', 'the VTT/SRT style control still updates the DOM renderer');
+    assert.equal(player.assRenderer.content, script, 'user style changes never rewrite or flatten the ASS script');
+    player.setSubtitleOffset(1.25);
+    assert.equal(player.assRenderer.timeOffset, -1.25, 'ASS uses the same offset direction as VTT/SRT');
+
+    assert.equal(await player.setSubtitle(null), true);
+    assert.equal(player.assRenderer.content, null, 'turning subtitles off disposes the ASS track');
+    assert.equal(player.renderer.enabled, false);
   }
 
   // Sidecar tracks can be HLS WebVTT media playlists. Resolve relative segment

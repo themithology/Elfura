@@ -408,7 +408,7 @@ export const PARAM_SCHEMA: readonly ParamSpec[] = [
     aliases: ['subtitle', 'subtitlesrc', 'vtt'],
     type: 'pairlist',
     group: 'subtitles',
-    desc: 'External subtitle tracks as `lang:URL` pairs. WebVTT, SRT and ASS/SSA are all parsed client-side.',
+    desc: 'External subtitle tracks as `lang:URL` pairs. WebVTT/SRT use the cue renderer; ASS/SSA is rendered with libass.',
     example: 'en:https://cdn/en.vtt,hi:https://cdn/hi.srt',
   },
   {

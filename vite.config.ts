@@ -3,6 +3,7 @@ import { defineConfig, loadEnv } from 'vite';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   const backendPort = env.SERVER_PORT || env.PORT || '8787';
+  const vitePort = Number(env.ELFURA_VITE_TEST_PORT) || 5173;
 
   return {
     root: '.',
@@ -26,7 +27,7 @@ export default defineConfig(({ mode }) => {
     server: {
       // Bound to all interfaces so the Arena live preview proxy can reach it.
       host: '0.0.0.0',
-      port: 5173,
+      port: vitePort,
       strictPort: false,
       // The preview is served from https://{port}-{sandbox}.e2b.app — accept any host.
       allowedHosts: true,

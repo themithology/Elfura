@@ -3147,9 +3147,11 @@ export class PlayerUI {
     const initialPercent = ((curOffset + 30) / 60) * 100;
     syncRange.style.background = `linear-gradient(90deg, #fff 0%, #fff ${initialPercent}%, rgba(255,255,255,.2) ${initialPercent}%, rgba(255,255,255,.2) 100%)`;
     syncRange.setAttribute('aria-valuetext', fmtOffset(curOffset));
+    const syncHelp = el('p', 'elf-subtitle-sync-help',
+      'If several versions are available, Elfura compares their final cue times with the stream duration and checks again whenever the source changes.');
     const syncActions = el('div', 'elf-subtitle-sync-actions');
     syncActions.appendChild(resetButton);
-    syncCard.append(syncHead, syncRange, syncActions);
+    syncCard.append(syncHead, syncRange, syncHelp, syncActions);
     syncSection.appendChild(syncCard);
     this.panelBody.appendChild(syncSection);
   }

@@ -696,12 +696,30 @@ export class SourceRegistry {
             });
             this.lateResponseStats.misses += 1;
         };
-        if (lateOnly && currentWave) {
+        if (currentWave) {
             activeAdapters.forEach((adapter, idx) => {
                 const hit = currentWave.entries.get(adapter.id);
-                if (hit)
-                    slots[idx] = { adapter, result: hit.result };
+                if (!hit || (!lateOnly && (this.inFlight.has(cacheKeys[idx]) || hit.result.candidates.length === 0)))
+                    return;
+                // Reuse completed nonempty discovery from the active title wave
+                // when a same-title request arrives after that adapter has finished.
+                // Empty results are deliberately rechecked; partial callbacks are
+                // still joined through `inFlight` above.
+                slots[idx] = { adapter, result: hit.result };
+                if (!lateOnly) {
+                    doneCount++;
+                    if (isAnimeLane(adapter)) animePendingCount--;
+                    if (hit.result.candidates.length > 0) firstWithCandidatesDone = true;
+                }
             });
+            if (!lateOnly && animePendingCount === 0)
+                settleAnimeTasks();
+            // A reused playable result still gets the normal first-wave join for
+            // sources that have not finished yet; it is not a reason to skip them.
+            if (!lateOnly && firstWithCandidatesDone && doneCount < activeAdapters.length) {
+                const grace = Math.max(EARLY_GRACE_MS, firstWaveJoinMs - (Date.now() - resolveStartedAt));
+                lagTimer = setTimeout(() => earlyRelease?.(), grace);
+            }
         }
         // One shared retry for adapters that explicitly finished empty. This is
         // asynchronous and coalesced per title/source, not N rediscovery requests
@@ -722,6 +740,8 @@ export class SourceRegistry {
             });
         }
         const adapterTasks = lateOnly ? [] : activeAdapters.map(async (adapter, idx) => {
+            if (slots[idx])
+                return;
             const cacheKey = cacheKeys[idx];
             const startedAt = Date.now();
             let origin = 'fresh';

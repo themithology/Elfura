@@ -5,6 +5,7 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
+const fredokaWoff2 = await readFile('node_modules/@fontsource/fredoka/files/fredoka-latin-500-normal.woff2');
 const built = await build({
   stdin: {
     contents: `import {SubtitleRenderer} from './src/subs/renderer.ts';
@@ -18,7 +19,9 @@ const browser = await chromium.launch({executablePath: await chromiumBinary.exec
 try {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
   await page.setContent('<div id="host" style="position:relative;width:1280px;height:720px"></div>');
+  await page.addStyleTag({content: `@font-face{font-family:Fredoka;font-style:normal;font-weight:500;font-display:swap;src:url(data:font/woff2;base64,${fredokaWoff2.toString('base64')}) format('woff2')}`});
   await page.addStyleTag({content: await readFile('src/ui/styles.css', 'utf8')});
+  await page.evaluate(() => document.fonts.load('500 30px Fredoka'));
   await page.addScriptTag({content: built.outputFiles[0].text});
   await page.evaluate(() => {
     const {SubtitleRenderer, parseCues} = window.subtitleTest;
@@ -30,13 +33,19 @@ try {
   const style = await page.evaluate(() => {
     const spans = [...document.querySelectorAll('.elf-sub-span')];
     const styled = getComputedStyle(spans[0]);
+    const fallback = getComputedStyle(document.querySelector('.elf-sub-cue'));
     return {text: document.querySelector('.elf-sub-cue').textContent, font: styled.fontFamily,
+      fallbackFont: fallback.fontFamily, fallbackWeight: fallback.fontWeight,
+      fontLoaded: document.fonts.check('500 30px Fredoka'),
       size: parseFloat(styled.fontSize), color: styled.color, count: spans.length,
       imgCount: document.querySelectorAll('.elf-sub-cue img').length};
   });
   assert.equal(style.text, 'Mother?! plain <img src=x>');
   assert.equal(style.imgCount, 0, 'subtitle content is text, not executable HTML');
-  assert.match(style.font, /Trebuchet MS/);
+  assert.match(style.font, /Trebuchet MS/, 'tagged custom fonts remain supported');
+  assert.match(style.fallbackFont, /Fredoka/, 'unstyled VTT/SRT text uses the Fredoka default');
+  assert.equal(style.fallbackWeight, '500', 'the default is Fredoka Medium');
+  assert.equal(style.fontLoaded, true, 'the bundled Fredoka font is actually available to the browser');
   assert.ok(Math.abs(style.size - 30) < 0.1, `tagged size scales with default control: ${style.size}`);
   assert.equal(style.color, 'rgb(255, 136, 0)');
   assert.ok(style.count >= 2, 'font styling does not leak onto the following text');

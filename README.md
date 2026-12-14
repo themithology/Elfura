@@ -158,8 +158,13 @@ Both surface as one unified `AudioTrack[]`. Rules:
 ## 3. Subtitle customisation
 
 Native `<track>::cue` cannot express per-property opacity, free positioning or
-font control, and differs per browser — so the player parses **VTT, SRT and
-SSA/ASS itself** (`subs/parser.ts`) and paints a DOM overlay (`subs/renderer.ts`).
+font control, and differs per browser. **VTT/SRT** are parsed into safe cues and
+painted by the DOM overlay (`subs/parser.ts`, `subs/renderer.ts`). **SSA/ASS is
+passed intact to the libass WebAssembly worker**, which renders its authored
+styles, positioning, movement/fades, drawings, karaoke and timing to a canvas.
+ASS is not flattened through the partial cue parser. Fredoka Medium is bundled
+for the player default and libass's missing-font fallback. The single-threaded
+worker supports ordinary cross-origin embeds without COOP/COEP headers.
 
 Everything below is a key in `SubtitleStyle`, settable via the style panel, via
 `?substyle=k:v|k:v`, or via the `setSubtitleStyle` postMessage command:
@@ -168,7 +173,7 @@ Everything below is a key in `SubtitleStyle`, settable via the style panel, via
 |---|---|
 | Colour | text colour, background colour |
 | **Transparency** | **text transparency and background transparency, independently** (0–100%). The UI speaks "transparency"; the model stores opacity, so "transparent box, solid text" is one slider each |
-| Font | family (8 stacks), size (40–220%), weight (Regular→Extra bold), italic, uppercase, letter spacing |
+| Font | family (9 stacks; Fredoka Medium is the bundled default), size (40–220%), weight (Regular→Extra bold), italic, uppercase, letter spacing |
 | Legibility | outline on/off + colour + width; drop shadow on/off + blur |
 | Box | padding, corner radius, max width |
 | **Position** | top/bottom edge, distance from edge (0–45%), left/centre/right align, horizontal nudge (−40…40%) — **plus drag-the-captions-directly-on-the-video**, which writes back to the same sliders so both stay in sync |
@@ -178,11 +183,15 @@ height**, so 100% reads identically in a 480 px embed and in fullscreen.
 
 Persistence: the user's style is saved to `localStorage` and reused across
 titles and embeds on the origin (`persistSubs=1`, default on); a publisher's
-`?substyle=` always overrides the stored value for that embed.
+`?substyle=` always overrides the stored value for that embed. Existing v2
+records migrate their custom colours, sizes, positions and non-default font
+choices; only the untouched Trebuchet/Bold defaults move to Fredoka Medium.
 
 The style panel edits a **live preview renderer** (a real `SubtitleRenderer`
-over a synthetic surface), so every slider is verifiable before it touches the
-video — and the same changes apply to real cues immediately.
+over a synthetic surface). These layout, box, and user-font controls apply to
+DOM-rendered VTT/SRT. ASS keeps its author-defined styles and libass layout;
+Fredoka Medium is the bundled fallback when the script's requested face is
+unavailable.
 
 ## 4. Chrome behaviour (per the reference design)
 

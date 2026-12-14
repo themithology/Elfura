@@ -75,6 +75,8 @@ const OPENSUB_LEGACY_TAG_MAP: Record<string, string> = {
 const BLOCKED_SUB_EXT_RE = /\.(?:sub|idx|sup|mks|zip|rar|7z|txt|smi|sami|mpl)(?:[?#]|$)/i;
 const VALID_SUB_EXT_RE = /\.(?:srt|vtt|ass|ssa)(?:[?#]|$)/i;
 const SDH_HINT_RE = /\b(?:sdh|hi|hearing[\s._-]*impaired|cc)\b/i;
+const MAX_SUBTITLE_VARIANTS_PER_LANGUAGE = 3;
+const MAX_SUBTITLE_TRACKS = 36;
 
 function getCachedSubs(key: string): RawTrackRef[] | null {
   const hit = subRamCache.get(key);
@@ -176,52 +178,74 @@ export async function fetchOpenSubtitlesFallback(
       return [];
     }
 
-    const bestByLang = new Map<string, { score: number; ref: RawTrackRef }>();
+    const variantsByLang = new Map<string, Array<{ score: number; order: number; ref: RawTrackRef }>>();
+    const seenByLang = new Map<string, Set<string>>();
 
-    for (const entry of rawList) {
+    for (let order = 0; order < rawList.length; order++) {
+      const entry = rawList[order];
       if (!isUsableSubtitleEntry(entry)) continue;
       const langNorm = canonicalizeOpenSubLang(entry.lang);
       if (!langNorm) continue;
 
-      const score = scoreSubtitleEntry(entry);
       const url = entry.url!.trim();
+      const seen = seenByLang.get(langNorm.code) ?? new Set<string>();
+      if (seen.has(url)) continue;
+      seen.add(url);
+      seenByLang.set(langNorm.code, seen);
+
+      const score = scoreSubtitleEntry(entry);
       const fn = (entry.subtitleFileName || '').toLowerCase();
       const format: RawTrackRef['format'] =
         fn.endsWith('.vtt') || /\.vtt(?:[?#]|$)/i.test(url)
           ? 'vtt'
-          : fn.endsWith('.ass') || fn.endsWith('.ssa')
+          : fn.endsWith('.ass') || fn.endsWith('.ssa') || /\.(?:ass|ssa)(?:[?#]|$)/i.test(url)
             ? 'ass'
             : 'srt';
-
-      const prev = bestByLang.get(langNorm.code);
-      if (!prev || score > prev.score) {
-        bestByLang.set(langNorm.code, {
-          score,
-          ref: {
-            lang: langNorm.code,
-            label: langNorm.label,
-            url,
-            format,
-            default: langNorm.code === 'en',
-          },
-        });
-      }
+      const variants = variantsByLang.get(langNorm.code) ?? [];
+      variants.push({
+        score,
+        order,
+        ref: { lang: langNorm.code, label: langNorm.label, url, format },
+      });
+      variantsByLang.set(langNorm.code, variants);
     }
 
     const PRIORITY_LANGS = ['en', 'hi', 'es', 'es-419', 'pt-br', 'pt', 'ar', 'fr', 'de', 'ja', 'ko'];
-    const tracks = Array.from(bestByLang.values())
-      .map((v) => v.ref)
-      .sort((a, b) => {
-        const ai = PRIORITY_LANGS.indexOf(a.lang);
-        const bi = PRIORITY_LANGS.indexOf(b.lang);
-        if (ai !== -1 || bi !== -1) {
-          if (ai === -1) return 1;
-          if (bi === -1) return -1;
-          return ai - bi;
-        }
-        return a.label.localeCompare(b.label);
-      })
-      .slice(0, 24);
+    const languageCodes = [...variantsByLang.keys()].sort((a, b) => {
+      const ai = PRIORITY_LANGS.indexOf(a);
+      const bi = PRIORITY_LANGS.indexOf(b);
+      if (ai !== -1 || bi !== -1) {
+        if (ai === -1) return 1;
+        if (bi === -1) return -1;
+        return ai - bi;
+      }
+      return (variantsByLang.get(a)?.[0]?.ref.label ?? a).localeCompare(
+        variantsByLang.get(b)?.[0]?.ref.label ?? b,
+      );
+    });
+    const tracks: RawTrackRef[] = [];
+    for (const lang of languageCodes) {
+      const candidates = (variantsByLang.get(lang) ?? [])
+        .sort((a, b) => b.score - a.score || a.order - b.order);
+      // This feature is for normal SRT/WebVTT alternatives. Preserve the old
+      // single-track fallback for ASS/SSA-only results without adding them to
+      // runtime-based multi-version matching.
+      const normalVariants = candidates.filter(({ ref }) => ref.format === 'srt' || ref.format === 'vtt');
+      const variants = normalVariants.length
+        ? normalVariants.slice(0, MAX_SUBTITLE_VARIANTS_PER_LANGUAGE)
+        : candidates.slice(0, 1);
+      for (const [index, variant] of variants.entries()) {
+        if (tracks.length >= MAX_SUBTITLE_TRACKS) break;
+        tracks.push({
+          ...variant.ref,
+          // Keep alternatives visible as separate, selectable rows without
+          // exposing provider names or raw release metadata to the player.
+          label: index === 0 ? variant.ref.label : `${variant.ref.label} · Alternative ${index + 1}`,
+          default: lang === 'en' && index === 0,
+        });
+      }
+      if (tracks.length >= MAX_SUBTITLE_TRACKS) break;
+    }
 
     setCachedSubs(routeKey, tracks);
     return tracks;

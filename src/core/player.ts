@@ -52,7 +52,8 @@ import {
 } from './audio';
 import { EventBus, PostMessageBridge, type CommandName, type EventName } from './events';
 import { resolveInput, type ElfuraConfig, type ResolvedInput } from './config';
-import { fetchSubtitleText, parseCues, parseTimestamp, type Cue } from '../subs/parser';
+import { detectFormat, fetchSubtitleText, parseCues, parseTimestamp, type Cue, type CueFormat } from '../subs/parser';
+import { AssSubtitleRenderer } from '../subs/ass-renderer';
 import { SubtitleRenderer } from '../subs/renderer';
 import { DEFAULT_SUB_STYLE, saveStoredStyle, type SubtitleStyle } from '../subs/style';
 
@@ -62,6 +63,15 @@ export interface SubtitleTrack {
   lang: string;
   label: string;
   url?: string;
+}
+
+interface LoadedSubtitle {
+  format: CueFormat;
+  cues: Cue[];
+  /** Last timed cue end; used to match a subtitle release to the active stream runtime. */
+  durationSec: number | null;
+  /** Original ASS/SSA script, sent intact to libass rather than flattened to cues. */
+  assContent?: string;
 }
 
 /**
@@ -563,6 +573,7 @@ const LATE_SOURCE_UPGRADE_GRACE_MS = 4_000;
 const LATE_SOURCE_UPGRADE_RETRY_MS = 15_000;
 const MAX_SUBTITLE_PLAYLIST_SEGMENTS = 1_200;
 const MAX_SUBTITLE_PLAYLIST_TEXT_CHARS = 16 * 1024 * 1024;
+const MAX_SUBTITLE_MATCH_CANDIDATES = 8;
 
 function subtitleSegmentOffset(vtt: string, elapsedSec: number): number {
   const mapLine = /X-TIMESTAMP-MAP\s*=\s*([^\r\n]+)/i.exec(vtt)?.[1];
@@ -653,6 +664,19 @@ export class ElfuraPlayer {
   private subtitleOffsetSec = 0;
   /** Invalidates subtitle fetches when a different track, source, or episode wins. */
   private subtitleRequestSeq = 0;
+  /** Match the remembered subtitle language to each newly active stream, not the previous source's runtime. */
+  private subtitlePreferredLang: string | null = null;
+  private subtitleExplicitlyOff = false;
+  private subtitleManualTrackId: string | null = null;
+  private subtitleManualSourceKey: string | null = null;
+  private subtitleSourceKey: string | null = null;
+  private subtitleMatchSeq = 0;
+  private subtitleDurationLoadSeq = -1;
+  private subtitleDurationSec: number | null = null;
+  /** Cached cue end-times survive source changes, while loaded cue bodies do not. */
+  private subtitleTimelineEndByUrl = new Map<string, number | null>();
+  /** Concurrent metadata/duration events share one inspection per subtitle URL. */
+  private subtitleTimelinePendingByUrl = new Map<string, Promise<{ durationSec: number | null; loaded?: LoadedSubtitle }>>();
   private seasonCatalogCache = new Map<number, SeasonCatalogInfo>();
   private nextEpisodeTarget: NextEpisodeTarget | null = null;
   private prewarmedKeyTriggered = '';
@@ -670,6 +694,7 @@ export class ElfuraPlayer {
   } | null = null;
 
   renderer: SubtitleRenderer | null = null;
+  private assRenderer: AssSubtitleRenderer | null = null;
   bridge!: PostMessageBridge;
 
   private fatalCount = 0;
@@ -717,6 +742,8 @@ export class ElfuraPlayer {
   constructor(options: ElfuraPlayerOptions = {}, search = window.location.search) {
     this.input = resolveInput(options, search);
     const cfg = this.input.config;
+    const requestedSubtitleLang = cfg.sublang ? canonLang(cfg.sublang) : 'und';
+    this.subtitlePreferredLang = requestedSubtitleLang === 'und' ? null : requestedSubtitleLang;
 
     this.shell = options.root ?? document.createElement('div');
     this.shell.classList.add('elf-shell');
@@ -747,6 +774,11 @@ export class ElfuraPlayer {
     );
     this.renderer.bindClock(() => this.video.currentTime - this.subtitleOffsetSec, this.video);
     this.renderer.setEnabled(cfg.subtitles !== false);
+    this.assRenderer = new AssSubtitleRenderer({
+      host: this.surface,
+      video: this.video,
+      timeOffset: -this.subtitleOffsetSec,
+    });
 
     this.setupBridge();
     this.bindMediaEvents();
@@ -3234,6 +3266,16 @@ export class ElfuraPlayer {
           : sniff(url)
         : (mappedKind as EngineKind);
 
+    const sourceKey = this.currentSource?.id ?? url;
+    this.subtitleSourceKey = sourceKey;
+    this.subtitleMatchSeq++;
+    this.subtitleDurationLoadSeq = -1;
+    this.subtitleDurationSec = null;
+    // A direct, exact track pick applies only to the source it came from. Keep
+    // its language preference, then match the next source's own subtitle list.
+    this.subtitleManualTrackId = null;
+    this.subtitleManualSourceKey = null;
+
     const loadSeq = ++this.engineLoadSeq;
     this.teardownEngine();
     this.engineKind = engine;
@@ -4125,25 +4167,73 @@ export class ElfuraPlayer {
 
   async setSubtitle(idOrLang: string | null): Promise<boolean> {
     if (idOrLang === null) {
+      this.subtitleExplicitlyOff = true;
+      this.subtitlePreferredLang = null;
+      this.subtitleManualTrackId = null;
+      this.subtitleManualSourceKey = this.subtitleSourceKey;
+      this.subtitleMatchSeq++;
       this.subtitleRequestSeq++;
       this.currentSubtitle = null;
       this.cues = [];
       this.renderer?.setCues(this.cues);
       this.renderer?.setEnabled(false);
+      void this.assRenderer?.clear();
       if (this.hls) this.hls.subtitleTrack = -1;
       this.emit('subtitleChange', { id: null, lang: null });
       return true;
     }
-    const track =
-      this.subtitleTracks.find((t) => t.id === idOrLang) ??
-      this.subtitleTracks.find((t) => t.lang === idOrLang || t.lang.split('-')[0] === String(idOrLang).split('-')[0]);
-    if (!track) return false;
 
+    const exactTrack = this.subtitleTracks.find((t) => t.id === idOrLang);
+    const candidates = exactTrack
+      ? [exactTrack]
+      : this.subtitleTracks.filter((track) =>
+          track.lang === idOrLang || track.lang.split('-')[0] === String(idOrLang).split('-')[0],
+        );
+    if (!candidates.length) return false;
+
+    this.subtitleExplicitlyOff = false;
+    this.subtitlePreferredLang = candidates[0].lang;
+    const matchSeq = ++this.subtitleMatchSeq;
+    let ranked: Array<{ track: SubtitleTrack; loaded?: LoadedSubtitle }> = [
+      { track: exactTrack ?? candidates[0] },
+    ];
+    if (!exactTrack) {
+      ranked = await this.rankSubtitleCandidates(candidates, this.getSubtitleStreamDuration());
+      if (this.destroyed || matchSeq !== this.subtitleMatchSeq) return false;
+      if (!ranked.length) ranked = [{ track: candidates[0], loaded: undefined }];
+    }
+
+    if (this.destroyed || matchSeq !== this.subtitleMatchSeq) return false;
+    for (const candidate of ranked) {
+      this.subtitleManualTrackId = candidate.track.id;
+      this.subtitleManualSourceKey = this.subtitleSourceKey;
+      if (await this.applySubtitleTrack(candidate.track, candidate.loaded)) return true;
+      if (this.destroyed || matchSeq !== this.subtitleMatchSeq) return false;
+    }
+    return false;
+  }
+
+  private async applySubtitleTrack(track: SubtitleTrack, preloaded?: LoadedSubtitle): Promise<boolean> {
     const requestSeq = ++this.subtitleRequestSeq;
     try {
-      const cues = await this.loadSubtitleCues(track);
+      const loaded = preloaded ?? await this.loadSubtitleTrack(track);
       if (this.destroyed || requestSeq !== this.subtitleRequestSeq) return false;
-      this.cues = cues;
+
+      if (loaded.format === 'ass') {
+        if (!loaded.assContent || !this.assRenderer) throw new Error('ASS renderer unavailable');
+        const rendered = await this.assRenderer.setTrack(
+          loaded.assContent,
+          () => !this.destroyed && requestSeq === this.subtitleRequestSeq,
+        );
+        if (!rendered || this.destroyed || requestSeq !== this.subtitleRequestSeq) return false;
+      } else {
+        await this.assRenderer?.clear();
+        if (this.destroyed || requestSeq !== this.subtitleRequestSeq) return false;
+      }
+
+      // The DOM overlay remains the VTT/SRT renderer. ASS keeps its own canvas;
+      // never render its partially parsed cue list on top of libass output.
+      this.cues = loaded.cues;
       this.currentSubtitle = track;
       this.renderer?.setEnabled(true);
       this.renderer?.setCues(this.cues);
@@ -4402,6 +4492,7 @@ export class ElfuraPlayer {
     const clean = Math.round(Math.max(-30, Math.min(30, Number(sec) || 0)) * 20) / 20;
     this.subtitleOffsetSec = Object.is(clean, -0) ? 0 : clean;
     this.renderer?.refresh();
+    this.assRenderer?.setTimeOffset(-this.subtitleOffsetSec);
     this.emit('subtitleOffsetChange', { offsetSec: this.subtitleOffsetSec });
   }
 
@@ -4910,6 +5001,7 @@ export class ElfuraPlayer {
     this.teardownEngine();
     this.externalAudio.destroy();
     this.renderer?.destroy();
+    this.assRenderer?.destroy();
     if (this.audioBoostCtx) {
       void this.audioBoostCtx.close().catch(() => {});
       this.audioBoostCtx = null;
@@ -4983,6 +5075,7 @@ export class ElfuraPlayer {
     this.currentSubtitle = null;
     this.cues = [];
     this.renderer?.setCues([]);
+    void this.assRenderer?.clear();
     this.effectiveHeight = 0;
   }
 
@@ -5963,13 +6056,21 @@ export class ElfuraPlayer {
   }
 
   private mergeExternalSubs(): void {
-    const external = (this.input.config.subsrc ?? []).map((x, i) => ({
-      id: `external:${canonLang(x.lang || x.label)}:${i}`,
-      kind: 'external' as const,
-      lang: canonLang(x.lang || x.label),
-      label: languageLabel(x.lang, x.label),
-      url: x.url,
-    }));
+    const external = (this.input.config.subsrc ?? []).map((x, i) => {
+      const baseLabel = languageLabel(x.lang);
+      const suppliedLabel = String(x.label ?? '').trim();
+      const preservesVariant = suppliedLabel.toLocaleLowerCase().startsWith(baseLabel.toLocaleLowerCase()) &&
+        suppliedLabel.length > baseLabel.length;
+      return {
+        id: `external:${canonLang(x.lang || x.label)}:${i}`,
+        kind: 'external' as const,
+        lang: canonLang(x.lang || x.label),
+        // Keep generic alternative/version labels supplied by the catalogue;
+        // language normalization must not collapse distinct subtitle releases.
+        label: preservesVariant ? suppliedLabel : languageLabel(x.lang, x.label),
+        url: x.url,
+      };
+    });
     const merged: SubtitleTrack[] = [];
     const seen = new Map<string, SubtitleTrack>();
     for (const track of [...this.subtitleTracks, ...external]) {
@@ -6019,28 +6120,152 @@ export class ElfuraPlayer {
   }
 
   private applyInitialSubtitle(): void {
-    if (this.currentSubtitle || !this.subtitleTracks.length) return;
-    if (this.input.config.subtitles === false) return;
-    const want = this.input.config.sublang;
-    const pick =
-      (want && this.subtitleTracks.find((t) => matchScore(want, t.lang) >= 0)) ??
-      null;
-    if (pick) void this.setSubtitle(pick.id);
+    void this.refreshSubtitleForCurrentSource();
+  }
+
+  private getSubtitleStreamDuration(): number | null {
+    if (this.subtitleDurationLoadSeq !== this.engineLoadSeq) return null;
+    const duration = this.subtitleDurationSec;
+    return Number.isFinite(duration) && duration !== null && duration > 0 ? duration : null;
+  }
+
+  private rememberSubtitleTimelineEnd(url: string, durationSec: number | null): void {
+    if (!url) return;
+    this.subtitleTimelineEndByUrl.delete(url);
+    this.subtitleTimelineEndByUrl.set(url, durationSec);
+    while (this.subtitleTimelineEndByUrl.size > 128) {
+      const oldest = this.subtitleTimelineEndByUrl.keys().next().value;
+      if (oldest === undefined) break;
+      this.subtitleTimelineEndByUrl.delete(oldest);
+    }
   }
 
   /**
-   * Load a standalone VTT/SRT/ASS file or an HLS WebVTT media playlist. HLS
-   * subtitle renditions are often listed as a playlist URL, so treat the
+   * Evaluate all same-language variants against this stream's measured runtime.
+   * Cue end-times are cached by subtitle URL, but the ranking is repeated after
+   * every engine load because each server can be a different cut/length.
+   */
+  private async rankSubtitleCandidates(
+    tracks: SubtitleTrack[],
+    streamDurationSec: number | null,
+  ): Promise<Array<{ track: SubtitleTrack; loaded?: LoadedSubtitle }>> {
+    const candidates = tracks.slice(0, MAX_SUBTITLE_MATCH_CANDIDATES);
+    const ordered = candidates.map((track) => ({ track }));
+    const fallbackOrder = [...ordered, ...tracks.slice(candidates.length).map((track) => ({ track }))];
+    if (!streamDurationSec || candidates.length < 2) return fallbackOrder;
+
+    const pendingByUrl = this.subtitleTimelinePendingByUrl ??= new Map();
+    const inspected = await Promise.all(candidates.map(async (track, index) => {
+      const url = track.url;
+      if (!url) return { track, index, durationSec: null as number | null, loaded: undefined as LoadedSubtitle | undefined };
+      if (this.subtitleTimelineEndByUrl.has(url)) {
+        return {
+          track,
+          index,
+          durationSec: this.subtitleTimelineEndByUrl.get(url) ?? null,
+          loaded: undefined as LoadedSubtitle | undefined,
+        };
+      }
+
+      let pending = pendingByUrl.get(url);
+      if (!pending) {
+        pending = (async () => {
+          try {
+            const loaded = await this.loadSubtitleTrack(track);
+            const durationSec = loaded.format === 'srt' || loaded.format === 'vtt'
+              ? loaded.durationSec
+              : null;
+            this.rememberSubtitleTimelineEnd(url, durationSec);
+            return { durationSec, loaded };
+          } catch {
+            // One unusable candidate must not prevent another release from winning.
+            return { durationSec: null, loaded: undefined };
+          }
+        })();
+        pendingByUrl.set(url, pending);
+        void pending.then(() => {
+          if (pendingByUrl.get(url) === pending) pendingByUrl.delete(url);
+        });
+      }
+      return { track, index, ...(await pending) };
+    }));
+
+    const timed = inspected
+      .filter((entry): entry is typeof inspected[number] & { durationSec: number } =>
+        typeof entry.durationSec === 'number' && Number.isFinite(entry.durationSec) && entry.durationSec > 0,
+      )
+      .sort((a, b) => Math.abs(a.durationSec - streamDurationSec) - Math.abs(b.durationSec - streamDurationSec) || a.index - b.index);
+    if (!timed.length) return fallbackOrder;
+
+    // A final caption normally ends before credits finish. Allow a modest tail
+    // rather than requiring exact equality, but don't promote a clearly partial
+    // subtitle merely because it is the closest of several bad candidates.
+    const closest = timed[0];
+    const toleranceSec = Math.max(90, Math.min(360, streamDurationSec * 0.05));
+    if (Math.abs(closest.durationSec - streamDurationSec) > toleranceSec) return fallbackOrder;
+
+    const timedByTrack = new Map(timed.map((entry) => [entry.track.id, entry]));
+    const ranked = [
+      ...timed.map((entry) => ({ track: entry.track, loaded: entry.loaded })),
+      ...ordered.filter((entry) => !timedByTrack.has(entry.track.id)),
+    ];
+    return [...ranked, ...tracks.slice(candidates.length).map((track) => ({ track }))];
+  }
+
+  private async refreshSubtitleForCurrentSource(): Promise<void> {
+    if (this.input.config.subtitles === false || this.subtitleExplicitlyOff || !this.subtitleTracks.length) return;
+    const configuredLang = this.input.config.sublang ? canonLang(this.input.config.sublang) : null;
+    const wanted = this.subtitlePreferredLang ?? (configuredLang && configuredLang !== 'und' ? configuredLang : null);
+    if (!wanted) return;
+
+    const candidates = this.subtitleTracks.filter((track) => matchScore(wanted, track.lang) >= 0);
+    if (!candidates.length) return;
+    if (this.subtitleManualTrackId && this.subtitleManualSourceKey === this.subtitleSourceKey) return;
+    // Do not compare against the outgoing stream's stale duration. Wait until
+    // the new media element has produced metadata, then match the new source.
+    if (this.subtitleDurationLoadSeq !== this.engineLoadSeq) return;
+
+    const matchSeq = ++this.subtitleMatchSeq;
+    const requestSeq = this.subtitleRequestSeq;
+    const ranked = await this.rankSubtitleCandidates(candidates, this.getSubtitleStreamDuration());
+    if (
+      this.destroyed ||
+      matchSeq !== this.subtitleMatchSeq ||
+      requestSeq !== this.subtitleRequestSeq ||
+      this.subtitleExplicitlyOff
+    ) return;
+
+    for (const candidate of ranked) {
+      if (this.currentSubtitle?.id === candidate.track.id) return;
+      if (await this.applySubtitleTrack(candidate.track, candidate.loaded)) return;
+      if (this.destroyed || matchSeq !== this.subtitleMatchSeq) return;
+    }
+  }
+
+  private captureSubtitleStreamDuration(): void {
+    this.subtitleDurationLoadSeq = this.engineLoadSeq;
+    const duration = this.video.duration;
+    this.subtitleDurationSec = Number.isFinite(duration) && duration > 0 ? duration : null;
+    void this.refreshSubtitleForCurrentSource();
+  }
+
+  /**
+   * Load a standalone VTT/SRT/ASS file or an HLS WebVTT media playlist. ASS/SSA
+   * scripts are returned intact for libass; only VTT/SRT become generic cues.
+   * HLS subtitle renditions are often listed as a playlist URL, so treat the
    * playlist as a container even when the track came from a source sidecar.
    */
-  private async loadSubtitleCues(track: SubtitleTrack): Promise<Cue[]> {
+  private async loadSubtitleTrack(track: SubtitleTrack): Promise<LoadedSubtitle> {
     if (!track.url) throw new Error('subtitle URL missing');
     const body = await fetchSubtitleText(track.url);
     const playlist = body.replace(/^\uFEFF/, '').trimStart();
     if (!/^#EXTM3U\b/i.test(playlist) || !/#EXTINF/i.test(playlist)) {
+      const format = detectFormat(body, track.url);
+      if (format === 'ass') return { format, cues: [], durationSec: null, assContent: body.replace(/^\uFEFF/, '') };
       const cues = parseCues(body, track.url).cues;
       if (!cues.length) throw new Error('no subtitle cues found');
-      return cues;
+      const durationSec = cues.reduce((latest, cue) => Math.max(latest, cue.end), 0);
+      return { format, cues, durationSec: durationSec > 0 ? durationSec : null };
     }
 
     const base = new URL(track.url, window.location.href);
@@ -6099,7 +6324,8 @@ export class ElfuraPlayer {
     if (tooLarge) throw new Error('subtitle response too large');
     const cues = cueSets.flat().sort((a, b) => a.start - b.start || a.end - b.end);
     if (!cues.length) throw new Error('no subtitle cues found');
-    return cues;
+    const durationSec = cues.reduce((latest, cue) => Math.max(latest, cue.end), 0);
+    return { format: 'vtt', cues, durationSec: durationSec > 0 ? durationSec : null };
   }
 
   /* ------------------------------------------------------------------ */
@@ -6179,9 +6405,13 @@ export class ElfuraPlayer {
       // playback is healthy as well as when a late wave arrives.
       this.maybeUpgradeToBetterLateSource();
     });
-    v.addEventListener('loadedmetadata', () => { void this.fetchBackgroundSkipMarkers(); });
+    v.addEventListener('loadedmetadata', () => {
+      this.captureSubtitleStreamDuration();
+      void this.fetchBackgroundSkipMarkers();
+    });
     v.addEventListener('durationchange', () => {
       this.emit('durationchange', { duration: v.duration });
+      if (this.subtitleDurationLoadSeq === this.engineLoadSeq) this.captureSubtitleStreamDuration();
       this.emit('segments:invalidate', {});
     });
     v.addEventListener('timeupdate', () => {
