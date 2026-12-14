@@ -33,6 +33,12 @@ const MAX_PROBES_PER_BATCH = 20;
 const PROCESS_PROBE_LIMIT = 40;
 const PROBE_QUEUE_TIMEOUT_MS = 3_000;
 const PROBE_NETWORK_TIMEOUT_MS = 3_000;
+// Once a probe holds a gate slot, the caller keeps this much patience measured
+// from admission — the historical first-wave/late-wave caller window. Queueing
+// may consume the longer admission window (the registry's verify signal), but
+// a probe that has its slot and still hangs must not hold the response past
+// the startup budget (startup-budget.mjs).
+const PROBE_EXEC_PATIENCE_MS = 1_200;
 const probeGate = new ProbeGate(PROCESS_PROBE_LIMIT);
 export function livenessWorkload(): { active: number; waiting: number; limit: number } { return probeGate.snapshot(); }
 
@@ -457,6 +463,8 @@ async function runSingleProbe(
   const inflight = livenessInFlight.get(key);
   if (inflight) return awaitProbe(inflight, outerSignal);
 
+  let admittedAt: number | null = null;
+  let armExecutionDeadline: () => void = () => {};
   const task = (async (): Promise<LivenessProbeOutcome> => {
     // A caller can stop waiting at its startup deadline without cancelling the
     // shared probe. Queue admission and upstream I/O get separate bounded windows:
@@ -465,6 +473,8 @@ async function runSingleProbe(
     const release = await probeGate.acquire(queueSignal, batchId);
     // A saturated queue or expired admission window is uncertain, never proof of death.
     if (!release) return { alive: false, confirmedDead: false };
+    admittedAt = performance.now();
+    armExecutionDeadline();
 
     const t0 = performance.now();
     const elapsed = () => Math.max(1, Math.round(performance.now() - t0));
@@ -802,7 +812,34 @@ async function runSingleProbe(
   void task.finally(() => {
     if (livenessInFlight.get(key) === task) livenessInFlight.delete(key);
   });
-  return awaitProbe(task, outerSignal);
+  // Phase-aware caller wait: the outer window is the queue-admission deadline,
+  // while a probe that holds a slot keeps PROBE_EXEC_PATIENCE_MS measured from
+  // its admission. Without the split, either a synchronized viewer burst cancels
+  // queued first-wave measurements (responses ship with no quality ladder or
+  // audio languages) or a hung probe holds the response past the startup budget.
+  if (outerSignal?.aborted) return { alive: false, confirmedDead: false };
+  return await new Promise<LivenessProbeOutcome>((resolve) => {
+    let settled = false;
+    let execTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: LivenessProbeOutcome) => {
+      if (settled) return;
+      settled = true;
+      outerSignal?.removeEventListener('abort', onOuterAbort);
+      if (execTimer !== undefined) clearTimeout(execTimer);
+      resolve(value);
+    };
+    const onOuterAbort = () => finish({ alive: false, confirmedDead: false });
+    const arm = () => {
+      if (settled || admittedAt === null) return;
+      if (execTimer !== undefined) clearTimeout(execTimer);
+      const already = performance.now() - admittedAt;
+      execTimer = setTimeout(() => finish({ alive: false, confirmedDead: false }), Math.max(0, PROBE_EXEC_PATIENCE_MS - already));
+    };
+    armExecutionDeadline = arm;
+    if (admittedAt !== null) arm();
+    outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
+    void task.then((value) => finish(value), () => finish({ alive: false, confirmedDead: false }));
+  });
 }
 
 /**
@@ -881,6 +918,12 @@ export async function verifyAndFilterCandidatesDetailed(
         const [k, target] = entries[idx];
         const res = await runSingleProbe(target, budgetSig, batchId);
         outcomes.set(k, res);
+        if (!res.alive && !res.confirmedDead && !res.manifestKind) {
+          // Uncertain = the caller deadline expired or gate admission lapsed.
+          // The lane keeps its place (never proof of death), but the response
+          // loses this measurement — surface it so load regressions are visible.
+          console.warn(`[elfura-probe] uncertain outcome for ${target.url} (caller deadline or gate admission); measurement skipped`);
+        }
       }
     }),
   );

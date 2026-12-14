@@ -313,9 +313,12 @@ try {
  assert.deepEqual(await page.evaluate(()=>{const s=window.__elfura.player.getSubtitleStyle();return {outline:s.outline,shadow:s.shadow}}),{outline:false,shadow:false});
  await page.getByRole('button',{name:'Outline',exact:true}).click();
  assert.deepEqual(await page.evaluate(()=>{const s=window.__elfura.player.getSubtitleStyle();return {outline:s.outline,shadow:s.shadow}}),{outline:true,shadow:false});
- assert.equal(await page.getByRole('checkbox',{name:'Bold text'}).isChecked(),true,'bold state is visible and accessible');
+ // Fredoka Medium (weight 500) is the locked default, so the bold toggle
+ // starts off; clicking it turns bold on (700). See DEFAULT_SUB_STYLE and
+ // ass-subtitles.mjs's 'Fredoka Medium is the default weight' lock.
+ assert.equal(await page.getByRole('checkbox',{name:'Bold text'}).isChecked(),false,'bold state is visible and accessible (off at the medium default)');
  await page.locator('.elf-subtitle-settings .elf-switch').click();
- assert.equal(await page.evaluate(()=>window.__elfura.player.getSubtitleStyle().fontWeight),500,'bold toggle updates live preview styling');
+ assert.equal(await page.evaluate(()=>window.__elfura.player.getSubtitleStyle().fontWeight),700,'bold toggle updates live preview styling');
  await page.evaluate(()=>window.__elfura.player.resetSubtitleStyle());
  for(const setting of ['Text size','Vertical position','Subtitle sync offset'])
   assert.equal(await page.getByRole('slider',{name:setting}).count(),1,`${setting} remains an advanced subtitle setting`);
