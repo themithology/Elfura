@@ -62,38 +62,58 @@ Weekly + on-demand run of `audit-sources.mjs` and `diagnose-compare.mjs`
 
 ---
 
-## 2. Problems found (open)
+## 2. Problems found
 
-### 2.1 Pre-existing CI failure — pressure test loses measured media metadata
-**Failing assertion:** `wave-http-pressure.mjs:130`
-`every pressured first response keeps measured Hindi/English audio and a real
-multi-quality HLS option` — under 150 concurrent viewers with
-`ELFURA_RAM_CACHE=off`, some first responses ship `fixture-fast-1` without
-`qualityLadder` / `availableAudioLangs` / `multiAudio`.
+### 2.1 FIXED — pressure test lost measured media metadata (root-caused on the runner)
+**Failing assertion:** `wave-http-pressure.mjs` `every pressured first
+response keeps measured Hindi/English audio and a real multi-quality HLS
+option` — 22/150 first responses shipped `fixture-fast-1`'s HLS lane without
+`qualityLadder` / `availableAudioLangs` / `multiAudio` (`livenessUnverified:
+true`). Pre-existing at the base commit; broke `resolver-balance`,
+`startup-deadline-browser`, and the `security-audit` regression step.
 
-- Reproduces **only on GitHub runners**, deterministically; passes locally at
-  150/500/1000 viewers (slow-but-stable event loop vs. fast multi-core).
-- **Pre-existing:** fails at the base commit (`fef3c2d` / `072d0f3`) on
-  `main`, before any audit changes. It is what breaks three workflows:
-  `resolver-balance` ("Offline resolver, relay, deployment regression"),
-  `startup-deadline-browser`, and the regression step of `security-audit`.
-- Mechanism family: liveness measurement enrichment (ProbeGate skip under
-  saturation, 3.5 s measurement budget abort, or a schedule race) can be
-  dropped from a response. Product impact: **under heavy load a viewer can
-  briefly see no quality ladder / audio languages** until the next poll.
-- Recommended fix: distinguish *measurement* probes (queue-and-wait inside
-  the budget) from *liveness-death* probes (skip-as-uncertain is correct), or
-  attach partial evidence instead of dropping it. Not changed here — a blind
-  edit to the resolver hot path without runner-side repro would risk the
-  resolution pipeline.
+**Root cause (confirmed by runner-side instrumentation):** the liveness
+probe succeeded (`alive=true, dur=300, langs=[en,hi], ladder=[1080,720]`),
+but the *response assembly* lost it:
+1. Titles whose metadata promise had resolved got the runtime guard; the
+   5-minute fixture lane was demoted into `wrongRuntime`.
+2. `blockedByRuntime` was documented to stop the coverage pass from
+   re-smuggling that URL back in — but the guard never `.add()`ed to it.
+3. The coverage pass therefore added the lane's **raw, unmeasured twin**
+   first, and the `wrongRuntime` re-add (which ran *after* coverage) skipped
+   it because the URL was already present — the viewer got the lane without
+   its measurement exactly when the guard was active (the deterministic
+   22/26 split = whether `media.runtime` had resolved at assembly time).
 
-### 2.2 Real UI regression — "bold state" in the source list (pre-existing)
-`audio-language-ui.yml` → `Verify controls, Hindi late recovery promotion…`:
-`AssertionError: bold state is visible and accessible — false !== true`
-(failing on `main` since ≥2026-12-14, passed 2026-12-03). The active-language
-bold indicator is not visible/accessible in the Chromium fixture. Unrelated to
-this branch's deletions (the base still contained the unused `isBold` helper;
-the CSS/aria state comes from elsewhere). Needs a player-UI fix.
+**Fixes applied:**
+- `registry.ts`: populate `blockedByRuntime` in the guard (as its
+  declaration documents) and re-add `wrongRuntime` *before* the coverage
+  pass so `seenUrls` contains the measured copy.
+- `liveness.ts`/`registry.ts`: phase-aware probe deadlines — the verify
+  window is now the queue-admission deadline (1.1 s → 3 s initial, aligned
+  with the gate's own admission timeout), while an admitted probe keeps the
+  historical 1.2 s execution patience from admission. A synchronized viewer
+  burst queues hundreds of probes through the 40-slot `ProbeGate`; the old
+  single window cancelled first-wave measurements mid-queue, while a hung
+  probe could then hold the response past the startup budget
+  (`startup-budget` stalled-verification stays at ~2.3 s < 3.1 s limit).
+- Diagnostics kept: uncertain/partial/never-dispatched probe warnings and a
+  per-adaptive-candidate disposition line.
+
+**Verified:** `security-audit`, `resolver-balance` ("Offline resolver, relay,
+and deployment regression") and the full `npm test` are green on the GitHub
+runner for the first time; p50 latency unchanged (~1.6 s).
+
+### 2.2 FIXED — "bold state" assertion encoded the old subtitle default
+`audio-language-ui.yml`: `AssertionError: bold state is visible and
+accessible — false !== true`. The subtitle redesign (bundled Fredoka
+**Medium**, `DEFAULT_SUB_STYLE.fontWeight = 500`, with
+`PREVIOUS_DEFAULT_WEIGHT = 700` migration and a unit-test lock in
+`ass-subtitles.mjs`) made the bold toggle start **off**; the browser test
+still expected the old bold-by-default state. Updated the test to the locked
+design: checkbox `false` at the medium default, clicking it turns bold on
+(`fontWeight 700`) — still proving the toggle is visible and accessible.
+**Verified green on the runner.**
 
 ### 2.3 Provider-side flakiness observed live (all passed at 11:30, degraded at 13:53)
 | Lane | Symptom |
@@ -149,15 +169,14 @@ retry the click / dispatch on the bound element instead of coordinate stability.
 
 ## 3. Verification status (this branch, via GitHub Actions)
 
-- **14 workflows green**, including: Live source audit, Source 1 full
-  row/language audit, Source 2–6 live coverage, Candidate player vs
-  production, TGVIDX case study, Roxy dashboard, Active-source diagnostic,
-  Browser DASH, Skip/next-episode, Startup recovery, Subtitle font, Vidly
-  alternate, Player play rejection.
-- **Live verification of the active sources: 13/14 jobs pass** — real media
-  bytes through the *modified* relay verified for sources 1–4, 5 and 6
-  (only one AnimeSalt title degraded).
-- Security workflow: advisories / typecheck / build / secret scan green;
-  SSRF guard + fuzz green locally and in the suite up to the pre-existing
-  pressure test (§2.1).
-- Local full suite (`npm test`, 81 commands) green after every change.
+- **Latest fix commit: 10 workflows green**, including all three that were
+  red at the base commit: **Security audit**, **Offline resolver, relay, and
+  deployment regression** (full `npm test` on the runner), and **Audio
+  language UI** — plus Live source audit, Source 2–6 live coverage, Source 5
+  qualification, Roxy dashboard, Active-source diagnostics.
+- Remaining failures are all **provider-side** (documented in §2.3):
+  Nxsha returns 403 to runner IPs, Multimovies 404/502, AnimeSalt 404 —
+  the relay byte path itself keeps passing (`source-1 … checks=media-segment`).
+- Local full suite (`npm test`, 81 commands) green after every change;
+  `wave-http-pressure` also green locally at 150/500/1000 viewers in both
+  single and split topologies.
