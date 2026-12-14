@@ -95,9 +95,14 @@ jobs:
               echo "::error::FAILED COMMAND: ${cmd:0:200}"
               # One multiline notice carrying the error itself: assertion
               # message plus a few lines of context, whatever form it took.
+              # Probe diagnostics print BEFORE the final assertion, so they are
+              # captured with head (never tail) in their own block.
               {
+                echo '::notice::--- elfura-probe diagnostics ---'
+                grep -F '[elfura-probe]' step-out.txt | head -40 \
+                  | while IFS= read -r line; do echo "::notice::$line"; done
                 echo '::notice::--- error excerpt ---'
-                grep -B2 -A10 -E 'AssertionError|Error:|run_main|ERR_ASSERTION|elfura-probe' step-out.txt | tail -30 \
+                grep -B2 -A10 -E 'AssertionError|Error:|run_main|ERR_ASSERTION' step-out.txt | head -20 \
                   | while IFS= read -r line; do echo "::notice::$line"; done
                 echo '::notice::--- last lines ---'
                 tail -6 step-out.txt | while IFS= read -r line; do echo "::notice::$line"; done
