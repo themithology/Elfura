@@ -1,0 +1,55 @@
+# Vidly (Source 4) server and manifest coverage audit
+
+**Scope:** Determine what Source 4 discovers, retains, and can play; distinguish “another server exists” from “another usable server is missing.” This review uses the adapter and its contract tests plus the available GitHub Actions annotations. It is not a fresh live-network revalidation.
+
+## Bottom line
+
+Elfura demonstrably plays Vidly streams for some titles, including through the full-relay player path. The current adapter is also capable of keeping multiple embedded manifests: it accepts manifests on two measured Vidly media hosts, de-duplicates identical URLs, and retains as many as 32. Its browser audit found **one** option for each of Fight Club and Game of Thrones S1E1, and those options played; the same sample set had no Naruto option. A separate source-coverage run found one embedded Naruto manifest that the adapter did not retain, and another run found an accepted Inception candidate that did not become a playable option.
+
+That evidence does **not** establish that Vidly currently exposes multiple *usable* server choices for those titles, nor that Elfura is missing one. It also does **not** establish exhaustive server coverage: the adapter reads one watch-page response and extracts literal absolute `.m3u8` / `.mpd` URLs; it does not enumerate a Vidly server list or probe every possible page/API/iframe route. One observed manifest was excluded before candidate retention, but the sanitized audit did not record its hostname or the exact rejection reason.
+
+**Recommendation:** Do not widen the production host allowlist on this evidence. Keep the known refused bridge excluded. Before claiming full Vidly coverage—or changing the allowlist—run a fresh, all-candidate inventory that reports discovery, rejection reason, liveness, relay, and browser playback separately.
+
+## What Source 4 does today
+
+In [`backend/src/sources/vidly.ts`](../backend/src/sources/vidly.ts), a title lookup makes one request to `/watch/movie/{tmdbId}` or `/watch/tv/{tmdbId}/{season}/{episode}`. It scans the returned HTML for absolute HTTP(S) manifest URLs, then keeps only HTTPS URLs on the exact hosts `img.rousav.tech` and `gzip.rousav.tech`. Exact duplicate URLs are removed; the result is bounded at 32 candidates. Candidate rank follows discovery order.
+
+Each retained manifest is passed through the normal source registry/liveness checks before it can become a user-visible option. The relay ticket is constrained to that manifest's host, including for child playlists and redirects. HLS quality variants and audio renditions are discovered from the manifest tree; they are not separate Vidly server candidates.
+
+The adapter does **not** call a Vidly server-list API, click a server selector, or enumerate alternate embeds. The approved-source manifest records a prior runner observation that `/api/sources` returned 403, and that a third host, `dash-hls-bridge.john1mc.workers.dev`, returned 502 and was intentionally excluded. Those are recorded historical measurements, not new probes in this review.
+
+Offline contract tests confirm the parser can retain one URL from each of the two allowlisted hosts and preserve the host restriction in relay tickets. Separate fixture tests confirm the 32-candidate cap. Those tests prove parser/security behavior; they do not prove that a real Vidly page exposes 32 choices or that every choice plays.
+
+## Live evidence available from GitHub Actions
+
+| Evidence | Observed result | What it establishes—and what it does not |
+|---|---|---|
+| [Vidly CORS research, run 47187871806](https://github.com/themithology/Elfura/actions/runs/47187871806) | `/watch/tv/289517/1/1` returned HTTP 200 (57,602 bytes), with one matching manifest candidate; the page had no X-Frame-Options and `frame-ancestors *`, but no page ACAO header. `/watch/tv/101352/5/1` returned HTTP 200 (~64.9 KB) and zero matching candidates even though the HTML contained the text signature `has-m3u8-url`. Surfaced manifest probes include successful no-Referer/Vidly-Referer responses and a 403 for the embedded-player Referer. | At least one page has a manifest the scraper can find. A generic `.m3u8` substring is not proof of a usable URL. The CORS script filters to `rousav.tech`, probes only the first matching candidate per page, and the annotations available here do not include every probe result; it is not an inventory of all servers. |
+| [Vidly alternate playback browser coverage, run 47820402172](https://github.com/themithology/Elfura/actions/runs/47820402172) | At candidate index 0, Fight Club and Game of Thrones S1E1 each had exactly one option and both passed the browser checks: HLS, 1280×720 decoded video, advancing frames, measurable audio, and a successful seek. Naruto S1E1 had zero options. At indices 1 and 2, Fight Club/Game of Thrones still reported one total option, so there was no second/third candidate; Naruto remained at zero. | Two actual Vidly options are playable; no second or third option was present for those two titles in that run. **The workflow's green conclusion is not evidence that indexes 1 and 2 played:** the test logs `no-candidate` as a row instead of failing the job. |
+| [Source 2–6 live coverage, run 47779108336](https://github.com/themithology/Elfura/actions/runs/47779108336) | For the Naruto TMDB-only sample, the audit counted one embedded manifest, zero adapter candidates, and one unretained embedded manifest. The same run found one Inception candidate accepted by the Vidly parser but zero listed options after registry verification. | There is a real pre-retention exclusion in one sample, and a separate post-parser loss. The report omits the rejected URL's host and does not include a per-candidate failure reason, so it cannot distinguish a deliberate refusal of the known 502 bridge from another parse/allowlist case. |
+| [Source 2–6 live coverage and playback audit, run 48286673043](https://github.com/themithology/Elfura/actions/runs/48286673043) | For Inception, Source 4 fetched one page, saw one embedded manifest, produced one adapter candidate, and reported zero unretained manifests. Registry output was zero listed options, with zero live and zero unverified options. | The accepted candidate did not become a selectable option. The sanitized annotation does not expose the exact liveness failure; it is not proof that a second Vidly server was available. |
+| [Squid Game live source/language comparison, run 47850957669](https://github.com/themithology/Elfura/actions/runs/47850957669) | With no URL language preference, Source 4 returned one HLS option with a 1080p/720p adaptive ladder and multiple audio languages, including Hindi. Source 4 was selected; browser playback advanced to about 18 seconds at 1280×720 with decoded frames. The selected HLS audio track was `en` while the player state reported `ar`. With `lang=hi`, Source 4 was not among the returned sources; another source was selected. | One Vidly manifest can expose multiple quality/audio choices and play through the configured full-relay audit path. This is not evidence of multiple Vidly server URLs. The audio-state mismatch is a separate player/metadata observation, not a server-discovery failure. |
+
+The approved-source manifest (`backend/src/sources/index.ts`) also records a prior runner measurement in which a Vidly movie and TV master were followed through master → variant → segment, with five audio renditions on the TV master. That comment is useful historical context, not a fresh check.
+
+## Comparison with other registered sources
+
+The latest available Source 2–6 coverage annotations show how Vidly fits into the multi-source resolver, without treating unlike providers as interchangeable:
+
+- **Inception:** Source 2 had 2 listed options, both live; Source 3 had 16 listed options (5 live, 11 unverified); Source 4 had 1 raw candidate and 0 listed options; Source 6 had 22 listed options (2 live, 20 unverified). Source 5 is an anime-specific lane and is not a meaningful movie fallback comparison. Source 1/Citadel was disabled in this audit.
+- **Naruto, TMDB-only route:** Source 2 had 8 listed/live options; Source 3 had 19 listed options (11 live, 8 unverified); Source 4 returned 0 options in that combined sample. The Source 4 sample with one embedded-but-unretained URL is documented separately above.
+
+These results show that other approved lanes can cover some samples when Vidly does not return a usable option. They do not show that Vidly should produce the same number of options: Source 2 and Source 3 aggregate provider rows, whereas Source 4 currently scrapes a single title page.
+
+## Evidence gaps and next test
+
+1. **No exhaustive server inventory.** The current CORS probe samples three fixed page paths, filters manifest matches to `rousav.tech`, and checks only the first match. The browser matrix tries indexes 0–2 for three titles, but a missing index is logged rather than treated as a failed/inconclusive job. The broad source audit records counts but intentionally omits candidate hosts and exact rejection/liveness reasons.
+2. **One manifest was excluded.** The count `embedded=1 → candidates=0` is a concrete pre-retention result. The safe next step is to identify its host and classify why it was refused—not to assume it is a missing usable server. The known bridge's prior 502 is a reason to keep it blocked unless new end-to-end evidence says otherwise.
+3. **One accepted candidate did not survive verification.** The Inception `embedded=1 → candidate=1 → listed=0` result needs a candidate-level probe reason to separate an expired/dead manifest from a relay/header issue.
+4. **No observed live page exceeded one option in the browser sample.** The 32-candidate cap is therefore not implicated by the available live data. The fixture tests prove the code can retain multiple allowed-host URLs, not that all Vidly page/server choices are being discovered.
+
+A decisive follow-up should run in Actions and, for a representative movie/TV set, record (without logging signed URLs): every embedded manifest's URL hash, host, scheme and extraction path; every server/iframe/API control discovered in page markup/scripts; adapter accept/reject reason; candidate liveness and HLS child counts; relay response status; and browser decode/audio/seek results for **each retained candidate**. The workflow should mark “no candidate at this index” as an explicit no-data result, not silently count it as a green playback job, and should upload the sanitized structured report.
+
+## Run-access limitation
+
+I could read the existing check-run annotations, but artifact/log download attempts ended with `EOF` at the Actions results host. Attempts to dispatch the CORS, browser, and Source 2–6 workflows from the current branch returned HTTP 403 `Resource not accessible by integration`. No fresh Vidly probe was therefore run, and no production adapter change is justified from this review alone. A GitHub connection with Actions workflow-dispatch/write permission is needed to complete the all-candidate revalidation.

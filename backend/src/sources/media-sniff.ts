@@ -24,6 +24,8 @@ export type MediaSniff =
   | 'gif-image'
   | 'webp-image'
   | 'mp4'
+  | 'matroska'
+  | 'webm'
   | 'unknown';
 
 /** PNG filesystem signature (8 bytes). */
@@ -59,6 +61,23 @@ export function isMpegTs(bytes: Uint8Array): boolean {
 /** True when the buffer starts with an ISO-BMFF `ftyp` box. */
 export function isMp4(bytes: Uint8Array): boolean {
   return bytes.length >= 12 && String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]) === 'ftyp';
+}
+
+const EBML_SIGNATURE = [0x1a, 0x45, 0xdf, 0xa3];
+
+/** Identify the EBML document type without treating WebM as generic Matroska. */
+function ebmlDocumentType(bytes: Uint8Array): 'matroska' | 'webm' | null {
+  if (!startsWithBytes(bytes, EBML_SIGNATURE)) return null;
+  const limit = Math.min(bytes.length - 3, 1024);
+  for (let offset = EBML_SIGNATURE.length; offset < limit; offset += 1) {
+    if (bytes[offset] !== 0x42 || bytes[offset + 1] !== 0x82) continue;
+    const encodedLength = bytes[offset + 2];
+    const length = encodedLength & 0x7f;
+    if (length < 1 || length > 16 || offset + 3 + length > bytes.length) return null;
+    const documentType = String.fromCharCode(...bytes.subarray(offset + 3, offset + 3 + length)).toLowerCase();
+    return documentType === 'matroska' || documentType === 'webm' ? documentType : null;
+  }
+  return null;
 }
 
 /**
@@ -99,6 +118,8 @@ export function sniffMediaBytes(bytes: Uint8Array): MediaSniff {
   if (startsWithBytes(bytes, [0x47, 0x49, 0x46, 0x38])) return 'gif-image';
   if (startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46])) return 'webp-image';
   if (isMp4(bytes)) return 'mp4';
+  const ebmlType = ebmlDocumentType(bytes);
+  if (ebmlType) return ebmlType;
   return 'unknown';
 }
 

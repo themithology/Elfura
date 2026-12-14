@@ -64,6 +64,7 @@ jobs:
           - name: naruto-s1e1-source-5
             type: tv
             tmdb: '46260'
+            anilistId: '20'
             season: '1'
             episode: '1'
             title: 'Naruto S1E1'

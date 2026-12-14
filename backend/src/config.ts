@@ -34,6 +34,8 @@ export interface BackendConfig {
   requireToken: boolean;
   /** Strictly bind playback tokens to CF-Connecting-IP / client IP. */
   bindTokenIp: boolean;
+  /** Bind stream tickets to a server-derived viewer IP/UA fingerprint and proxy every segment. */
+  bindStreamTickets: boolean;
   /** Per-IP requests per minute on resolution endpoints. */
   rateLimitPerMin: number;
   /** Max time to wait for source adapters before returning available streams. */
@@ -205,6 +207,9 @@ export function loadBackendConfig(envInput?: NodeJS.ProcessEnv): BackendConfig {
     allowedOrigins: parseOrigins(env.ALLOWED_ORIGINS),
     requireToken: env.REQUIRE_PLAYBACK_TOKEN !== '0',
     bindTokenIp: env.BIND_TOKEN_IP === '1',
+    // Production stream tickets are bound server-side to the issuing viewer's
+    // IP + UA unless the operator explicitly opts out. Development can opt in.
+    bindStreamTickets: env.BIND_STREAM_TICKETS === '1' || (isProd && env.BIND_STREAM_TICKETS !== '0'),
     // 0 disables viewer-facing rate limiting entirely (the default). A positive
     // number caps requests per minute per client IP. See the note at the call
     // site in index.ts for why the cap is off.

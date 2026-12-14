@@ -8,6 +8,8 @@ assert.equal(shouldReportPlaybackFailure('play-failed', true), false,
 assert.equal(shouldReportPlaybackFailure('autoplay:blocked', false), false);
 assert.equal(shouldReportPlaybackFailure('fatal', false), false,
   'non-terminal engine errors are not reported as final playback failures');
+assert.equal(shouldReportPlaybackFailure('subtitle-load-failed', true), false,
+  'a subtitle sidecar failure is not a playback failure');
 assert.equal(shouldReportPlaybackFailure('all-sources-failed', false), false,
   'an empty-player button tap cannot produce a counted exhausted-source failure');
 assert.equal(shouldReportPlaybackFailure('all-sources-failed', true), true,

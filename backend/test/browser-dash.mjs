@@ -37,7 +37,9 @@ try {
   console.log('::notice title=BrowserDashProgress::quality levels discovered');
   const levels = await page.evaluate(() => window.__elfura.player.getQualityLevels().map(l => l.height));
   assert(levels.includes(180) && levels.includes(360), `missing real DASH levels: ${levels}`);
-  await page.getByRole('button', {name:'Quality', exact:true}).click();
+  // The visible quick action is labelled "Quality & Server" (and appends the
+  // active quality summary to its accessible name once playback starts).
+  await page.getByRole('button', {name:/Quality & Server/}).click();
   await page.locator('.elf-menu-item').filter({hasText:'180p'}).click();
   console.log('::notice title=BrowserDashProgress::clicked 180p');
   assert.equal(await page.evaluate(() => window.__elfura.player.getState().qualityMode), '180');
@@ -49,7 +51,7 @@ try {
   // switching pipeline, not the spoken language of any real provider's dub.
   await page.goto(`${base}/embed.html?src=${encodeURIComponent(base+'/fixture/multi.m3u8')}&autoplay=1&muted=1`);
   await page.waitForFunction(() => window.__elfura?.player?.getAudioTracks().some(t => t.lang === 'hi'), null, {timeout:20000});
-  await page.getByRole('button', {name:'Change audio and subtitles'}).click();
+  await page.getByRole('button', {name:/Audio:/}).click();
   await page.locator('.elf-audio-option').filter({hasText:'Hindi'}).click();
   await page.waitForFunction(() => {
     const p = window.__elfura?.player;

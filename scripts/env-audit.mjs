@@ -31,6 +31,7 @@ NODE_ENV=production
 ELFURA_SECRET=
 ALLOWED_ORIGINS=*
 RELAY_MODE=hybrid
+BIND_STREAM_TICKETS=1
 TMDB_API_KEY=
 
 # source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies), source-3

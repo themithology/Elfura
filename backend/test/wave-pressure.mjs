@@ -92,7 +92,7 @@ try {
 
  // The actual player must request partial updates even when the same source
  // is already in the list and no entirely new source is pending.
- const bundled=await build({entryPoints:['src/core/player.ts'],bundle:true,platform:'node',format:'esm',write:false,external:['hls.js','dashjs']});
+ const bundled=await build({entryPoints:['src/core/player.ts'],bundle:true,platform:'node',format:'esm',write:false,external:['hls.js','dashjs','@jellyfin/libass-wasm']});
  const {ElfuraPlayer}=await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
  const p=Object.create(ElfuraPlayer.prototype);
  p.input={config:{tmdb:'50000',mediaType:'movie',api:'/api/v1/playback'}};
@@ -104,8 +104,8 @@ try {
  let requested=0;
  globalThis.fetch=async input=>{assert.equal(new URL(input).searchParams.get('late'),'1');requested++;return Response.json({ok:true,pendingSources:[],sources:[{id:'source-1:2',sourceId:'source-1',fingerprint:'new',url:'/new',quality:'auto',audioLang:'ja',audioTracks:[]}]});};
  p.scheduleLateSourceHydration(x=>x,true);
- await wait(1600);
- assert.equal(requested,1,'the player must poll for partial-source additions');
+ await wait(500);
+ assert.equal(requested,1,'the player must make its first partial-source poll promptly');
  assert(p.sources.some(x=>x.fingerprint==='new'),'late addition must reach the UI list');
  assert.equal(switched,'ja','a newly confirmed preferred language can be selected');
  p.lateHydrationToken++;

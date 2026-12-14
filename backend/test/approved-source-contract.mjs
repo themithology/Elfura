@@ -75,6 +75,12 @@ const customOriginNxDash = nxCandidates({
 }, 'https://nxsha.fixture');
 assert.equal(customOriginNxDash.length, 1);
 assert.equal(customOriginNxDash[0].fallbackReferer, 'https://nxsha.fixture/');
+const customOriginNxMp4 = nxCandidates({
+  sources: [{ url: 'https://cdn.example.com/uhd.mp4', type: 'mp4', label: '4K UHD' }],
+}, 'https://nxsha.fixture');
+assert.equal(customOriginNxMp4.length, 1);
+assert.equal(customOriginNxMp4[0].quality, '2160p');
+assert.equal(customOriginNxMp4[0].fallbackReferer, 'https://nxsha.fixture/');
 assert.deepEqual(advertisedLanes([
   { scraper: 'rive-citadel' }, { scraper: 'nitro' }, { scraper: 'nitro' }, {}, { scraper: '' },
 ]), {
@@ -191,7 +197,14 @@ assert.equal(sealedNxsha.fallbackReferer, undefined, 'the private fallback hint 
 const sealedNxshaDash = registry.sealCandidate(nxshaAdapter, customOriginNxDash[0], 2, new Map(), '/api/v1/stream');
 const nxshaDashTicket = openStreamTicket(cfg.secret, new URL(sealedNxshaDash.url, 'https://elfura.test').searchParams.get('t'));
 assert.equal(nxshaDashTicket?.k, 'm');
-assert.equal(nxshaDashTicket?.rf, undefined, 'the one-time fallback is scoped to HLS, not DASH manifests');
+assert.equal(nxshaDashTicket?.rf, undefined, 'DASH retains its existing no-fallback relay policy');
+const sealedNxshaMp4 = registry.sealCandidate(nxshaAdapter, customOriginNxMp4[0], 3, new Map(), '/api/v1/stream');
+const nxshaMp4Ticket = openStreamTicket(cfg.secret, new URL(sealedNxshaMp4.url, 'https://elfura.test').searchParams.get('t'));
+assert.equal(nxshaMp4Ticket?.k, 'a');
+assert.equal(nxshaMp4Ticket?.rf, 'https://nxsha.fixture/', '4K MP4 tickets retain the encrypted 403-only site Referer fallback');
+const sealedNonNxshaMp4 = registry.sealCandidate({ id: 'source-2', label: 'Source 2' }, customOriginNxMp4[0], 4, new Map(), '/api/v1/stream');
+const nonNxshaMp4Ticket = openStreamTicket(cfg.secret, new URL(sealedNonNxshaMp4.url, 'https://elfura.test').searchParams.get('t'));
+assert.equal(nonNxshaMp4Ticket?.rf, undefined, 'only Source 3 direct MP4 tickets receive the new fallback marker');
 const sealed = registry.sealCandidate(vidly, fetched.candidates[0], 1, new Map(), '/api/v1/stream');
 const token = new URL(sealed.url, 'https://elfura.test').searchParams.get('t');
 const ticket = openStreamTicket(cfg.secret, token);
@@ -330,8 +343,11 @@ assert.deepEqual(r2.rejected, { duplicate: 1, invalidUrl: 1, unhealthy: 1 });
 assert.equal(r2.candidates[0].type, 'hls', 'ABR/HLS candidates sort ahead of fixed-quality MP4');
 assert.deepEqual(r2.candidates[0].qualityLadder, [720, 480]);
 assert.equal(r2.candidates[0].qualityOptions, 2);
-assert.equal(r2.candidates[0].multiAudio, true);
-assert.deepEqual(r2.candidates[0].availableAudioLangs, ['hi', 'en']);
+assert.equal(r2.candidates[0].multiAudio, undefined,
+  'VidSyncPro catalog track lists remain internal hints until the stream manifest is inspected');
+assert.equal(r2.candidates[0].availableAudioLangs, undefined);
+assert.deepEqual(r2.candidates[0].claimedAudioLangs, ['hi', 'en']);
+assert.equal(r2.candidates[0].audioLayoutHint, 'multi');
 assert.equal(r2.candidates[0].claimedAudioLang, 'hi');
 assert.equal(r2.candidates[0].headers.Referer, 'https://embed.fixture.example/');
 assert.equal(r2.candidates[0].headers['User-Agent'], 'fixture-hls-agent');

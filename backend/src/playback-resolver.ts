@@ -27,7 +27,7 @@
  */
 
 import type { UniformPlaybackResponse } from './sources/types.js';
-
+import { ResolverCoalescer } from './resolver-coalescer.js';
 
 /** What a caller must supply to resolve streams for one title. */
 export interface PlaybackRequest {
@@ -240,11 +240,15 @@ export function createLocalPlaybackResolver(registry: {
     setEnabled(id: string, enabled: boolean): void;
   };
 }): PlaybackResolver {
+  // Same-title viewers share one active discovery/verification pass in single-
+  // process installs too. Completed results are not retained, and the media edge
+  // still binds any viewer-specific stream tickets after this resolves.
+  const coalescer = new ResolverCoalescer(request => registry.resolvePlayback(request));
   return {
     kind: 'local',
     label: 'in-process',
-    async resolve(request: PlaybackRequest) {
-      return registry.resolvePlayback(request);
+    resolve(request: PlaybackRequest) {
+      return coalescer.run(request);
     },
     async probe() {
       return { reachable: true, detail: 'resolving in this process', sources: registry.listPublicSources().map((s) => s.id) };

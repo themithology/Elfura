@@ -105,26 +105,33 @@ export interface RawStreamCandidate {
   quality: string;
   /** Distinct rendition heights (desc) when the stream is a multi-quality ABR ladder. */
   qualityLadder?: number[];
-  /** Number of quality options when known (1 = single fixed quality). */
+  /** A provider-advertised or measured ladder/quality label includes 2160p/4K. */
+  fourKCapable?: boolean;
+  /** Measured quality-option count when available; a count alone is not a real ladder. */
   qualityOptions?: number;
   /** Manifest rendition heights are known to be unreliable; keep ABR but hide manual labels. */
   qualityLabelsUnreliable?: boolean;
-  /** Primary BCP-47 language if single-dub stream, verified from manifest evidence. */
+  /** Primary BCP-47 language measured from this stream's manifest or media tracks. */
   audioLang?: string;
-  /** Provider-declared language for this single-language row; usable for selection unless manifest evidence contradicts it. */
+  /** Internal source-catalog language hint used only to diversify manifest probes; never client-facing. */
   claimedAudioLang?: string;
-  /** Provider-declared language list for display only; not evidence of selectable tracks. */
+  /** Internal source-catalog language hints used only to diversify manifest probes; never client-facing. */
   claimedAudioLangs?: string[];
+  /** Internal layout hint that prioritizes inspection; never proves or labels a multi-audio stream. */
+  audioLayoutHint?: 'multi';
   /** Probe bounded MP4 metadata for actual single-track audio language. */
   probeMp4Audio?: boolean;
   /** Provider-declared source mode, not a verified language/manifest track. */
   audioVariant?: 'sub' | 'dub';
   /** Provider-declared subtitle presentation, not independently verified. */
   animeSubtitleMode?: 'hard' | 'soft';
+  /** Internal source-catalog label hint; never used as measured language evidence or shown to clients. */
   audioLabel?: string;
-  /** Dynamically discovered BCP-47 language codes carried inside a multi-audio stream. */
+  /** Provider-reported language codes; selectable as source-language choices when no measured language is available. */
+  reportedAudioLangs?: string[];
+  /** BCP-47 language codes measured from this stream's manifest/media tracks only. */
   availableAudioLangs?: string[];
-  /** True when the manifest itself carries multiple muxed audio tracks. */
+  /** True only when measured manifest/media metadata names multiple distinct languages. */
   multiAudio?: boolean;
   /**
    * Evidence measured during THIS request, carried with the candidate.
@@ -147,6 +154,9 @@ export interface RawStreamCandidate {
     manifestAudioRenditions?: number;
     manifestVideoVariants?: number;
     durationSec?: number;
+    /** Distinct quality heights/option count measured from this manifest. */
+    qualityLadder?: number[];
+    qualityOptions?: number;
   };
   /** Direct non-manifest external audio files (m4a/mp3/aac) for ExternalAudioSync. */
   audioTracks?: RawTrackRef[];
@@ -213,23 +223,30 @@ export interface UniformStreamOption {
   quality: string;
   /** Distinct rendition heights (desc) for multi-quality ABR streams. */
   qualityLadder?: number[];
-  /** Number of quality options when known (>1 ranks above single/unknown). */
+  /** The provider or measured evidence advertises a 2160p/4K rendition. */
+  fourKCapable?: boolean;
+  /** Measured quality-option count when available; a count alone is not a real ladder. */
   qualityOptions?: number;
   qualityLabelsUnreliable?: boolean;
   /** Opaque 12-char HMAC digest identifying shared upstream streams without leaking URLs */
   fingerprint?: string;
   /** Not confirmed reachable by the backend liveness probe; still retained as a fallback. */
   livenessUnverified?: boolean;
+  /** True only when measured runtime matches title metadata; false means unmeasured/mismatched fallback. */
+  runtimeMatch?: boolean;
   /** Confirmed anime priority lane with reachable manifest; not proof of full playback. */
   animePriority?: boolean;
   /** Anime lane not confirmed reachable by the liveness probe. */
   animeUnverified?: boolean;
   /** Optional edge latency hint in ms for initial candidate ordering */
   latencyHintMs?: number;
+  /** Measured language codes from this stream's manifest/media tracks. */
   audioLang?: string;
-  /** Provider-declared SUB/DUB source mode, never an asserted manifest language. */
-  audioVariant?: 'sub' | 'dub';
+  /** Provider-reported languages retained separately from measured tracks; the player exposes them as source-level language choices. */
+  reportedAudioLangs?: string[];
+  /** BCP-47 languages measured from this stream's manifest/media tracks. */
   availableAudioLangs?: string[];
+  /** True only when measured manifest/media metadata names multiple distinct languages. */
   multiAudio?: boolean;
   audioTracks: { lang: string; label: string; url: string }[];
   subtitles: { lang: string; label: string; url: string; format?: 'vtt' | 'srt' | 'ass' }[];

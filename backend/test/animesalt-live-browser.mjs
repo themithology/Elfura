@@ -24,7 +24,9 @@ for (const flag of [
 process.env.ELFURA_ANIMESALT_ENABLED = '1';
 
 const samples = [
-  { id: '46260', title: 'Naruto', episodes: [1, 2] },
+  // The automatic TMDB map intentionally has no Naruto route; the live
+  // coverage matrix verified its explicit AniList route succeeds.
+  { id: '46260', title: 'Naruto', anilistId: '20', episodes: [1, 2] },
   // TMDB's Jujutsu Kaisen season-1 crosswalk contains multiple AniList IDs;
   // exercise it only with the caller's explicit identity, never the API's first row.
   { id: '95479', title: 'Jujutsu Kaisen', anilistId: '113415', episodes: [1, 2] },

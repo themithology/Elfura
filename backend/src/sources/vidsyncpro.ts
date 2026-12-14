@@ -229,8 +229,8 @@ export function vidsyncProCandidates(body: unknown, referer: string = DEFAULT_RE
       quality,
       ...(ladder.length ? { qualityLadder: ladder, qualityOptions: ladder.length } : { qualityOptions: 1 }),
       ...(audioLang.code !== 'und' ? { claimedAudioLang: audioLang.code, audioLabel: audioLang.label } : {}),
-      ...(availableAudioLangs.length ? { availableAudioLangs } : {}),
-      ...(availableAudioLangs.length > 1 ? { multiAudio: true } : {}),
+      ...(availableAudioLangs.length > 1 ? { claimedAudioLangs: availableAudioLangs, audioLayoutHint: 'multi' as const } :
+        availableAudioLangs.length === 1 ? { claimedAudioLangs: availableAudioLangs } : {}),
       ...(latencyMs !== undefined ? { latencyMs } : {}),
       ...(subtitles.length ? { subtitles } : {}),
       rank: 0, // assigned after sorting

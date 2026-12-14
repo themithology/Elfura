@@ -209,9 +209,19 @@ export function openAny(input) {
 /* ── payload → candidates ──────────────────────────────────────────────────── */
 /** Quality as the provider declares it, normalised to the board's `NNNp` shape. */
 export function qualityOf(raw) {
-    const text = String(raw ?? '');
-    const height = text.match(/\b(2160|1440|1080|720|480|360)p?\b/i)?.[1];
-    return height ? `${height}p` : 'auto';
+    const text = String(raw ?? '').normalize('NFKC');
+    const dimensionHeight = text.match(/\b\d{3,5}\s*[x×]\s*(4320|2160|1440|1080|960|720|576|540|480|360|240)\b/i)?.[1];
+    const labelledHeight = text.match(/\b(4320|2160|1440|1080|960|720|576|540|480|360|240)p?\b/i)?.[1];
+    const height = dimensionHeight ?? labelledHeight;
+    if (height) return `${height}p`;
+    if (/\b8\s*k\b/i.test(text)) return '4320p';
+    if (/\b(?:4\s*k|uhd|ultra[\s._-]*hd)\b/i.test(text)) return '2160p';
+    return 'auto';
+}
+/** A generic API quality value must not mask a useful resolution in its label. */
+function rowQuality(row) {
+    const quality = qualityOf(row.quality);
+    return quality !== 'auto' ? quality : qualityOf(row.label);
 }
 /**
  * Stream rows → candidates, keeping unknown-language media and counting every
@@ -241,7 +251,8 @@ function mergeDuplicateCandidate(existing, incoming) {
         delete merged.availableAudioLangs;
     }
     if (existing.quality === 'auto' && incoming.quality !== 'auto') merged.quality = incoming.quality;
-    if (incoming.audioLabel === 'Multi-Audio') {
+    if (incoming.audioLayoutHint === 'multi' || incoming.audioLabel === 'Multi-Audio') {
+        merged.audioLayoutHint = 'multi';
         merged.audioLabel = 'Multi-Audio';
         UNKNOWN_AUDIO_MODE_CONFLICTS.delete(merged);
     }
@@ -333,7 +344,7 @@ export function nxCandidatesDetailed(payload, origin = DEFAULT_ORIGIN) {
         const multi = claimsMultiAudio(row);
         const unknownMode = unknownAudioModeLabel(row, langs, multi);
         const headers = candidateHeaders({ ...row, url: url.href }, origin);
-        const quality = qualityOf(row.quality ?? row.label);
+        const quality = rowQuality(row);
         const candidate = {
             key: url.href,
             type,
@@ -347,7 +358,7 @@ export function nxCandidatesDetailed(payload, origin = DEFAULT_ORIGIN) {
             ...(langs.length > 1 ? { claimedAudioLangs: langs } : {}),
             // Keep an explicit unknown-language Dub/Sub row eligible and visibly
             // marked as such; this is not used as a language guess or `audioVariant`.
-            ...(multi ? { audioLabel: 'Multi-Audio' } : unknownMode ? { audioLabel: unknownMode } : {}),
+            ...(multi ? { audioLayoutHint: 'multi' } : unknownMode ? { audioLabel: unknownMode } : {}),
         };
         if (langs.length === 0) unlabelled++;
         if (multi || langs.length > 1) multiClaims++;

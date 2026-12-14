@@ -19,3 +19,12 @@ The Source 6 adapter in `backend/src/sources/vidsyncpro.ts` reads static per-epi
 The Source 1 adapter in `backend/src/sources/citadel.ts` queries a third-party discovery API hosted on `scrapper.rivestream.app` and relays the validated, signed HLS rows it returns.
 
 **Permission record:** the operator represented on 2026-11-26 that email authorization was received from the host operator granting TheOGPirateBot permission to use the RiveStream API, with the bot whitelisted for unthrottled access; the represented email grants API use permission only and is **not** a content license from any rightsholder, and Elfura has not independently verified the email (no sender headers retained). Any expansion beyond the existing approved adapter — including switching Source 1 to other lanes or adding lanes served by that API — requires the provider's documented lane list and will be recorded here per lane, each behind its own kill switch, before it ships. No credentials of any kind are stored in this repository.
+
+## Subtitle renderer assets
+
+Elfura bundles the following additional assets and libraries for subtitle playback:
+
+- **`@jellyfin/libass-wasm` 4.2.4 / SubtitlesOctopus** — the MIT wrapper notice is in [`public/licenses/SubtitleOctopus-MIT.txt`](public/licenses/SubtitleOctopus-MIT.txt); the upstream component attribution inventory is in [`public/licenses/libass-COPYRIGHT.txt`](public/licenses/libass-COPYRIGHT.txt), with a shipped summary in [`public/licenses/README.txt`](public/licenses/README.txt). The package metadata declares the combined terms `LGPL-2.1-or-later AND (FTL OR GPL-2.0-or-later) AND MIT AND MIT-Modern-Variant AND ISC AND NTP AND Zlib AND BSL-1.0` for the bundled renderer and WebAssembly components. The worker JavaScript, WASM, and bundled default WOFF2 in `public/libass/` are copied from that pinned package's `dist/js/` artifacts. Review the full upstream terms/source and applicable license obligations before redistributing these components; this notice is not a legal conclusion about compliance.
+- **Fredoka 500 (Medium)** — [`public/licenses/Fredoka-OFL-1.1.txt`](public/licenses/Fredoka-OFL-1.1.txt), SIL Open Font License 1.1. The bundled WOFF/WOFF2 font files are from `@fontsource/fredoka`.
+
+Vite copies the worker/WASM into `dist/libass/` (or `dist/lib/libass/` for the library build) and these license files into `dist/licenses/` (or `dist/lib/licenses/`). The Pterodactyl ZIP includes the contents of `dist/` and this `THIRD-PARTY-NOTICES.md`.

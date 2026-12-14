@@ -737,7 +737,11 @@ function mmBrowserFetchText(url, headers, opts) {
     },
     headers || {}
   );
-  return mmBrowserFetch().then(function (browserFetch) {
+  var requestContext = NAMA_REQUEST_CONTEXT.getStore();
+  var browserFetchPromise = requestContext && requestContext.browserFetch !== undefined
+    ? Promise.resolve(requestContext.browserFetch)
+    : mmBrowserFetch();
+  return browserFetchPromise.then(function (browserFetch) {
     var plain = function () {
       return namaFetchText(url, { headers: h, method: opts.method, body: opts.body }).then(function (text) {
         return { url: url, text: text };
@@ -1473,6 +1477,64 @@ function mmDirectServers(meta) {
   ];
 }
 
+function mmServerMatchesMeta(server, meta) {
+  var raw = String((server && server.url) || "");
+  var url;
+  try { url = new URL(raw); } catch (_) { return false; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+  var segments = url.pathname.split("/").filter(Boolean).map(function (part) {
+    try { return decodeURIComponent(part).toLowerCase(); } catch (_) { return part.toLowerCase(); }
+  });
+  var id = String(meta.tmdbId).toLowerCase();
+  for (var i = 0; i < segments.length; i++) {
+    if (segments[i] !== id) continue;
+    if (meta.type === "movie") {
+      if (segments[i - 1] === "movie" || segments[i - 1] === "movies") return true;
+      continue;
+    }
+    var season = String(meta.season);
+    var episode = String(meta.episode);
+    if (segments[i + 1] === season && segments[i + 2] === episode) return true;
+    if (segments[i + 1] === "s" + season && segments[i + 2] === "e" + episode) return true;
+    if (segments[i + 1] === "season" && segments[i + 2] === season &&
+        segments[i + 3] === "episode" && segments[i + 4] === episode) return true;
+  }
+  var queryId = ["id", "tmdb", "tmdbid", "tmdb_id"].map(function (key) {
+    return url.searchParams.get(key);
+  }).find(function (value) { return value === String(meta.tmdbId); });
+  if (!queryId) return false;
+  var pathType = segments.some(function (part) {
+    return meta.type === "movie" ? part === "movie" || part === "movies"
+      : part === "tv" || part === "show" || part === "shows" || part === "series";
+  });
+  var queryType = (url.searchParams.get("type") || url.searchParams.get("mediaType") || "").toLowerCase();
+  if (!pathType && queryType !== meta.type) return false;
+  if (meta.type === "movie") return true;
+  var querySeason = url.searchParams.get("season") || url.searchParams.get("s");
+  var queryEpisode = url.searchParams.get("episode") || url.searchParams.get("e");
+  return querySeason === String(meta.season) && queryEpisode === String(meta.episode);
+}
+
+/** Complete a confirmed TMDB server list with other known exact-ID extractors. */
+export function mergeMissingKnownExtractors(servers, directFallbacks, meta) {
+  var merged = (servers || []).slice();
+  var present = new Set();
+  merged.forEach(function (server) {
+    var raw = String((server && server.url) || "");
+    var index = MM_EXTRACTORS.findIndex(function (extractor) { return extractor.test.test(raw); });
+    if (index >= 0 && mmServerMatchesMeta(server, meta)) present.add(index);
+  });
+  (directFallbacks || []).forEach(function (server) {
+    var index = MM_EXTRACTORS.findIndex(function (extractor) {
+      return extractor.test.test(String((server && server.url) || ""));
+    });
+    if (index < 0 || present.has(index)) return;
+    present.add(index);
+    merged.push(server);
+  });
+  return merged;
+}
+
 function mmWatchServers(pageUrl) {
   return namaFetchText(pageUrl).then(function (html) {
     var cfg = mmJsonAfter(html, "const watchConfig =");
@@ -1545,9 +1607,10 @@ function mmFindServers(base, meta) {
 // The site path (mirror resolution + catalogue search + watch page) stalls
 // hard when the mirror rotator is parked or challenged. The direct TMDB-id
 // embeds need no site at all, so they are dispatched the moment the site
-// path has not produced servers within a bounded head start — previously they
-// ran only after the whole site path had finished or died, which is why
-// Source 2 missed the 20 s adapter window most of the time.
+// path has not produced servers within a bounded head start. Even when a
+// confirmed exact-ID page returns servers, its list can be partial; the
+// completed list below adds other known exact-ID extractors so one denied host
+// does not hide independent fallbacks.
 var MM_SITE_HEADSTART_MS = 4500;
 
 function mmExtractServers(site, servers, meta) {
@@ -1621,7 +1684,9 @@ function getStreamsForMeta(meta) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      var servers = out.servers && out.servers.length ? out.servers : mmDirectServers(meta);
+      var servers = out.servers && out.servers.length
+        ? mergeMissingKnownExtractors(out.servers, mmDirectServers(meta), meta)
+        : mmDirectServers(meta);
       resolveAll(mmExtractServers(out.site, servers, meta));
     }, function () {
       if (settled) return;
@@ -1658,7 +1723,11 @@ export function getStreams(meta, options) {
     tmdbId: String(meta.tmdbId),
     altTitles: Array.isArray(meta.altTitles) ? meta.altTitles.slice(0, 3) : [],
   });
-  return NAMA_REQUEST_CONTEXT.run({ fetchImpl: options.fetchImpl, diag: options.diag }, function () {
+  return NAMA_REQUEST_CONTEXT.run({
+    fetchImpl: options.fetchImpl,
+    browserFetch: options.browserFetch,
+    diag: options.diag,
+  }, function () {
     return getStreamsForMeta(providerMeta);
   }).then(function (streams) {
     namaDiag({ stage: "get-streams-final", streams: (streams || []).length });

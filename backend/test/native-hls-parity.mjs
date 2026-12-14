@@ -125,6 +125,9 @@ const cases = [
   mkCase('key + map lines', keyAndMap, 'https://cdn.example.com/fmp4/index.m3u8', { Referer: 'https://r.example/' }, undefined, undefined),
   mkCase('rousav api_key propagation', master, rousavBase, { Referer: 'https://r.example/' }, undefined, undefined),
   mkCase('forceProxy marks child manifests fp=1', master, base, undefined, undefined, { forceProxy: true }),
+  mkCase('viewer binding seals every child and prevents direct CDN offload', playlist80,
+    'https://cdn.example.com/movie/70000/720/index.m3u8', { Referer: 'https://r.example/' }, undefined,
+    { viewerBinding: 'V'.repeat(43), allowedOffloadBuckets: offloadBuckets, offloadRequireHttps: true }),
   mkCase('restrictedOrigin allows same origin', master, base, undefined, undefined, { restrictedOrigin: 'https://cdn.example.com' }),
   mkCase('restrictedOrigin rejects foreign origin', '#EXTM3U\n#EXTINF:6,\nhttps://evil.example.com/seg.ts\n', base, undefined, undefined, { restrictedOrigin: 'https://cdn.example.com' }),
   mkCase('offload bucket eligible (binary direct)', playlist80, 'https://cdn.example.com/movie/70000/720/index.m3u8', undefined, undefined, { allowedOffloadBuckets: offloadBuckets, offloadRequireHttps: true }),
@@ -170,6 +173,10 @@ for (const c of cases) {
   if (tsNorm.includes('<INVALID>') || tsNorm.includes('<EXPIRED>') || tsNorm.includes('<BAD-ENC>')) {
     failures++;
     console.error(`✗ ${c.name}: a ticket in the TypeScript output did not open`);
+    continue;
+  }
+  if (native && c.options?.viewerBinding && native.supportsViewerBinding?.() !== true) {
+    console.log(`✓ ${c.name} (native capability absent; binding case validated on TypeScript)`);
     continue;
   }
   if (native) {

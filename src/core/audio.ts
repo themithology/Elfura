@@ -29,24 +29,10 @@ export interface AudioTrack {
   /** Native: index into hls.audioTracks. External: media URL. Source: canonical lang tag. */
   ref: number | string;
   default?: boolean;
+  /** Provider metadata only; it cannot confirm the language of the audible track. */
+  reported?: boolean;
   codec?: string;
   channels?: number;
-  /** The language comes from a provider's source-mode label, not a tagged audio track. */
-  providerHint?: boolean;
-}
-
-/**
- * Generic source-mode hint for an explicitly marked subtitle/dub variant. This
- * is not verified language evidence: an explicit manifest language or a
- * multi-audio stream always takes priority. No provider IDs are special-cased.
- */
-export function providerVariantLanguage(source: {
-  audioVariant?: 'sub' | 'dub'; audioLang?: string;
-  availableAudioLangs?: string[]; multiAudio?: boolean;
-}): 'ja' | 'en' | null {
-  if (source.multiAudio || canonLang(source.audioLang) !== 'und' ||
-      (source.availableAudioLangs ?? []).some(l => canonLang(l) !== 'und')) return null;
-  return source.audioVariant === 'sub' ? 'ja' : source.audioVariant === 'dub' ? 'en' : null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -63,35 +49,64 @@ const displayStandard =
     ? new Intl.DisplayNames(['en'], { type: 'language', languageDisplay: 'standard' })
     : null;
 
-let reverseDisplayMap: Map<string, string> | null = null;
-function lookupTagByEnglishName(lowerName: string): string | undefined {
+const LANGUAGE_NAME_LOCALES = [
+  // Prioritize common South Asian endonyms before the broader fallback set;
+  // Hindi/Bengali labels are common in HLS manifests and should resolve fast.
+  'hi', 'bn', 'gu', 'kn', 'ml', 'mr', 'ne', 'pa', 'ta', 'te',
+  'ar', 'de', 'es', 'fa', 'fr', 'id', 'it', 'ja', 'ko', 'ms', 'nl',
+  'pl', 'pt', 'ru', 'si', 'th', 'tr', 'uk', 'ur', 'vi', 'zh', 'am',
+  'el', 'he', 'km', 'lo', 'my', 'or', 'sw',
+];
+
+const LANGUAGE_NAME_TAGS = (() => {
+  const tags: string[] = [];
+  for (let a = 97; a <= 122; a++) {
+    for (let b = 97; b <= 122; b++) tags.push(String.fromCharCode(a, b));
+  }
+  tags.push('es-419', 'pt-BR', 'zh-Hans', 'zh-Hant', 'fil');
+  return tags;
+})();
+
+// Reverse lookup is needed only for free-form labels such as "Hindi". Avoid
+// building a 40-locale × 681-tag table on the playback startup path: scan
+// providers lazily, stop at the first match, and cache both hits and misses.
+const languageNameLookupCache = new Map<string, string | null>();
+function lookupTagByLanguageName(name: string): string | undefined {
   if (!displayDialect) return undefined;
-  if (!reverseDisplayMap) {
-    reverseDisplayMap = new Map<string, string>();
-    const register = (tag: string) => {
+  const key = name.normalize('NFKC').trim().toLowerCase();
+  if (!key) return undefined;
+  if (languageNameLookupCache.has(key)) return languageNameLookupCache.get(key) ?? undefined;
+
+  const findIn = (provider: Intl.DisplayNames): string | undefined => {
+    for (const tag of LANGUAGE_NAME_TAGS) {
       try {
-        const loc = new Intl.Locale(tag);
-        const canonical = loc.baseName.toLowerCase();
-        for (const dn of [displayDialect, displayStandard]) {
-          const rendered = dn?.of(loc.baseName);
-          if (rendered && rendered.toLowerCase() !== canonical) {
-            reverseDisplayMap!.set(rendered.toLowerCase(), canonical);
-          }
-        }
+        const rendered = provider.of(tag)?.normalize('NFKC').trim().toLowerCase();
+        if (!rendered || rendered === tag.toLowerCase() || rendered !== key) continue;
+        return new Intl.Locale(tag).baseName.toLowerCase();
       } catch {
-        /* ignore unassigned 2-letter combinations */
-      }
-    };
-    for (let a = 97; a <= 122; a++) {
-      for (let b = 97; b <= 122; b++) {
-        register(String.fromCharCode(a, b));
+        /* ignore unassigned or unsupported tags */
       }
     }
-    for (const regional of ['es-419', 'pt-BR', 'zh-Hans', 'zh-Hant', 'fil']) {
-      register(regional);
+    return undefined;
+  };
+
+  // English names are most recognizable, so try them before localized aliases.
+  let result = findIn(displayDialect) ??
+    (displayStandard ? findIn(displayStandard) : undefined);
+  if (!result) {
+    for (const locale of LANGUAGE_NAME_LOCALES) {
+      try {
+        result = findIn(new Intl.DisplayNames([locale], { type: 'language' }));
+        if (result) break;
+      } catch {
+        /* optional runtime locale */
+      }
     }
   }
-  return reverseDisplayMap.get(lowerName);
+
+  if (languageNameLookupCache.size >= 512) languageNameLookupCache.clear();
+  languageNameLookupCache.set(key, result ?? null);
+  return result;
 }
 
 const GENERIC_PLACEHOLDER_NAME_RE =
@@ -100,16 +115,13 @@ const GENERIC_PLACEHOLDER_NAME_RE =
 export function canonLang(raw?: string | null): string {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) return 'und';
-  const lower = trimmed.toLowerCase();
+  const lower = trimmed.normalize('NFKC').toLowerCase();
   if (lower === 'original' || lower === 'default' || lower === 'und' || lower === 'unknown') {
     return 'und';
   }
   if (lower === 'mul' || lower === 'multi' || lower === 'multi-audio') {
     return 'mul';
   }
-
-  const byEnglishName = lookupTagByEnglishName(lower);
-  if (byEnglishName) return byEnglishName;
 
   // Some HLS encoders put a provider qualifier in LANGUAGE as well as NAME,
   // e.g. "hindi-(ms)" / "Hindi (MS)". It is not a BCP-47 subtag. Resolve
@@ -136,6 +148,11 @@ export function canonLang(raw?: string | null): string {
       /* fall through */
     }
   }
+
+  // Build the CLDR reverse index only for free-form names; ordinary ISO/BCP-47
+  // HLS LANGUAGE attributes stay on the fast path above.
+  const byLanguageName = lookupTagByLanguageName(lower);
+  if (byLanguageName) return byLanguageName;
   return 'und';
 }
 
@@ -202,42 +219,103 @@ export function trackLanguage(lang?: string | null, label?: string | null): stri
   // HLS/DASH names commonly include channel or provider words around a
   // language ("English Audio", "Hindi 5.1"). Only accept a single distinct
   // recognized language; "Hindi / English" is ambiguous and stays `und`.
-  for (const token of unnumbered.split(/[^\p{L}\p{N}_-]+/u)) {
+  for (const token of unnumbered.split(/[^\p{L}\p{M}\p{N}_-]+/u)) {
     if (token.length >= 4) add(token);
   }
   return candidates.size === 1 ? [...candidates][0] : 'und';
 }
 
+export interface HlsAudioRenditionMetadata {
+  lang: string;
+  name: string;
+  uri?: string;
+  default: boolean;
+}
+
+function hlsAttributeValue(line: string, name: string): string | undefined {
+  const colon = line.indexOf(':');
+  if (colon < 0) return undefined;
+  const wanted = name.toUpperCase();
+  let cursor = colon + 1;
+  while (cursor < line.length) {
+    while (cursor < line.length && (line[cursor] === ',' || line[cursor].trim() === '')) cursor++;
+    const start = cursor;
+    while (cursor < line.length && /[A-Za-z0-9-]/.test(line[cursor])) cursor++;
+    if (cursor === start) {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    const key = line.slice(start, cursor).toUpperCase();
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    if (line[cursor] !== '=') {
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      continue;
+    }
+    cursor++;
+    while (cursor < line.length && line[cursor].trim() === '') cursor++;
+    let value = '';
+    const quote = line[cursor] === '"' || line[cursor] === "'" ? line[cursor] : '';
+    if (quote) {
+      cursor++;
+      while (cursor < line.length && line[cursor] !== quote) value += line[cursor++];
+      if (line[cursor] === quote) cursor++;
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+    } else {
+      const valueStart = cursor;
+      while (cursor < line.length && line[cursor] !== ',') cursor++;
+      value = line.slice(valueStart, cursor).trim();
+    }
+    if (key === wanted) return value;
+  }
+  return undefined;
+}
+
+/** Parse actual HLS AUDIO rendition attributes using the same language-label rules as engine tracks. */
+export function extractHlsAudioRenditions(manifestText: string): HlsAudioRenditionMetadata[] {
+  const tracks: HlsAudioRenditionMetadata[] = [];
+  for (const rawLine of manifestText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.toUpperCase().startsWith('#EXT-X-MEDIA:') ||
+        hlsAttributeValue(line, 'TYPE')?.toUpperCase() !== 'AUDIO') continue;
+    const name = hlsAttributeValue(line, 'NAME')?.trim() ?? '';
+    const declaredLanguage = hlsAttributeValue(line, 'LANGUAGE');
+    const uri = hlsAttributeValue(line, 'URI')?.trim() || undefined;
+    tracks.push({
+      lang: trackLanguage(declaredLanguage, name),
+      name,
+      ...(uri ? { uri } : {}),
+      default: hlsAttributeValue(line, 'DEFAULT')?.toUpperCase() === 'YES',
+    });
+  }
+  return tracks;
+}
+
 /**
- * Language badge for a source row. Provider-declared lists are display hints
- * only; only `availableAudioLangs` is used as a discovered track list by the
- * player, and the backend keeps unverified claims in `claimedAudioLangs`.
+ * Compact language badge for a source row. Measured manifest/media languages
+ * take precedence; provider hints keep their normal language name so the menu
+ * stays readable. Provenance remains in `reportedAudioLangs` and never counts
+ * as active audio or an automatic-ranking advantage.
  */
 export function sourceLanguageLabel(source: {
   audioLang?: string | null;
-  claimedAudioLang?: string | null;
-  claimedAudioLangs?: readonly string[];
   availableAudioLangs?: readonly string[];
+  reportedAudioLangs?: readonly string[];
   multiAudio?: boolean;
 }): string {
   const normalizeList = (values: readonly string[] | undefined) => [...new Set(
-    (values ?? []).map(canonLang).filter((lang) => lang !== 'und'),
+    (values ?? []).map(canonLang).filter((lang) => lang !== 'und' && lang !== 'mul'),
   )];
   const available = normalizeList(source.availableAudioLangs);
   if (available.length > 1) return available.map((lang) => languageLabel(lang)).join(' + ');
 
-  const single = source.audioLang && canonLang(source.audioLang) !== 'und'
+  const measuredSingle = source.audioLang ? canonLang(source.audioLang) : 'und';
+  const single = measuredSingle !== 'und' && measuredSingle !== 'mul'
     ? source.audioLang
-    : source.claimedAudioLang && canonLang(source.claimedAudioLang) !== 'und'
-      ? source.claimedAudioLang
-      : undefined;
+    : available[0];
   if (single) return languageLabel(single);
-  if (available.length === 1) return languageLabel(available[0]);
 
-  const claimed = normalizeList(source.claimedAudioLangs);
-  if (claimed.length) return claimed.map((lang) => languageLabel(lang)).join(' + ');
-  if (source.multiAudio) return 'Multi-Audio';
-  return 'Unknown';
+  const reported = normalizeList(source.reportedAudioLangs);
+  return reported.map((lang) => languageLabel(lang)).join(' + ');
 }
 
 /**
@@ -498,7 +576,7 @@ export function savePreferredAudio(lang: string): void {
 export function buildTrackList(input: {
   native?: { lang: string; label?: string; id: number; default?: boolean; codec?: string; channels?: number }[];
   external?: { lang: string; label?: string; url: string }[];
-  discoveredSourceLangs?: { lang: string; label?: string; active?: boolean; providerHint?: boolean }[];
+  discoveredSourceLangs?: { lang: string; label?: string; active?: boolean; reported?: boolean }[];
 }): AudioTrack[] {
   const out: AudioTrack[] = [];
   const labelCounts = new Map<string, number>();
@@ -538,44 +616,53 @@ export function buildTrackList(input: {
 
   const discovered = input.discoveredSourceLangs ?? [];
   if (discovered.length > 0) {
-    // If active stream is a single-audio dub whose single native track reported 'und'
-    // ("Audio"), upgrade its lang/label to the active source's known dub language.
-    const activeSourceEntry = discovered.find((d) => d.active);
+    // Measured source evidence must win deduplication against a report-only
+    // claim for the same language, regardless of provider/list order.
+    const orderedDiscovered = [
+      ...discovered.filter((entry) => !entry.reported),
+      ...discovered.filter((entry) => entry.reported),
+    ];
+    // Prefer a measured active source when one exists. A report-only active
+    // source does not establish which language is audible.
+    const activeSourceEntry = discovered.find((entry) => entry.active && !entry.reported) ??
+      discovered.find((entry) => entry.active);
     if (out.length === 1 && out[0].lang === 'und' && activeSourceEntry) {
       const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
-      if (activeLang !== 'und') {
+      // Only measured source metadata can relabel an engine-native track. A
+      // provider report remains a separate, explicitly marked choice.
+      if (activeLang !== 'und' && !activeSourceEntry.reported) {
         out[0].lang = activeLang;
         out[0].label = languageLabel(activeLang, activeSourceEntry.label);
-        if (activeSourceEntry.providerHint) out[0].providerHint = true;
+        out[0].default = true;
       }
-      out[0].default = true;
-    } else if (out.length === 0 && activeSourceEntry) {
+    } else if (out.length === 0 && activeSourceEntry && !activeSourceEntry.reported) {
       const activeLang = trackLanguage(activeSourceEntry.lang, activeSourceEntry.label);
-      out.push({
-        id: `source:${activeLang}`,
-        kind: 'source',
-        lang: activeLang,
-        label: uniqueLabel(languageLabel(activeLang, activeSourceEntry.label)),
-        ref: activeLang,
-        default: true,
-        ...(activeSourceEntry.providerHint ? { providerHint: true } : {}),
-      });
+      if (activeLang !== 'und') {
+        out.push({
+          id: `source:${activeLang}`,
+          kind: 'source',
+          lang: activeLang,
+          label: uniqueLabel(languageLabel(activeLang, activeSourceEntry.label)),
+          ref: activeLang,
+          default: true,
+        });
+      }
     }
 
-    for (const d of discovered) {
+    for (const d of orderedDiscovered) {
       const cLang = trackLanguage(d.lang, d.label);
-      const alreadyCovered = out.some((t) =>
-        cLang === 'und' ? t.lang === 'und' : matchScore(cLang, t.lang) === 0,
-      );
+      if (cLang === 'und') continue;
+      const alreadyCovered = out.some((t) => matchScore(cLang, t.lang) === 0);
       if (alreadyCovered) continue;
+      const language = languageLabel(cLang, d.label);
       out.push({
         id: `source:${cLang}`,
         kind: 'source',
         lang: cLang,
-        label: uniqueLabel(languageLabel(cLang, d.label)),
+        label: uniqueLabel(language),
         ref: cLang,
-        default: !!d.active,
-        ...(d.providerHint ? { providerHint: true } : {}),
+        default: !d.reported && !!d.active,
+        ...(d.reported ? { reported: true } : {}),
       });
     }
   }

@@ -11,7 +11,7 @@ const buildModule = async (entry) => {
     platform: 'node',
     format: 'esm',
     write: false,
-    external: ['hls.js', 'dashjs'],
+    external: ['hls.js', 'dashjs', '@jellyfin/libass-wasm'],
   });
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 };
@@ -74,6 +74,40 @@ function makePlayer({ audioTracks, hls = null, dash = null, HlsClass = null, Das
   return player;
 }
 
+// A report-only source choice may express intent, but getState never exposes it
+// as the engine-confirmed active language or track.
+{
+  const player = makePlayer({ audioTracks: [] });
+  const reportedTrack = {
+    id: 'source:hi', kind: 'source', lang: 'hi', label: 'Hindi',
+    ref: 'hi', reported: true,
+  };
+  Object.assign(player, {
+    currentAudio: reportedTrack,
+    desiredAudioLang: 'hi',
+    input: { config: { lang: 'hi', persistAudio: false } },
+    video: {
+      currentTime: 0, duration: 0, paused: true, ended: false,
+      buffered: { length: 0 }, volume: 1, playbackRate: 1,
+    },
+    effectiveHeight: 0,
+    qualityMode: 'auto',
+    zoomMode: 'fit',
+    audioBoostPct: 100,
+    subtitleOffsetSec: 0,
+    currentSubtitle: null,
+    renderer: null,
+    isFullscreenActive: () => false,
+    canRequestFullscreen: () => false,
+  });
+  const state = player.getState();
+  assert.equal(state.audioId, null);
+  assert.equal(state.audioLang, null,
+    'provider-reported language is not presented as confirmed playback');
+  assert.equal(state.preferredAudioLang, 'hi',
+    'the requested Hindi preference remains available independently');
+}
+
 // HLS: a property assignment is not success; the engine must emit the matching
 // AUDIO_TRACK_SWITCHED event. A missing acknowledgement rolls the index back.
 {
@@ -112,10 +146,422 @@ function makePlayer({ audioTracks, hls = null, dash = null, HlsClass = null, Das
   assert.equal(await player.switchHlsAudioTrack(0, requestSeq, 10), false);
   assert.equal(hls.audioTrack, 1, 'failed HLS switch should restore the last confirmed rendition');
 
+  player.currentAudio = null;
+  assert.equal(await player.switchHlsAudioTrack(1, requestSeq, 10), false,
+    'a selected HLS index without the switched event is not confirmed');
+  assert.equal(player.currentAudio, null);
+
+  player.currentAudio = native[1];
   player.switchHlsAudioTrack = async () => false;
   assert.equal(await player.setAudio('native:0'), false, 'an unconfirmed native switch is not reported as successful');
   assert.equal(player.currentAudio.lang, 'hi', 'failed switch preserves the last confirmed selection');
   assert.equal(player.emittedEvents.filter(({ event }) => event === 'audioChange').length, 1, 'failed switch emits no audioChange event');
+}
+
+// Source 3 can carry provider-reported languages without proving that its
+// active, unlabelled audio stream is actually one of them. Selecting that same
+// report-only source must not change the selected-language label or emit a
+// successful audioChange without an engine switch.
+{
+  const claimedSource = {
+    id: 'source-3:reported',
+    sourceId: 'source-3',
+    type: 'hls',
+    url: '/fixture/source-3-reported.m3u8',
+    quality: '1080p',
+    multiAudio: false,
+    reportedAudioLangs: ['hi'],
+    audioTracks: [],
+    subtitles: [],
+  };
+  const nativeTrack = { id: 'native:0', kind: 'native', lang: 'und', label: 'Audio', ref: 0 };
+  const reportedChoice = { id: 'source:hi', kind: 'source', lang: 'hi', label: 'Hindi', ref: 'hi' };
+  const player = makePlayer({ audioTracks: [nativeTrack, reportedChoice] });
+  Object.assign(player, {
+    sources: [claimedSource],
+    currentSource: claimedSource,
+    currentAudio: nativeTrack,
+    video: { currentTime: 12, paused: true, readyState: 2, muted: false, volume: 1 },
+    shell: { dataset: {} },
+    input: { config: { persistAudio: false, audioTracks: [], subsrc: [] } },
+  });
+  let engineProbeCount = 0;
+  player.canPreProbeViaFetch = () => false;
+  player.probeRawCandidateForLanguage = async () => {
+    engineProbeCount++;
+    return { ok: true };
+  };
+
+  assert.equal(await player.setAudio('source:hi'), false,
+    'a provider report cannot confirm the already-active unlabelled stream as Hindi');
+  assert.equal(engineProbeCount, 0,
+    'the exact same report-only media is not reattached as if it were a different language');
+  assert.equal(player.currentAudio.id, 'native:0', 'the active audio label remains unchanged');
+  assert.equal(player.emittedEvents.filter(({ event }) => event === 'audioChange').length, 0,
+    'no successful audioChange is emitted without an audible switch');
+  const unavailable = player.emittedEvents.filter(({ event }) => event === 'audio:unavailable');
+  assert.equal(unavailable.length, 1,
+    'a manual unverified same-source language choice reports that it did not switch');
+  assert.equal(unavailable[0].payload.manual, true,
+    'unavailable feedback is explicitly associated with the manual choice');
+}
+
+// An automatic startup language probe may finish silently when the requested
+// dub is unavailable; only an explicit viewer choice raises a toast/event.
+{
+  const source = {
+    id: 'boot-multi', sourceId: 'source-1', label: 'Source 1', type: 'hls',
+    url: '/fixture/boot-multi.m3u8', quality: 'auto', multiAudio: true,
+    audioTracks: [], subtitles: [],
+  };
+  const player = makePlayer({ audioTracks: [] });
+  const events = [];
+  Object.assign(player, {
+    sources: [source],
+    currentSource: source,
+    currentAudio: null,
+    desiredAudioLang: null,
+    initialAudioApplied: false,
+    initialAudioPreferenceDispatch: false,
+    video: { currentTime: 0, paused: true, readyState: 2, muted: false, volume: 1 },
+    shell: { dataset: {} },
+    input: { config: { persistAudio: false, audioTracks: [], subsrc: [] } },
+    emit(event, payload) { events.push({ event, payload }); },
+    canPreProbeViaFetch: () => false,
+    async probeRawCandidateForLanguage() { return { ok: false, loadFailed: false }; },
+    async activateSourceOption(option) { this.currentSource = option; },
+  });
+  assert.equal(await player.setInitialAudioPreference('hi'), false,
+    'an unavailable startup preference does not become a successful audio selection');
+  assert.equal(events.some(({ event }) => event === 'audio:searching' || event === 'audio:unavailable'), false,
+    'automatic startup probes do not surface noisy language-search notices');
+}
+
+// A measured single-language source can satisfy a boot preference before its
+// first frame without advertising that language as active playback prematurely.
+{
+  const source = {
+    id: 'single-hi', sourceId: 'source-4', type: 'mp4', url: '/fixture/single-hi.mp4',
+    audioLang: 'hi', multiAudio: false, audioTracks: [], subtitles: [],
+  };
+  const track = { id: 'source:hi', kind: 'source', lang: 'hi', label: 'Hindi', ref: 'hi' };
+  const player = makePlayer({ audioTracks: [track] });
+  Object.assign(player, {
+    currentSource: source,
+    sources: [source],
+    currentAudio: null,
+    desiredAudioLang: 'hi',
+    video: { currentTime: 0, paused: true, readyState: 0, muted: false, volume: 1 },
+    input: { config: { persistAudio: false, audioTracks: [], subsrc: [] } },
+  });
+  assert.equal(await player.setAudio('hi'), true, 'the measured source does not need a redundant language probe');
+  assert.equal(player.currentAudio, null, 'a boot preference does not become active before media is ready');
+  assert.equal(player.emittedEvents.filter(({ event }) => event === 'audioChange').length, 0);
+  player.video.readyState = 2;
+  player.video.paused = false;
+  player.confirmSingleSourceAudio();
+  assert.equal(player.currentAudio?.lang, 'hi', 'ready single-language playback confirms the source-level track');
+
+  player.currentAudio = { id: 'native:0', kind: 'native', lang: 'und', label: 'Audio', ref: 0, default: true };
+  player.audioTracks = [player.currentAudio, track];
+  player.engineKind = 'native';
+  player.confirmSingleSourceAudio();
+  assert.equal(player.currentAudio?.lang, 'hi', 'single-source evidence can refine an unknown one-track native label');
+}
+
+// Native HLS (notably Safari's fallback path): enumerate AudioTrackList
+// language/name metadata, honor the requested language, and switch the enabled
+// rendition when the viewer chooses another native track.
+{
+  const trackListeners = new Map();
+  const nativeTracks = [
+    { language: 'eng', label: 'English Stereo', enabled: true },
+    { language: 'und', label: 'हिन्दी 5.1', enabled: false },
+  ];
+  const audioTrackList = {
+    length: nativeTracks.length,
+    addEventListener(event, fn) {
+      const set = trackListeners.get(event) ?? new Set();
+      set.add(fn);
+      trackListeners.set(event, set);
+    },
+    removeEventListener(event, fn) { trackListeners.get(event)?.delete(fn); },
+    dispatch(event) { for (const fn of [...(trackListeners.get(event) ?? [])]) fn({ type: event }); },
+  };
+  nativeTracks.forEach((track, index) => { audioTrackList[index] = track; });
+  const videoListeners = new Map();
+  const video = {
+    audioTracks: audioTrackList,
+    currentTime: 0,
+    paused: true,
+    readyState: 0,
+    muted: false,
+    volume: 1,
+    playbackRate: 1,
+    addEventListener(event, fn) {
+      const set = videoListeners.get(event) ?? new Set();
+      set.add(fn);
+      videoListeners.set(event, set);
+    },
+    removeEventListener(event, fn) { videoListeners.get(event)?.delete(fn); },
+    dispatch(event) { for (const fn of [...(videoListeners.get(event) ?? [])]) fn({ type: event }); },
+    canPlayType: () => 'maybe',
+    play: async () => {},
+    pause() {},
+    removeAttribute() {},
+  };
+  const player = makePlayer({ audioTracks: [] });
+  Object.assign(player, {
+    video,
+    currentSource: { id: 'native-hls', sourceId: 'source-1', multiAudio: true, audioTracks: [], subtitles: [] },
+    desiredAudioLang: 'hi',
+    initialAudioApplied: true,
+    engineKind: 'native',
+    engineLoadSeq: 41,
+    input: { config: { autoplay: false, lang: 'hi', audioTracks: [], persistAudio: false } },
+  });
+  player.recordDiscoveredAudioLangs = ElfuraPlayer.prototype.recordDiscoveredAudioLangs;
+
+  player.loadNative('/hls/master.m3u8', 41);
+  video.dispatch('loadedmetadata');
+  assert.deepEqual(player.audioTracks.filter(track => track.kind === 'native').map(track => track.lang), ['hi', 'en'],
+    'native HLS language tags and unambiguous rendition names must become native choices');
+  assert.equal(player.currentAudio?.lang, 'hi', 'the requested native HLS language is selected');
+  assert.equal(nativeTracks[0].enabled, false);
+  assert.equal(nativeTracks[1].enabled, true, 'the native HLS rendition is actually enabled');
+
+  assert.equal(await player.setAudio('native:0'), true);
+  assert.equal(player.currentAudio?.lang, 'en');
+  assert.equal(nativeTracks[0].enabled, true, 'setAudio switches the native HLS rendition');
+  assert.equal(nativeTracks[1].enabled, false);
+  nativeTracks[1].enabled = true;
+  player.refreshNativeAudioTracks(41, true);
+  assert.equal(player.currentAudio, null,
+    'ambiguous multiple enabled native tracks do not produce a guessed active language');
+  player.clearNativeAudioTrackListeners();
+}
+
+// Native media also refuses to equate a report/manifest language list with a
+// specific rendition when the browser exposes multiple unlabelled AudioTracks.
+{
+  const listeners = new Map();
+  const nativeTracks = [
+    { language: 'und', label: 'Audio 1', enabled: true },
+    { language: 'und', label: 'Audio 2', enabled: false },
+  ];
+  const audioTrackList = {
+    length: nativeTracks.length,
+    addEventListener(event, listener) {
+      const set = listeners.get(event) ?? new Set();
+      set.add(listener);
+      listeners.set(event, set);
+    },
+    removeEventListener(event, listener) { listeners.get(event)?.delete(listener); },
+  };
+  nativeTracks.forEach((track, index) => { audioTrackList[index] = track; });
+  const videoListeners = new Map();
+  const video = {
+    audioTracks: audioTrackList,
+    currentTime: 0,
+    paused: true,
+    readyState: 0,
+    muted: false,
+    volume: 1,
+    playbackRate: 1,
+    addEventListener(event, listener) {
+      const set = videoListeners.get(event) ?? new Set();
+      set.add(listener);
+      videoListeners.set(event, set);
+    },
+    removeEventListener(event, listener) { videoListeners.get(event)?.delete(listener); },
+    dispatch(event) {
+      for (const listener of [...(videoListeners.get(event) ?? [])]) listener({ type: event });
+    },
+    canPlayType: () => 'maybe',
+    play: async () => {},
+    pause() {},
+    removeAttribute() {},
+  };
+  const source = {
+    id: 'source-3:measured-multi', sourceId: 'source-3', type: 'mp4',
+    url: '/fixture/source-3-measured.mp4', multiAudio: true,
+    availableAudioLangs: ['en', 'hi'], audioTracks: [], subtitles: [],
+  };
+  const player = makePlayer({ audioTracks: [] });
+  let settled;
+  const probe = { seq: 9, targetLang: 'hi', opt: source, settle(result) { settled = result; } };
+  Object.assign(player, {
+    video,
+    sources: [source],
+    currentSource: source,
+    activeProbe: probe,
+    desiredAudioLang: 'hi',
+    initialAudioApplied: true,
+    engineKind: 'native',
+    engineLoadSeq: 52,
+    input: { config: { autoplay: false, lang: null, audioTracks: [], persistAudio: false } },
+  });
+  player.loadNative(source.url, 52);
+  video.dispatch('loadedmetadata');
+  assert.deepEqual(settled, { ok: false, loadFailed: false },
+    'measured language availability does not pick an unknown native track index');
+  player.clearNativeAudioTrackListeners();
+}
+
+// A matching native language tag is still not a successful source selection if
+// the browser refuses to enable that AudioTrack. The label must be active, not
+// merely present in the track list.
+{
+  const listeners = new Map();
+  const disabledTrack = {
+    language: 'hi',
+    label: 'Hindi',
+    _enabled: false,
+    get enabled() { return this._enabled; },
+    set enabled(value) { if (!value) this._enabled = false; },
+  };
+  const audioTrackList = {
+    length: 1,
+    0: disabledTrack,
+    addEventListener(event, listener) {
+      const set = listeners.get(event) ?? new Set();
+      set.add(listener);
+      listeners.set(event, set);
+    },
+    removeEventListener(event, listener) { listeners.get(event)?.delete(listener); },
+  };
+  const videoListeners = new Map();
+  const video = {
+    audioTracks: audioTrackList,
+    currentTime: 0,
+    paused: true,
+    readyState: 0,
+    muted: false,
+    volume: 1,
+    playbackRate: 1,
+    addEventListener(event, listener) {
+      const set = videoListeners.get(event) ?? new Set();
+      set.add(listener);
+      videoListeners.set(event, set);
+    },
+    removeEventListener(event, listener) { videoListeners.get(event)?.delete(listener); },
+    dispatch(event) { for (const listener of [...(videoListeners.get(event) ?? [])]) listener({ type: event }); },
+    canPlayType: () => 'maybe',
+    play: async () => {},
+    pause() {},
+    removeAttribute() {},
+  };
+  const source = {
+    id: 'native-disabled-hi', sourceId: 'source-3', type: 'mp4',
+    url: '/fixture/native-disabled-hi.mp4', multiAudio: true,
+    availableAudioLangs: ['en', 'hi'], audioTracks: [], subtitles: [],
+  };
+  const player = makePlayer({ audioTracks: [] });
+  let settled;
+  const probe = { seq: 10, targetLang: 'hi', opt: source, settle(result) { settled = result; } };
+  Object.assign(player, {
+    video,
+    sources: [source],
+    currentSource: source,
+    activeProbe: probe,
+    desiredAudioLang: 'hi',
+    initialAudioApplied: true,
+    engineKind: 'native',
+    engineLoadSeq: 53,
+    input: { config: { autoplay: false, lang: 'hi', audioTracks: [], persistAudio: false } },
+  });
+  player.loadNative(source.url, 53);
+  video.dispatch('loadedmetadata');
+  assert.deepEqual(settled, { ok: false, loadFailed: false },
+    'a language-matching track that remains disabled is not an engine-confirmed selection');
+  assert.equal(disabledTrack.enabled, false);
+  assert.notEqual(player.currentAudio?.lang, 'hi',
+    'native metadata and the requested preference cannot label a track the browser refused to enable');
+  assert.equal(player.desiredAudioLang, 'hi');
+  player.clearNativeAudioTrackListeners();
+}
+
+// hls.js: match a requested rendition from its manifest metadata even when the
+// LANGUAGE field is und and NAME contains a localized, channel-qualified label.
+{
+  const player = makePlayer({ audioTracks: [] });
+  const confirmedEnglish = { id: 'native:0', kind: 'native', lang: 'en', label: 'English', ref: 0 };
+  const hls = { audioTrack: 0 };
+  let dispatchedPreference = null;
+  Object.assign(player, {
+    currentSource: { id: 'hls-multi', sourceId: 'source-1', multiAudio: true, audioTracks: [], subtitles: [] },
+    currentAudio: confirmedEnglish,
+    desiredAudioLang: 'hi',
+    initialAudioApplied: true,
+    hls,
+    video: {
+      currentTime: 0, duration: 0, paused: true, ended: false, buffered: { length: 0 },
+      volume: 1, playbackRate: 1,
+    },
+    input: { config: { lang: 'hi', audioTracks: [], persistAudio: false } },
+  });
+  player.isFullscreenActive = () => false;
+  player.canRequestFullscreen = () => false;
+  player.setInitialAudioPreference = lang => {
+    dispatchedPreference = lang;
+    hls.audioTrack = 1;
+    return Promise.resolve(false);
+  };
+  const manifestTracks = [
+    { id: 0, lang: 'eng', name: 'English Stereo', default: true },
+    { id: 1, lang: 'und', name: 'हिन्दी 5.1', default: false },
+  ];
+  player.handleHlsAudioTracksUpdated(hls, manifestTracks);
+  assert.equal(hls.audioTrack, 1, 'the requested Hindi rendition is selected before default English audio');
+  assert.equal(dispatchedPreference, 'hi', 'automatic preference uses the same acknowledged selection path as a manual pick');
+  assert.equal(player.currentAudio?.lang, 'en', 'setting the preferred HLS index alone does not relabel confirmed English playback');
+  assert.equal(player.getState().audioLang, 'en');
+  assert.equal(player.getState().preferredAudioLang, 'hi',
+    'the requested language stays visible as intent, separate from the confirmed audio state');
+  assert.equal(player.audioTracks.find(track => track.lang === 'hi')?.label, 'Hindi',
+    'manifest labels become a canonical, user-facing language name');
+  assert.equal(player.audioTracks.find(track => track.lang === 'en')?.label, 'English');
+
+  player.handleHlsAudioTrackSwitched(hls, { id: 1 });
+  assert.equal(player.currentAudio?.lang, 'hi', 'the engine switch acknowledgement updates confirmed playback');
+  assert.equal(player.getState().audioLang, 'hi');
+
+  const probeHls = { audioTrack: 0 };
+  assert.equal(player.applyHlsProbeAudioSelection(
+    { targetLang: 'hi', opt: player.currentSource }, manifestTracks, probeHls,
+  ), true, 'language probes use the same manifest-label normalization');
+  assert.equal(probeHls.audioTrack, 1);
+
+  const reportOnlySource = {
+    id: 'source-3:unlabelled', sourceId: 'source-3', type: 'hls',
+    url: '/fixture/source-3-unlabelled.m3u8', multiAudio: false,
+    reportedAudioLangs: ['hi'], audioTracks: [], subtitles: [],
+  };
+  const unlabelledTracks = [
+    { id: 0, lang: 'und', name: 'Audio 1' },
+    { id: 1, lang: 'und', name: 'Audio 2' },
+  ];
+  const ambiguousProbeHls = { audioTrack: 0 };
+  assert.equal(player.applyHlsProbeAudioSelection(
+    { targetLang: 'hi', opt: reportOnlySource }, unlabelledTracks, ambiguousProbeHls,
+  ), false, 'a provider report cannot choose among multiple unlabelled HLS renditions');
+  assert.equal(ambiguousProbeHls.audioTrack, 0,
+    'an ambiguous report-only HLS selection leaves the active rendition untouched');
+  assert.equal(player.applyHlsProbeAudioSelection(
+    { targetLang: 'hi', opt: reportOnlySource, allowReportedSourceChoice: true },
+    unlabelledTracks, ambiguousProbeHls,
+  ), false, 'even a manual report cannot choose among multiple unlabelled HLS renditions');
+  assert.equal(player.applyHlsProbeAudioSelection(
+    { targetLang: 'hi', opt: reportOnlySource }, unlabelledTracks.slice(0, 1), { audioTrack: 0 },
+  ), false, 'an automatic preference cannot use a report to identify an unlabelled HLS stream');
+  assert.equal(player.applyHlsProbeAudioSelection(
+    { targetLang: 'hi', opt: reportOnlySource, allowReportedSourceChoice: true },
+    unlabelledTracks.slice(0, 1), { audioTrack: 0 },
+  ), true, 'an explicit manual choice may use a report for one unlabelled HLS stream');
+  assert.equal(player.applyHlsProbeAudioSelection(
+    { targetLang: 'hi', opt: { ...reportOnlySource, audioLang: 'hi' } },
+    unlabelledTracks.slice(0, 1), { audioTrack: 0 },
+  ), true, 'measured single-language metadata may identify one unlabelled HLS stream');
 }
 
 // DASH: use a label when MediaInfo.lang is absent, select the exact track, and
@@ -158,6 +604,19 @@ function makePlayer({ audioTracks, hls = null, dash = null, HlsClass = null, Das
   dash.suppressSwitch = true;
   assert.equal(await player.switchDashAudioTrack(english, player.audioRequestSeq, 10), false);
   assert.equal(dash.current.id, 'hi-track', 'failed DASH switch should restore the last confirmed rendition');
+
+  const notYetRendered = makePlayer({ audioTracks: native, dash: {
+    ...makeEventBus(),
+    tracks: [english, hindi],
+    current: hindi,
+    getTracksFor(type) { return type === 'audio' ? this.tracks : []; },
+    getCurrentTrackFor(type) { return type === 'audio' ? this.current : null; },
+    setCurrentTrack(track) { this.current = track; },
+  }, DashClass: { events: { TRACK_CHANGE_RENDERED: 'trackChangeRendered' } } });
+  notYetRendered.currentAudio = null;
+  assert.equal(await notYetRendered.switchDashAudioTrack(hindi, 0, 10), false,
+    'a DASH selection that is set but has no rendered acknowledgement is not confirmed');
+  assert.equal(notYetRendered.currentAudio, null);
 }
 
 // External sidecar readiness and mute semantics: wait for canplay, preserve the
@@ -379,6 +838,9 @@ function makeEngineErrorPlayer(loadSeq = 1) {
       destroyed: false,
       resolveGeneration: 0,
       episodeGeneration: 0,
+      lateSourceUpgradeProbeInFlight: false,
+      lateSourceUpgradeProbeSeq: 0,
+      lateSourceUpgradeProbeRetryAfter: new Map(),
       desiredAudioLang: null,
       emittedEvents: [],
       emit(event, payload) { this.emittedEvents.push({ event, payload }); },

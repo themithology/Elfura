@@ -408,7 +408,7 @@ export const PARAM_SCHEMA: readonly ParamSpec[] = [
     aliases: ['subtitle', 'subtitlesrc', 'vtt'],
     type: 'pairlist',
     group: 'subtitles',
-    desc: 'External subtitle tracks as `lang:URL` pairs. WebVTT, SRT and ASS/SSA are all parsed client-side.',
+    desc: 'External subtitle tracks as `lang:URL` pairs. WebVTT/SRT use the cue renderer; ASS/SSA is rendered with libass.',
     example: 'en:https://cdn/en.vtt,hi:https://cdn/hi.srt',
   },
   {
@@ -534,7 +534,7 @@ export const PARAM_SCHEMA: readonly ParamSpec[] = [
     key: 'nonce',
     type: 'string',
     group: 'security',
-    desc: 'Single-use replay nonce accompanying `pltoken`.',
+    desc: 'Random per-session nonce accompanying `pltoken`; checked when sent and used to derive sealed response envelopes.'
   },
 ] as const;
 

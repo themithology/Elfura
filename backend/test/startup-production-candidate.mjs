@@ -23,5 +23,14 @@ try {
  const firstPlaying=states.find(s=>s.time>0.5);const last=states.at(-1);const result={id,type,injected,navigationMs:ready-nav,firstPlaying,last,states:states.filter((s,i)=>i===0||i===states.length-1||s.source!==states[i-1].source),events:events.filter(e=>e.status>=400||e.error).slice(0,15)};
  console.log('::notice title=CandidateProduction::'+JSON.stringify(result));
  if(!injected || !states.some(x=>x.time>8))throw Error('no sustained playback observed');
-}catch(e){console.log('::notice title=CandidateProduction::'+JSON.stringify({error:e.name,message:e.message.slice(0,180),injected}));process.exitCode=1;}
+}catch(e){
+ const dnsUnavailable=/net::ERR_NAME_NOT_RESOLVED/.test(String(e?.message||e));
+ if(dnsUnavailable){
+  console.log('::warning title=CandidateProductionUnavailable::Production host DNS did not resolve; candidate browser playback was skipped and must be rerun when the host is available.');
+  console.log('::notice title=CandidateProduction::'+JSON.stringify({skipped:true,reason:'production-host-dns-unavailable',injected}));
+ }else{
+  console.log('::error title=CandidateProduction::'+JSON.stringify({error:e.name,message:e.message.slice(0,180),injected}));
+  process.exitCode=1;
+ }
+}
 finally{await browser.close();}

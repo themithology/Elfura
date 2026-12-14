@@ -28,6 +28,10 @@ on:
       episode:
         description: 'episode (tv only)'
         default: '1'
+      lang:
+        description: 'preferred audio language, e.g. hi; leave blank for no URL preference'
+        required: false
+        default: ''
   push:
     paths:
       - '.github/workflows/live-title-audit.yml'
@@ -178,7 +182,8 @@ jobs:
           AUDIT_TITLE: ${{ github.event.inputs.search || 'Ramayana' }}
           AUDIT_SEASON: ${{ github.event.inputs.season || '1' }}
           AUDIT_EPISODE: ${{ github.event.inputs.episode || '1' }}
-          AUDIT_SOURCES: source-1,source-2,source-3,source-4,combined
+          AUDIT_SOURCES: source-1,source-2,source-3,source-4,source-5,source-6,combined
+          AUDIT_LANG: ${{ github.event.inputs.lang || '' }}
           AUDIT_MAX_RESOLVE_MS: '30000'
           AUDIT_REQUIRE_MULTI_LANG: '0'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'
@@ -208,7 +213,17 @@ jobs:
         continue-on-error: true
         env:
           TEST_PATH: ${{ (github.event.inputs.type || 'tv') == 'movie' && format('movie/{0}', steps.tmdb.outputs.id) || format('tv/{0}/{1}/{2}', steps.tmdb.outputs.id, github.event.inputs.season || '1', github.event.inputs.episode || '1') }}
+          TEST_QUERY: ${{ github.event.inputs.lang && format('?lang={0}&autoplay=1&muted=1', github.event.inputs.lang) || '?autoplay=1&muted=1' }}
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/production-playback-audit-${{ github.run_id }}.json
         run: node backend/test/production-playback-audit.mjs
+
+      - name: Upload sanitized browser selection evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-title-player-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/production-playback-audit-${{ github.run_id }}.json
+          if-no-files-found: ignore
 
 # Retrigger: embed probe instrumentation (12480d2).
 

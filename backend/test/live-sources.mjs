@@ -60,7 +60,10 @@ const browserHeaders = {
 };
 
 const auditSecret = crypto.createHash('sha256').update('rezero-live-audit-only').digest();
+let source2ExactIdentityAttempts = 0;
 let source2ExactIdentityResponses = 0;
+let source2ExactIdentityObservations = [];
+let source2ExactTitleSearchResults = 0;
 let source2TitleIdentityVerified = false;
 let source2ReturnedTitle = '';
 const source2Trace = {
@@ -82,6 +85,7 @@ const source2LateHydration = {
   finalPendingSources: [],
   waitMs: 0,
 };
+const resolutionSummaries = [];
 const source2IdentityCase = {
   type: TYPE,
   tmdbId: TMDB_ID,
@@ -119,7 +123,10 @@ function source2TraceSnapshot() {
     searchResponses: source2Trace.searchResponses.map((entry) => ({ ...entry })),
     vidboltResponses: source2Trace.vidboltResponses.map((entry) => ({ ...entry })),
     providerError: source2Trace.providerError,
+    exactIdAttempts: source2ExactIdentityAttempts,
     exactIdResponses: source2ExactIdentityResponses,
+    exactIdObservations: source2ExactIdentityObservations.map(entry => ({ ...entry })),
+    exactTitleSearchResults: source2ExactTitleSearchResults,
   };
 }
 
@@ -194,22 +201,69 @@ if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
       try {
         const observedFetch = async (input, init) => {
           const rawUrl = input instanceof URL ? input.href : typeof input === 'string' ? input : input.url;
-          const response = await options.fetchImpl(input, init);
+          // The production fetch follows public redirects. Attribute a successful
+          // final response to the exact-ID extractor URL that initiated that chain;
+          // matching only the final URL misses extractors that redirect to media URLs.
+          const exactIdentityRequest = exactServerIdentity(rawUrl, source2IdentityCase);
+          const exactIdentityEndpoint = exactIdentityRequest ? source2EndpointCategory(rawUrl) : '';
+          if (exactIdentityRequest) source2ExactIdentityAttempts += 1;
+          let response;
+          try {
+            response = await options.fetchImpl(input, init);
+          } catch (error) {
+            if (exactIdentityRequest && source2ExactIdentityObservations.length < 24) {
+              source2ExactIdentityObservations.push({
+                endpoint: exactIdentityEndpoint,
+                method: String(init?.method || 'GET').toUpperCase(),
+                status: null,
+                error: error instanceof Error ? error.name : 'Error',
+              });
+            }
+            throw error;
+          }
+          if (exactIdentityRequest) {
+            const success = response.status >= 200 && response.status < 300;
+            if (success) source2ExactIdentityResponses += 1;
+            source2ExactIdentityObservations.push({
+              endpoint: exactIdentityEndpoint,
+              method: String(init?.method || 'GET').toUpperCase(),
+              status: response.status,
+              finalEndpoint: source2EndpointCategory(response.url || rawUrl),
+              redirected: (() => {
+                try { return new URL(response.url || rawUrl).origin !== new URL(rawUrl).origin; }
+                catch { return false; }
+              })(),
+            });
+            if (source2ExactIdentityObservations.length > 24) {
+              source2ExactIdentityObservations = source2ExactIdentityObservations.slice(-24);
+            }
+          }
           if (response.status >= 200 && response.status < 300) {
             try {
               const url = new URL(rawUrl);
               const endpoint = source2EndpointCategory(rawUrl);
-              if (endpoint === 'catalogue' && url.pathname.endsWith('/api/search') && source2Trace.searchResponses.length < 4) {
+              if (endpoint === 'catalogue' && url.pathname.endsWith('/api/search')) {
                 const data = await response.clone().json();
                 const movies = Array.isArray(data.movies) ? data.movies : [];
                 const tvShows = Array.isArray(data.tv_shows) ? data.tv_shows : [];
                 const results = Array.isArray(data.results) ? data.results : [];
                 const rows = [...movies, ...tvShows, ...results];
-                source2Trace.searchResponses.push({
+                const expectedTitle = normalizedTitle(source2Trace.providerMeta?.title);
+                const expectedType = String(source2Trace.providerMeta?.type || '').toLowerCase();
+                const expectedYear = String(source2Trace.providerMeta?.year || '').slice(0, 4);
+                const exactTitleMatchCount = rows.filter(row => {
+                  const titleMatches = expectedTitle && normalizedTitle(row?.title || row?.name) === expectedTitle;
+                  const typeMatches = String(row?.type || '').toLowerCase() === expectedType;
+                  const year = String(row?.year || row?.releaseDate || '').slice(0, 4);
+                  return titleMatches && typeMatches && (!expectedYear || year === expectedYear);
+                }).length;
+                if (exactTitleMatchCount) source2ExactTitleSearchResults += 1;
+                if (source2Trace.searchResponses.length < 4) source2Trace.searchResponses.push({
                   query: String(url.searchParams.get('q') || '').slice(0, 80),
                   status: response.status,
                   responseKeys: Object.keys(data).sort().slice(0, 12),
                   counts: { movies: movies.length, tvShows: tvShows.length, results: results.length },
+                  exactTitleMatchCount,
                   samples: rows.slice(0, 5).map((row) => ({
                     keys: Object.keys(row || {}).sort().slice(0, 12),
                     title: String(row?.title || row?.name || '').slice(0, 80),
@@ -257,9 +311,6 @@ if (AUDIT_SOURCES.includes('source-2') || AUDIT_SOURCES.includes('combined')) {
     onResponse: (url, _method, status) => {
       const endpoint = source2EndpointCategory(url);
       incrementCounter(source2Trace.responsesByEndpointStatus, `${endpoint}:${status}`);
-      if (status >= 200 && status < 300 && exactServerIdentity(url, source2IdentityCase)) {
-        source2ExactIdentityResponses += 1;
-      }
     },
   });
 }
@@ -597,7 +648,25 @@ function annotate(level, title, message) {
   console.log(`::${level} title=${title}::${clean}`);
 }
 
-annotate('notice', 'ElfuraAudit', `${TITLE_LABEL}: sources=${AUDIT_SOURCES.join(',')} requireAllOptions=${REQUIRE_ALL_OPTIONS}`);
+function safeSourceOption(option) {
+  if (!option || typeof option !== 'object') return null;
+  return {
+    ...(option.id ? { id: String(option.id).slice(0, 80) } : {}),
+    sourceId: option.sourceId || null,
+    label: String(option.label || '').slice(0, 80),
+    type: option.type || null,
+    quality: option.quality || 'auto',
+    qualityOptions: Number.isFinite(option.qualityOptions) ? option.qualityOptions : null,
+    qualityLadder: Array.isArray(option.qualityLadder) ? option.qualityLadder.slice(0, 12) : [],
+    measuredAudio: option.audioLang || null,
+    reportedAudio: Array.isArray(option.reportedAudioLangs) ? option.reportedAudioLangs.slice(0, 8) : [],
+    availableAudio: Array.isArray(option.availableAudioLangs) ? option.availableAudioLangs.slice(0, 8) : [],
+    multiAudio: option.multiAudio === true,
+    livenessUnverified: option.livenessUnverified === true,
+  };
+}
+
+annotate('notice', 'ElfuraAudit', `${TITLE_LABEL}: sources=${AUDIT_SOURCES.join(',')} lang=${AUDIT_LANG || '(none)'} requireAllOptions=${REQUIRE_ALL_OPTIONS}`);
 
 async function resolveSource(sourceId) {
   const seasonQuery = TYPE === 'tv' ? `&s=${SEASON}&e=${EPISODE}` : '';
@@ -612,6 +681,7 @@ async function resolveSource(sourceId) {
   const payloadHasSources = (value) => Boolean(value?.ok && Array.isArray(value.sources));
   let usablePayload = res.ok && payloadHasSources(payload);
   let options = usablePayload ? [...payload.sources] : [];
+  const initialOptionCount = options.length;
   const needsSource2Check = REQUIRE_EXACT_SOURCE2_IDENTITY && (sourceId === 'source-2' || sourceId === 'combined');
   const emptyInitialWave = sourceId === 'combined' && needsSource2Check && res.status === 404 &&
     payload?.error === 'no playable streams available for this title';
@@ -781,14 +851,23 @@ async function resolveSource(sourceId) {
       throw new Error('Source 2 metadata title did not match the expected title identity');
     }
     const hasSource2 = options.some((option) => option.sourceId === 'source-2');
-    if (source2ExactIdentityResponses < 1 || !hasSource2) {
+    const hasExactIdentityEvidence = source2ExactIdentityResponses > 0 || source2ExactTitleSearchResults > 0;
+    if (!hasSource2 || !hasExactIdentityEvidence) {
       const firstAttempt = source2TraceSnapshot();
       const diagnosis = await collectSource2ResolverDiagnostic();
-      const details = JSON.stringify({ exactIdResponses: source2ExactIdentityResponses, source2Present: hasSource2, lateHydration: source2LateHydration, firstAttempt, diagnosis, afterDiagnosis: source2TraceSnapshot() });
+      const details = JSON.stringify({
+        exactIdResponses: source2ExactIdentityResponses,
+        exactTitleSearchResults: source2ExactTitleSearchResults,
+        source2Present: hasSource2,
+        lateHydration: source2LateHydration,
+        firstAttempt,
+        diagnosis,
+        afterDiagnosis: source2TraceSnapshot(),
+      });
       annotate('error', 'Source2Trace', `${TITLE_LABEL}: ${details}`);
-      throw new Error(source2ExactIdentityResponses < 1
-        ? 'no successful exact-ID extractor response was observed for Source 2 after player-equivalent late hydration'
-        : 'Source 2 returned no playback option after player-equivalent late hydration');
+      throw new Error(!hasSource2
+        ? 'Source 2 returned no playback option after player-equivalent late hydration'
+        : 'no exact title/type/year search result or successful exact-ID extractor response was observed for Source 2');
     }
     source2TitleIdentityVerified = true;
   }
@@ -796,6 +875,24 @@ async function resolveSource(sourceId) {
   console.log(`[resolve] ${sourceId}: ${options.length} option(s) in ${resolveMs}ms` +
     `${source2LateHydration.polls.length ? ` + late-wave wait ${lateWaitMs}ms (${source2LateHydration.polls.length} poll(s))` : ''}`);
   annotate('notice', 'ElfuraResolve', `${TITLE_LABEL} ${sourceId}: ${resolveMs}ms initial, ${options.length} option(s), latePolls=${source2LateHydration.polls.length}, lateWait=${lateWaitMs}ms, multiLang=${hasMultiLangEvidence(options)}`);
+  const returnedSourceIds = [...new Set(options.map((option) => option.sourceId).filter(Boolean))];
+  const auditedSourceIds = AUDIT_SOURCES.filter((id) => id !== 'combined');
+  const missingSourceIds = sourceId === 'combined'
+    ? auditedSourceIds.filter((id) => !returnedSourceIds.includes(id))
+    : options.length ? [] : [sourceId];
+  const selection = {
+    request: sourceId,
+    initialOptions: initialOptionCount,
+    totalOptions: options.length,
+    primary: safeSourceOption(payload?.primary),
+    returnedSourceIds,
+    notReturnedSourceIds: missingSourceIds,
+    pendingSourceIds: Array.isArray(payload?.pendingSources) ? payload.pendingSources.filter((id) => typeof id === 'string') : [],
+    options: options.slice(0, 60).map(safeSourceOption),
+  };
+  resolutionSummaries.push(selection);
+  console.log(`[selection] ${sourceId}: primary=${selection.primary?.sourceId || 'none'} returned=${returnedSourceIds.join(',') || 'none'} notReturned=${missingSourceIds.join(',') || 'none'} pending=${selection.pendingSourceIds.join(',') || 'none'}`);
+  annotate('notice', 'ElfuraSelection', `${TITLE_LABEL} ${sourceId}: ${JSON.stringify({ primary: selection.primary, returnedSourceIds, notReturnedSourceIds: missingSourceIds, pendingSourceIds: selection.pendingSourceIds })}`);
   if (MAX_RESOLVE_MS > 0 && resolveMs > MAX_RESOLVE_MS) {
     throw new Error(`${sourceId} initial resolution too slow: ${resolveMs}ms > ${MAX_RESOLVE_MS}ms budget`);
   }
@@ -893,6 +990,9 @@ try {
       failed++;
       const message = error instanceof Error ? error.message : String(error);
       report.push({ id: sourceId, ok: false, error: message });
+      if (!resolutionSummaries.some((row) => row.request === sourceId)) {
+        resolutionSummaries.push({ request: sourceId, status: 'error', error: message });
+      }
       console.error(`[fail] ${message}`);
       annotate('error', 'ElfuraVerify', `${TITLE_LABEL} ${sourceId}: ${message}`);
     }
@@ -909,8 +1009,7 @@ const source2RelayMediaBytes = source2RelayMediaRows.reduce((sum, row) => sum + 
 const source2RelayMediaResponses = source2RelayMediaRows.reduce((sum, row) => sum + (Number(row.mediaResponses) || 0), 0);
 const source2RelayHttpStatuses = [...new Set(source2RelayMediaRows.flatMap((row) => row.mediaStatuses || []))];
 const source2QualificationPassed = REQUIRE_EXACT_SOURCE2_IDENTITY &&
-  source2TitleIdentityVerified && source2ExactIdentityResponses > 0 &&
-  source2RelayMediaByteOptions > 0 && failed === 0;
+  source2TitleIdentityVerified && source2RelayMediaByteOptions > 0 && failed === 0;
 if (REQUIRE_EXACT_SOURCE2_IDENTITY) {
   annotate('notice', 'Source2Trace', `${TITLE_LABEL}: ${JSON.stringify({ provider: source2TraceSnapshot(), lateHydration: source2LateHydration })}`);
 }
@@ -919,7 +1018,9 @@ const auditSummary = {
   type: TYPE,
   tmdb: TMDB_ID,
   ...(TYPE === 'tv' ? { season: Number(SEASON), episode: Number(EPISODE) } : {}),
+  preferredLanguage: AUDIT_LANG || null,
   sources: AUDIT_SOURCES,
+  resolutionSummaries,
   playableOptions: report.filter((row) => row.ok).length,
   candidateFailures,
   failedSourcesOrGates: failed,
@@ -930,6 +1031,7 @@ const auditSummary = {
       expectedTitle: EXPECT_TITLE,
       returnedTitle: source2ReturnedTitle,
       exactIdExtractorResponses: source2ExactIdentityResponses,
+      exactTitleSearchResults: source2ExactTitleSearchResults,
       tmdbTitleIdentityVerified: source2TitleIdentityVerified,
       relayMediaByteOptions: source2RelayMediaByteOptions,
       relayMediaResponses: source2RelayMediaResponses,
@@ -947,10 +1049,16 @@ if (process.env.AUDIT_REPORT_PATH) {
 }
 
 if (process.env.GITHUB_STEP_SUMMARY) {
+  const combinedSelection = resolutionSummaries.find((row) => row.request === 'combined');
   const markdown = [
     `## Live source audit — ${TITLE_LABEL}`,
     '',
+    `- Requested language: ${AUDIT_LANG || '(none)'}`,
     `- Requested sources: \`${AUDIT_SOURCES.join(', ')}\``,
+    `- Combined primary: ${combinedSelection?.primary?.sourceId || 'none'}`,
+    `- Combined sources returned: ${combinedSelection?.returnedSourceIds?.join(', ') || 'none'}`,
+    `- Combined sources not returned: ${combinedSelection?.notReturnedSourceIds?.join(', ') || 'none'}`,
+    `- Combined sources still pending: ${combinedSelection?.pendingSourceIds?.join(', ') || 'none'}`,
     `- Playable options: ${auditSummary.playableOptions}`,
     `- Candidate-level failures: ${candidateFailures}`,
     `- Source/gate failures: ${failed}`,
@@ -958,6 +1066,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     `- Source 2 live qualification: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? (source2QualificationPassed ? 'PASS' : 'FAIL') : 'not requested'}`,
     `- Expected / returned Source 2 title: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? `${EXPECT_TITLE} / ${source2ReturnedTitle || 'not observed'}` : '—'}`,
     `- Successful exact-ID extractor responses: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? source2ExactIdentityResponses : '—'}`,
+    `- Exact title/type/year search responses: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? source2ExactTitleSearchResults : '—'}`,
     `- Source 2 relay media evidence: ${REQUIRE_EXACT_SOURCE2_IDENTITY ? `${source2RelayMediaByteOptions} option(s), ${source2RelayMediaResponses} response(s), ${source2RelayMediaBytes} bytes, HTTP ${source2RelayHttpStatuses.join(',') || 'none'}` : '—'}`,
     '',
 

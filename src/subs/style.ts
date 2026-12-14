@@ -4,7 +4,8 @@
  *
  * Native <track> + ::cue cannot express most of what users ask for: per-property
  * opacity, free vertical positioning, outline/shadow control, font selection and
- * drag-to-move. So the renderer parses VTT/SRT/ASS itself and paints a DOM overlay.
+ * drag-to-move. VTT/SRT use a safe DOM overlay; complete ASS/SSA scripts are
+ * passed intact to a libass WebAssembly worker and rasterized on canvas.
  *
  * Everything here is serialisable so it can round-trip through:
  *   localStorage  (persistSubs)   |   ?substyle= URL param   |   postMessage
@@ -62,17 +63,14 @@ export interface SubtitleStyle {
  * floats over the picture the way viewers of fansubbed anime expect.
  */
 export const DEFAULT_SUB_STYLE: SubtitleStyle = {
-  // Trebuchet MS is the look the official anime services use, and the one the
-  // reference frame is set in. The stack keeps a humanist fallback for systems
-  // without it - Arial/Helvetica last, because the fallback should still read
-  // as a plain sans, never a serif.
-  fontFamily:
-    '"Trebuchet MS", "Trebuchet", Tahoma, "Segoe UI", Arial, Helvetica, system-ui, sans-serif',
+  // Fredoka Medium is bundled with the player, so the default is consistent
+  // across machines instead of depending on an OS-installed typeface.
+  fontFamily: 'Fredoka, "Fredoka Medium", system-ui, sans-serif',
   // The renderer paints (fontSizePct/100 * 26)px at a 720 baseline, scaled by
   // player height. At 125% that is 48.8px at 1080p - 4.51% of frame height,
   // the lower end of the 4.5-5% band measured off the reference frame.
   fontSizePct: 125,
-  fontWeight: 700,
+  fontWeight: 500,
   italic: false,
   uppercase: false,
   letterSpacingEm: 0.005,
@@ -108,7 +106,7 @@ export const DEFAULT_SUB_STYLE: SubtitleStyle = {
 };
 
 export const FONT_CHOICES: { label: string; value: string }[] = [
-  { label: 'Trebuchet MS (default)', value: DEFAULT_SUB_STYLE.fontFamily },
+  { label: 'Fredoka (Medium, default)', value: DEFAULT_SUB_STYLE.fontFamily },
   { label: 'Inter', value: 'Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif' },
   { label: 'System UI', value: 'system-ui, -apple-system, "Segoe UI", sans-serif' },
   { label: 'Arial', value: 'Arial, Helvetica, sans-serif' },
@@ -246,23 +244,33 @@ export const opacityToTransparency = (o: number) => Math.round((1 - o) * 100);
 export const transparencyToOpacity = (t: number) => clamp(1 - t / 100, 0, 1);
 
 /**
- * Bumped when the shipped defaults change meaningfully.
- *
- * A saved style is merged over DEFAULT_SUB_STYLE, so any viewer who ever
- * touched the subtitle panel pins every value they saw at that moment - the new
- * defaults would never reach them, and the panel would keep showing the old
- * numbers. Keying the version means the revised look lands once, and anything
- * they deliberately set afterwards is stored again under the new key.
+ * Bumped when the shipped defaults change meaningfully. The v2 migration below
+ * replaces only the two values that were the old defaults; saved custom values
+ * (colour, size, position, font family, and so on) continue to carry forward.
  */
-const STORE_KEY = 'elfura:subtitle-style:v2';
-/** Read-only ancestor, so a v1 style can still be carried over if we ever want it. */
+const STORE_KEY = 'elfura:subtitle-style:v3';
+const PREVIOUS_STORE_KEY = 'elfura:subtitle-style:v2';
+/** Read-only ancestor retained for reset/cleanup compatibility. */
 const LEGACY_STORE_KEY = 'elfura:subtitle-style:v1';
+const PREVIOUS_DEFAULT_FONT = '"Trebuchet MS", "Trebuchet", Tahoma, "Segoe UI", Arial, Helvetica, system-ui, sans-serif';
+const PREVIOUS_DEFAULT_WEIGHT = 700;
 
 export function loadStoredStyle(): SubtitleStyle | null {
   try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (!raw) return null;
-    const { style } = mergeStyle(DEFAULT_SUB_STYLE, JSON.parse(raw));
+    const current = localStorage.getItem(STORE_KEY);
+    if (current) return mergeStyle(DEFAULT_SUB_STYLE, JSON.parse(current)).style;
+
+    const previous = localStorage.getItem(PREVIOUS_STORE_KEY);
+    if (!previous) return null;
+
+    const saved = JSON.parse(previous) as Record<string, unknown>;
+    const migrated = { ...saved };
+    // v2 serialized the entire style, including untouched defaults. Replace
+    // those default values, but preserve custom values from the old record.
+    if (migrated.fontFamily === PREVIOUS_DEFAULT_FONT) delete migrated.fontFamily;
+    if (migrated.fontWeight === PREVIOUS_DEFAULT_WEIGHT) delete migrated.fontWeight;
+    const style = mergeStyle(DEFAULT_SUB_STYLE, migrated).style;
+    saveStoredStyle(style);
     return style;
   } catch {
     return null;
@@ -280,6 +288,7 @@ export function saveStoredStyle(style: SubtitleStyle): void {
 export function clearStoredStyle(): void {
   try {
     localStorage.removeItem(STORE_KEY);
+    localStorage.removeItem(PREVIOUS_STORE_KEY);
     localStorage.removeItem(LEGACY_STORE_KEY);
   } catch {
     /* ignore */

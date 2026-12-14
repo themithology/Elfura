@@ -382,6 +382,7 @@ fn seal_stream_ticket(
     kind: &str,
     restricted_origin: Option<&str>,
     restricted_expiry: Option<i64>,
+    viewer_binding: Option<&str>,
     force_proxy: Option<bool>,
 ) -> napi::Result<String> {
     let mut obj = Map::new();
@@ -394,6 +395,9 @@ fn seal_stream_ticket(
         obj.insert("h".to_string(), Value::Object(hm));
     }
     obj.insert("k".to_string(), Value::String(kind.to_string()));
+    if let Some(binding) = viewer_binding {
+        obj.insert("vb".to_string(), Value::String(binding.to_string()));
+    }
     let mut exp_set = false;
     if let Some(ro) = restricted_origin {
         obj.insert("ro".to_string(), Value::String(ro.to_string()));
@@ -468,7 +472,7 @@ fn wrap_url(
     if !safe || !ro_ok {
         return Ok(String::new());
     }
-    if kind == "a" && options.force_proxy != Some(true) {
+    if kind == "a" && options.force_proxy != Some(true) && options.viewer_binding.is_none() {
         if let Some(buckets) = &options.allowed_offload_buckets {
             if !buckets.is_empty()
                 && is_anonymous_segment_url(
@@ -494,6 +498,7 @@ fn wrap_url(
         kind,
         options.restricted_origin.as_deref(),
         options.restricted_expiry,
+        options.viewer_binding.as_deref(),
         options.force_proxy,
     )?;
     Ok(format!("{}?t={}", stream_path, ticket))
@@ -505,12 +510,18 @@ pub struct HlsCoreOptions {
     pub force_proxy: Option<bool>,
     pub restricted_origin: Option<String>,
     pub restricted_expiry: Option<i64>,
+    pub viewer_binding: Option<String>,
     pub allowed_offload_buckets: Option<Vec<String>>,
     pub offload_require_https: Option<bool>,
     /// Mirrors ELFURA_ALLOW_HTTP_OFFLOAD_TEST === '1' && NODE_ENV === 'test'.
     pub allow_test_http: Option<bool>,
     /// Mirrors ELFURA_ALLOW_LOOPBACK_TEST === '1' && NODE_ENV === 'test'.
     pub allow_test_loopback: Option<bool>,
+}
+
+#[napi(js_name = "supportsViewerBinding")]
+pub fn supports_viewer_binding() -> bool {
+    true
 }
 
 #[napi(js_name = "rewriteHlsCore")]

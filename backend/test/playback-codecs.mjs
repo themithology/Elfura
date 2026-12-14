@@ -42,7 +42,7 @@ assert.equal(hlsHevcDefinitelyUnsupported('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=
 assert.equal(hlsHevcCodecSets('#EXTM3U\n#EXTINF:4.0,\nsegment.ts\n'),null,'media playlists are left to the engine');
 
 // Native `canPlayType` must never overrule the MSE result used by hls.js.
-const playerBundle=await build({entryPoints:['src/core/player.ts'],bundle:true,platform:'node',format:'esm',write:false,external:['hls.js','dashjs']});
+const playerBundle=await build({entryPoints:['src/core/player.ts'],bundle:true,platform:'node',format:'esm',write:false,external:['hls.js','dashjs','@jellyfin/libass-wasm']});
 const {ElfuraPlayer}=await import(`data:text/javascript;base64,${Buffer.from(playerBundle.outputFiles[0].text).toString('base64')}`);
 const canPlayCalls=[];
 const capabilityPlayer=Object.create(ElfuraPlayer.prototype);
