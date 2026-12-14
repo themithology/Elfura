@@ -556,8 +556,6 @@ export function specFor(urlKey: string): ParamSpec | undefined {
   return canonical ? BY_KEY.get(canonical) : undefined;
 }
 
-export const CANONICAL_KEYS = [...BY_KEY.keys()] as string[];
-
 export interface ParseIssue {
   key: string;
   raw: string;

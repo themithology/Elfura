@@ -3,9 +3,6 @@ import anilistToAnimeSalt from './animesalt-data/anilist-to-animesalt.json' with
 /** AnimeAPI publishes a complete TSV so consumers can detect ambiguous crosswalk rows. */
 export const ANIME_ID_MAPPING_ORIGIN = 'https://animeapi.my.id';
 export const ANIME_ID_MAPPING_PATH = '/animeapi.tsv';
-export const ANILIST_TO_ANIMESALT_SOURCE =
-  'https://github.com/nyyrox2/Zenkai/blob/4b4cd9df681ef044ad2eee7dd0e8fd4f263c5bfd/public/anime-mapping.json';
-
 const MAPPING_TIMEOUT_MS = 6_000;
 const MAX_MAPPING_BYTES = 12 * 1024 * 1024;
 const MAPPING_CACHE_TTL_MS = 12 * 60 * 60_000;

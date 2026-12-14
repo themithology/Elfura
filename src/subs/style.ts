@@ -295,4 +295,3 @@ export function clearStoredStyle(): void {
   }
 }
 
-export const isBold = (style: SubtitleStyle) => style.fontWeight >= 700;

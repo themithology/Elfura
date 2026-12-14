@@ -15,7 +15,6 @@ export interface CandidateEntry { adapter: SourceAdapter; candidate: RawStreamCa
  * unbounded upstream advertisement dictate response size.
  */
 export const MAX_LISTED_SOURCES = 500;
-export const MAX_SINGLE_TRACK_FALLBACKS = MAX_LISTED_SOURCES;
 export const MAX_SEPARATE_DUBS = 24;
 
 export interface PlaybackPriorityOption {

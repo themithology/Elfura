@@ -30,7 +30,7 @@ import {
   setCloudflareCache,
   verifyStreamTicketBinding,
 } from './security.js';
-import { restrictedFetchWithRedirects } from './restricted-fetch.js';
+import { fetchWithSafeUpstreamRedirects, restrictedFetchWithRedirects } from './restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './sources/lang.js';
 import { isImageContentType, isPng, sniffMediaBytes, unwrapPngTransportStream } from './sources/media-sniff.js';
 import { PolicyCache } from './memory-policy.js';
@@ -1401,13 +1401,13 @@ export async function handleStreamRelay(
     };
     let upstreamRes = ticket.ro
       ? await restrictedFetchWithRedirects(ticket.u, upstreamInit, ticket.ro)
-      : await fetch(ticket.u, upstreamInit);
+      : await fetchWithSafeUpstreamRedirects(ticket.u, upstreamInit);
     const originalReferer = headerReferer(initialTicketHeaders);
     if (fallbackReferer && upstreamRes.status === 403 && originalReferer !== fallbackReferer) {
       await upstreamRes.body?.cancel().catch(() => {});
       const retryHeaders = withReferer(upstreamHeaders, fallbackReferer);
       const retryInit: RequestInit = { ...upstreamInit, headers: retryHeaders };
-      upstreamRes = await fetch(ticket.u, retryInit);
+      upstreamRes = await fetchWithSafeUpstreamRedirects(ticket.u, retryInit);
       if (upstreamRes.ok) {
         ticketHeaders = fallbackTicketHeaders;
         manifestCacheKey = fallbackManifestCacheKey || baseManifestCacheKey;

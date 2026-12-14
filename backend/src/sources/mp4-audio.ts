@@ -220,13 +220,3 @@ export async function extractMp4AudioLanguagesByRanges(
 ): Promise<string[]> {
   return (await extractMp4AudioEvidenceByRanges(head, total, fetchWindow)).languages;
 }
-
-/** Bounded range-reader compatibility helper; only a single audio track is proof. */
-export async function extractMp4AudioByRanges(
-  head: Buffer,
-  total: number,
-  fetchWindow: (offset: number, length: number) => Promise<Buffer | null>,
-): Promise<string | null> {
-  const metadata = await extractMp4AudioMetadataByRanges(head, total, fetchWindow);
-  return metadata?.trackCount === 1 && metadata.languages.length === 1 ? metadata.languages[0] : null;
-}

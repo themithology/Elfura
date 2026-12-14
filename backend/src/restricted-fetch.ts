@@ -4,7 +4,7 @@ import https from 'node:https';
 import net from 'node:net';
 import { Readable } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
-import { isPublicMediaUrl, matchesRestrictedOrigin } from './security.js';
+import { isPublicMediaUrl, isSafeUpstreamUrl, matchesRestrictedOrigin } from './security.js';
 
 /** Conservative IPv4-only egress for untrusted media references. */
 export function isPublicMediaAddress(address: string): boolean {
@@ -185,6 +185,69 @@ export async function restrictedFetchWithRedirects(
     if (next.origin !== new URL(current).origin) {
       headers = new Headers(headers);
       for (const name of ['authorization', 'cookie', 'proxy-authorization', 'x-api-key']) headers.delete(name);
+    }
+    current = next.href;
+  }
+  throw new Error('media redirect limit');
+}
+
+const SAFE_UPSTREAM_REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Follow up to three redirect hops while re-validating every hop against the
+ * relay's upstream allow-list (`isSafeUpstreamUrl`), on the same global-fetch
+ * transport the ordinary relay path already uses.
+ *
+ * Native `redirect: 'follow'` only validates the URL the caller supplied: the
+ * redirect target is dialed before any check runs, so a public upstream could
+ * bounce the relay into loopback or cloud-metadata addresses (blind SSRF), and
+ * a mapped-IPv6 target would even survive the post-hoc `res.url` check. Every
+ * hop is validated here *before* it is fetched, sensitive headers are dropped
+ * across origin changes, and the final response carries `url` so downstream
+ * manifest resolution keeps seeing the real final URL.
+ */
+export async function fetchWithSafeUpstreamRedirects(
+  raw: string,
+  init: RequestInit,
+  maxHops = 3,
+): Promise<Response> {
+  let current = raw;
+  let headers = new Headers(init.headers);
+  for (let hop = 0; hop <= maxHops; hop += 1) {
+    if (!isSafeUpstreamUrl(current)) throw new Error('blocked unsafe upstream redirect');
+    const response = await fetch(current, { ...init, headers, redirect: 'manual' });
+    if (!SAFE_UPSTREAM_REDIRECTS.has(response.status)) {
+      try {
+        Object.defineProperty(response, 'url', { value: current, configurable: true });
+      } catch {
+        /* optional metadata */
+      }
+      return response;
+    }
+    const location = response.headers.get('location');
+    await response.body?.cancel().catch(() => {});
+    if (!location) {
+      // A redirect with no Location ends the chain; native follow hands back
+      // the 3xx itself, so the relay's status handling stays identical.
+      try {
+        Object.defineProperty(response, 'url', { value: current, configurable: true });
+      } catch {
+        /* optional metadata */
+      }
+      return response;
+    }
+    if (hop === maxHops) throw new Error('media redirect limit');
+    let next: URL;
+    try {
+      next = new URL(location, current);
+    } catch {
+      throw new Error('blocked unsafe upstream redirect');
+    }
+    if (next.origin !== new URL(current).origin) {
+      headers = new Headers(headers);
+      for (const name of ['authorization', 'cookie', 'proxy-authorization', 'x-api-key']) {
+        headers.delete(name);
+      }
     }
     current = next.href;
   }

@@ -1,0 +1,77 @@
+name: Security audit
+# The sandbox that edits code has no egress, so every real-network claim in
+# this repository is verified here instead. This workflow is the security gate:
+# dependency advisories, a secret scan, the full regression suite (which
+# includes the SSRF guard and the HTTP-surface fuzz battery), and a strict
+# check that no upstream provider name leaks into player-facing output.
+on:
+  push:
+    paths:
+      - 'backend/src/**'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/security-audit.yml'
+  pull_request:
+    paths:
+      - 'backend/src/**'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/security-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Dependency advisories (production)
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Dependency advisories (all)
+        run: npm audit --audit-level=high
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Secret scan
+        run: |
+          set -euo pipefail
+          # Credentials must live in the environment, never in the tree.
+          # Test fixtures and CLI scripts are not shipped (the Pterodactyl zip
+          # carries dist/ only), so they are out of scope for this gate.
+          if git grep -nIE \
+            -e 'AKIA[0-9A-Z]{16}' \
+            -e 'gh[pousr]_[A-Za-z0-9]{36,}' \
+            -e 'sk-[A-Za-z0-9]{20,}' \
+            -e '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' \
+            -e '(api[_-]?key|secret|token|password)\s*[:=]\s*['\''"][^'\''"]{16,}['\''"]' \
+            -- ':!package-lock.json' ':!*.min.js' ':!backend/test/fixtures/**' ':!.env.example' \
+               ':(exclude)backend/test/**' ':(exclude)scripts/**' \
+            | grep -vE 'placeholder|replace-with|example|changeme|YOUR_|<.*>|encodeURIComponent' \
+            ; then
+            echo '::error::Possible hardcoded credential found in the tree'
+            exit 1
+          fi
+          echo 'no hardcoded credentials'
+      - name: Full regression suite (includes SSRF guard + security fuzz)
+        run: npm test
+      - name: Player bundle must not carry upstream domains
+        run: |
+          set -euo pipefail
+          # RULES.md Part 1: no scraper logic, provider domains, or API keys in
+          # the client bundle. The built embed is the artifact that ships.
+          for host in rivestream nxsha vidly multimovies animesalt vidsync rousav; do
+            if grep -RIl "$host" dist/assets dist/*.js 2>/dev/null; then
+              echo "::error::provider host '$host' leaked into the player bundle"
+              exit 1
+            fi
+          done
+          echo 'player bundle is provider-clean'

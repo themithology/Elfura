@@ -1,0 +1,62 @@
+name: Live source audit
+# Real-network source health from a GitHub runner: every adapter is asked the
+# same two titles, then the full /diagnose pipeline is run for each so the
+# answer names WHY a lane failed (403 / tls-reset / dns-fail / no rows) instead
+# of only that it failed. Dispatch it after deploys, or let the weekly cron
+# catch silent upstream drift.
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      diagnose_type:
+        description: 'Title type for diagnose-compare'
+        required: false
+        default: 'movie'
+      diagnose_tmdb:
+        description: 'TMDB id for diagnose-compare'
+        required: false
+        default: '550'
+permissions:
+  contents: read
+jobs:
+  audit-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:backend
+      - name: Per-source candidate audit (two titles)
+        run: node scripts/audit-sources.mjs
+      - name: Full diagnose pipeline (movie)
+        if: ${{ github.event_name == 'schedule' || inputs.diagnose_type == 'movie' }}
+        run: |
+          node scripts/diagnose-compare.mjs movie "${{ inputs.diagnose_tmdb || '550' }}" | tee diagnose-movie.txt
+          {
+            echo '## Diagnose (movie)'
+            echo '```'
+            cat diagnose-movie.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Full diagnose pipeline (tv)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnose_type == 'tv' }}
+        run: |
+          node scripts/diagnose-compare.mjs tv "${{ inputs.diagnose_tmdb || '1399' }}" 1 1 | tee diagnose-tv.txt
+          {
+            echo '## Diagnose (tv)'
+            echo '```'
+            cat diagnose-tv.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-audit-${{ github.run_id }}
+          path: diagnose-*.txt
+          if-no-files-found: ignore
