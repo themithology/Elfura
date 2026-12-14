@@ -7,6 +7,12 @@ name: Live source audit
 on:
   schedule:
     - cron: '17 4 * * 1'
+  push:
+    paths:
+      - 'backend/src/sources/**'
+      - 'scripts/audit-sources.mjs'
+      - 'scripts/diagnose-compare.mjs'
+      - '.github/workflows/live-source-audit.yml'
   workflow_dispatch:
     inputs:
       diagnose_type:
