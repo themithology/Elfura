@@ -18,7 +18,7 @@ import {
   seedManifestRamCache,
   verifyDirectSegmentOffload,
 } from '../relay.js';
-import { isSafeUpstreamUrl, matchesRestrictedOrigin } from '../security.js';
+import { isSafeUpstreamUrl, matchesRestrictedOrigin, safeProbeInit } from '../security.js';
 import { restrictedFetchWithRedirects } from '../restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './lang.js';
 import { extractMp4AudioEvidence, extractMp4AudioEvidenceByRanges } from './mp4-audio.js';
@@ -29,7 +29,7 @@ import { ProbeGate } from './probe-gate.js';
 
 // Keep each title's burst bounded, but enforce the true process-wide ceiling in
 // one place. ProbeGate rotates queued work between resolve batches under load.
-const MAX_PROBES_PER_BATCH = 20;
+const MAX_PROBES_PER_BATCH = 40; // matches PROCESS_PROBE_LIMIT: one batch for typical big titles
 const PROCESS_PROBE_LIMIT = 40;
 const PROBE_QUEUE_TIMEOUT_MS = 3_000;
 const PROBE_NETWORK_TIMEOUT_MS = 3_000;
@@ -401,7 +401,7 @@ async function verifyChildHlsPlaylist(
 ): Promise<{ state: 'alive' | 'dead' | 'unknown'; bodyText?: string }> {
   if (restrictedOrigin && !matchesRestrictedOrigin(childUrl, restrictedOrigin)) return { state: 'dead' };
   const init: RequestInit = { method: 'GET', headers, redirect: restrictedOrigin ? 'manual' : 'follow', signal: AbortSignal.any([signal, AbortSignal.timeout(2400)]) };
-  const res = restrictedOrigin ? await restrictedFetchWithRedirects(childUrl, init, restrictedOrigin) : await fetch(childUrl, init);
+  const res = restrictedOrigin ? await restrictedFetchWithRedirects(childUrl, init, restrictedOrigin) : await fetch(childUrl, safeProbeInit(init));
   const finalUrl = res.url || childUrl;
   if (!isSafeUpstreamUrl(finalUrl) || (restrictedOrigin && !matchesRestrictedOrigin(finalUrl, restrictedOrigin))) return { state: 'dead' };
   if (!res.ok) return { state: isTransientHttpStatus(res.status) ? 'unknown' : 'dead' };
@@ -488,21 +488,21 @@ async function runSingleProbe(
           ...(cand.headers ?? {}),
         };
         const fallbackReferer = cand.restrictedOrigin ? null : safeCandidateFallbackReferer(cand.fallbackReferer);
-        let res = await fetch(cand.url, {
+        let res = await fetch(cand.url, safeProbeInit({
           method: 'GET',
           headers: mp4Headers,
           redirect: 'follow',
           signal: sig,
-        });
+        }));
         if (res.status === 403 && fallbackReferer && refererHeader(mp4Headers) !== fallbackReferer) {
           await res.body?.cancel().catch(() => {});
           mp4Headers = headersWithReferer(mp4Headers, fallbackReferer);
-          res = await fetch(cand.url, {
+          res = await fetch(cand.url, safeProbeInit({
             method: 'GET',
             headers: mp4Headers,
             redirect: 'follow',
             signal: sig,
-          });
+          }));
         }
         const finalUrl = res.url || cand.url;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -531,7 +531,7 @@ async function runSingleProbe(
             if (audioEvidence.trackCount === 0 && total >= mp4Sample.length && Number.isSafeInteger(total)) {
               try {
                 audioEvidence = await extractMp4AudioEvidenceByRanges(mp4Sample, total, async (offset, length) => {
-                  const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
+                  const part = await fetch(cand.url, safeProbeInit({method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig}));
                   const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
                   if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
                     await part.body?.cancel().catch(() => {}); return null;
@@ -592,7 +592,7 @@ async function runSingleProbe(
         };
         return cand.restrictedOrigin
           ? restrictedFetchWithRedirects(cand.url, init, cand.restrictedOrigin)
-          : fetch(cand.url, init);
+          : fetch(cand.url, safeProbeInit(init));
       };
       let res = await probe();
       let fallbackAttempted = false;
@@ -1184,7 +1184,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
         (!!fallbackReferer && refererHeader(requestHeaders) === fallbackReferer);
       const response = candidate.restrictedOrigin
         ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin)
-        : await fetch(url, init);
+        : await fetch(url, safeProbeInit(init));
       if (response.status < 300 || response.status >= 400) return { response, url };
       const location = response.headers.get('location');
       await response.body?.cancel().catch(() => {});
@@ -1271,7 +1271,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
       });
       let res = candidate.restrictedOrigin
         ? await restrictedFetchWithRedirects(url, init({ ...activeHeaders, Range: 'bytes=0-1023' }), candidate.restrictedOrigin)
-        : await fetch(url, init({ ...activeHeaders, Range: 'bytes=0-1023' }));
+        : await fetch(url, safeProbeInit(init({ ...activeHeaders, Range: 'bytes=0-1023' })));
       let fallbackAttempted = false;
       if (res.status === 403 && fallbackReferer && refererHeader(activeHeaders) !== fallbackReferer) {
         fallbackAttempted = true;
@@ -1280,7 +1280,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
         const retryInit = init({ ...activeHeaders, Range: 'bytes=0-1023' });
         res = candidate.restrictedOrigin
           ? await restrictedFetchWithRedirects(url, retryInit, candidate.restrictedOrigin)
-          : await fetch(url, retryInit);
+          : await fetch(url, safeProbeInit(retryInit));
         if (res.ok) {
           headers = headersWithReferer(headers, fallbackReferer);
           refererFallbackUsed = true;

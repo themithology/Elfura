@@ -266,6 +266,9 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
     ? clusterState.limiter(name, limit)
     : new SlidingWindowLimiter(limit);
   const rateLimiter = cfg.rateLimitPerMin > 0 ? limiter('public', cfg.rateLimitPerMin) : null;
+  // Dedicated always-on bucket for the unauthenticated /api/v1/resolver-test
+  // diagnostic (redacted response, but still a probe of internal state).
+  const resolverTestLimiter = limiter('resolver-test', 30);
   // Artwork and playback are what one page load spends its requests on, and the
   // player reads any non-200 as "this title has no sources". Sharing the 120/min
   // abuse bucket with them meant a viewer who browsed a catalogue — every card
@@ -621,6 +624,13 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         );
         return;
       }
+      // Unauthenticated diagnostic: rate-limit per client (the pterodactyl
+      // smoke script makes 3 calls per run) and never reveal the resolver URL
+      // or token material — callers only read configured/ok/mode/reachable.
+      if (!(await resolverTestLimiter.allow(`resolver-test:${getClientIp(req)}`))) {
+        sendJson(res, 429, { ok: false, error: 'Too many probes; retry shortly' }, allowOrigin);
+        return;
+      }
       const started = Date.now();
       const probe = await resolver.kind === 'remote'
         ? await (resolver as unknown as { probe(): Promise<{ reachable: boolean; detail: string }> }).probe()
@@ -631,8 +641,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         {
           ok: probe.reachable,
           configured: true,
-          url: target.url,
-          tokenSent: target.token ? `yes (${target.token.length} chars, ends "...${target.token.slice(-4)}")` : 'NO TOKEN - the resolver will answer 401',
+          tokenSent: target.token ? 'yes' : 'NO TOKEN - the resolver will answer 401',
           reachable: probe.reachable,
           ms: Date.now() - started,
           detail: probe.detail,

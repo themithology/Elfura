@@ -16,13 +16,28 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import zlib from 'node:zlib';
+import { lookup as dnsLookup } from 'node:dns';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 /* ------------------------------------------------------------------ */
 /* Client identity & Origin checks                                     */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Client identity trust policy.
+ *
+ * `CF-Connecting-IP` / `X-Forwarded-For` are only meaningful when a trusted
+ * reverse proxy (Cloudflare) sets them. When Elfura is exposed directly, any
+ * client can forge them and rotate the identity that rate limiters and
+ * playback-token IP binding key on. Operators running without a trusted proxy
+ * MUST set `ELFURA_TRUST_PROXY_HEADERS=0` so identity falls back to the real
+ * socket address. The default keeps the historical trusting behaviour for
+ * proxied deployments (the documented production topology).
+ */
+const trustProxyHeaders = process.env.ELFURA_TRUST_PROXY_HEADERS !== '0';
+
 export function getClientIp(req: IncomingMessage): string {
+  if (!trustProxyHeaders) return req.socket.remoteAddress || '0.0.0.0';
   const cf = req.headers['cf-connecting-ip'];
   if (typeof cf === 'string' && cf.trim()) return cf.trim();
   const xff = req.headers['x-forwarded-for'];
@@ -540,4 +555,70 @@ export function setCloudflareCache(
       res.setHeader('CDN-Cache-Control', 'public, max-age=31536000, immutable');
       break;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Dial-time public-only DNS for outbound liveness probes              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * `dns.lookup` wrapper used as the connect-time resolver for outbound probe
+ * fetches. Every address is checked against the same private/loopback/
+ * link-local policy as `isSafeUpstreamUrl`, at the moment the socket is
+ * dialed: a hostname that rebinds to a private address between a pre-flight
+ * check and the connection (classic DNS rebinding, e.g. TTL-0 answers) never
+ * gets a socket. Fails closed — a name with no public answer is an error, so
+ * the probe degrades exactly like an unreachable host.
+ */
+function publicOnlyLookup(
+  hostname: string,
+  options: { all?: boolean } | ((...args: never[]) => void),
+  callback?: (err: NodeJS.ErrnoException | null, address?: unknown, family?: number) => void,
+): void {
+  const cb = (typeof options === 'function' ? options : callback) as (
+    err: NodeJS.ErrnoException | null,
+    address?: unknown,
+    family?: number,
+  ) => void;
+  const wantAll = typeof options === 'object' && !!options?.all;
+  dnsLookup(hostname, { all: true, family: 0 }, (err, addresses) => {
+    if (err) return cb(err);
+    const kept = (addresses ?? []).filter((entry) => {
+      if (entry.family === 6) return !isPrivateIpv6Host(entry.address);
+      const quad = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(entry.address);
+      if (!quad) return false; // unexpected shape: fail closed
+      return !isPrivateIpv4Host(Number(quad[1]), Number(quad[2]));
+    });
+    if (kept.length === 0) {
+      const error: NodeJS.ErrnoException = new Error(`no public address for ${hostname}`);
+      error.code = 'ENOTFOUND';
+      return cb(error);
+    }
+    if (wantAll) return cb(null, kept);
+    cb(null, kept[0].address, kept[0].family);
+  });
+}
+
+/**
+ * One shared keep-alive Agent whose connections resolve through
+ * `publicOnlyLookup`. `safeProbeInit` adds it to a probe fetch's init; the
+ * extra `dispatcher` key is ignored by the mocked `globalThis.fetch` that
+ * fixture tests install, so test behaviour is unchanged.
+ */
+let probeDispatcher: unknown = null;
+export function safeProbeInit(init: RequestInit = {}): RequestInit {
+  if (!probeDispatcher && typeof require === 'function') {
+    try {
+      // Non-literal require: keeps esbuild-bundled test/browser bundles from
+      // following this edge (their ESM output cannot `require` builtins), while
+      // the compiled CJS backend loads the real Agent at runtime.
+      const undiciPackage = 'undici';
+      const { Agent } = require(undiciPackage) as typeof import('undici');
+      probeDispatcher = new Agent({ connect: { lookup: publicOnlyLookup as never } });
+    } catch {
+      probeDispatcher = null;
+    }
+  }
+  if (!probeDispatcher) return init;
+  return { ...init, dispatcher: probeDispatcher } as RequestInit;
 }

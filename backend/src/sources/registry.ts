@@ -44,8 +44,14 @@ const PREFERRED_LANGUAGE_JOIN_MS = 1_500;
 const ANIME_FIRST_WAVE_JOIN_MS = 1_800;
 /** Floor for one probe window; an inconclusive lane stays available as fallback. */
 const PROBE_MIN_WINDOW_MS = 1000;
-/** Upper bound for the first answer when no adapter has produced candidates yet. */
-const ADAPTER_RACE_MS = 1800;
+/**
+ * Upper bound for the first answer when no adapter has produced candidates yet.
+ * 1500 ms: every pinned fixture either answers within 1.2 s or is deliberately
+ * late (>=4.5 s / gated), and the anime trait window (ANIME_FIRST_WAVE_JOIN_MS)
+ * is a separate post-race wait — so the cap only shortens the worst case for
+ * all-slow/dead provider boards. Sources cut by the cap recover via the late wave.
+ */
+const ADAPTER_RACE_MS = 1500;
 /** Minimum fallback window for a focused single-source recovery call. */
 const SINGLE_SOURCE_BUDGET_MS = 6500;
 /** End-to-end budget for one playback resolve (operator tunable, 3 s floor). */
