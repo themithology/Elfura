@@ -41,7 +41,9 @@ async function close(server) {
 // probe still proves survival.
 const callOnce = (base, path, { method = 'GET', headers = {}, body } = {}) => fetch(`${base}${path}`, {
   method,
-  headers: { 'User-Agent': BROWSER_UA, ...headers },
+  // sec-fetch-site mirrors the real player: production refuses stream
+  // requests that carry no Sec-Fetch-Site at all (downloader apps).
+  headers: { 'User-Agent': BROWSER_UA, 'sec-fetch-site': 'same-origin', ...headers },
   body,
   redirect: 'manual',
 });
@@ -188,6 +190,13 @@ try {
   const hotlinkBody = await hotlinkRes.text();
   assert.equal(hotlinkBody, MEME, 'the response body is the meme, word for word');
   assert.match(hotlinkRes.headers.get('content-type') || '', /text\/plain/, 'the meme is plain text, not JSON');
+
+  // In production, a stream request with NO Sec-Fetch-Site at all is not a
+  // browser — downloader apps (OkHttp/ExoPlayer) and other impersonators
+  // never send it, even with a valid ticket and a copied Referer.
+  const appLike = await call(base, stream(wellFormed), { headers: { 'sec-fetch-site': '' } });
+  assert.equal(appLike.status, 403, 'production stream requests without Sec-Fetch-Site are refused');
+  assert.equal(await appLike.text(), MEME, 'the app-like request gets the meme verbatim');
 
   // The bot-UA gate on the stream path serves the same plain meme.
   const streamBot = await call(base, stream('not-a-real-ticket-at-all-0000000000000000000000'), {

@@ -51,7 +51,7 @@ function uaFingerprint(req: IncomingMessage): string {
 }
 
 const BOT_UA_RE =
-  /\b(curl|wget|python-requests|python-urllib|aiohttp|httpx|scrapy|go-http-client|libwww-perl|yt-dlp|youtube-dl|ffmpeg|lavf|libavformat|aria2)\b/i;
+  /\b(curl|wget|python-requests|python-urllib|aiohttp|httpx|scrapy|go-http-client|libwww-perl|yt-dlp|youtube-dl|ffmpeg|lavf|libavformat|aria2|okhttp|dalvik|exoplayer|axios|postman|powershell|faraday|winhttp|wininet)\b/i;
 
 export function isLikelyAutomatedScraper(req: IncomingMessage, isProd: boolean): boolean {
   if (!isProd) return false;

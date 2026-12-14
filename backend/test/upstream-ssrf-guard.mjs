@@ -176,7 +176,7 @@ try {
   const relayBase = `http://127.0.0.1:${relay.address().port}`;
   const requestRelay = (ticket) => fetch(
     `${relayBase}/api/v1/stream?t=${encodeURIComponent(ticket)}`,
-    { headers: { 'cf-connecting-ip': viewerIp, 'user-agent': viewerUa } },
+    { headers: { 'cf-connecting-ip': viewerIp, 'user-agent': viewerUa, 'sec-fetch-site': 'same-origin' } },
   );
 
   try {

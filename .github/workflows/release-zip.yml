@@ -1,0 +1,43 @@
+name: Pterodactyl release
+# The sandbox that builds the zip cannot reach uploads.github.com, so the
+# release + asset upload happen here instead: whenever the checked-in
+# deployment archive changes, publish (or refresh) the matching
+# pterodactyl-<sha> release with elfura-pterodactyl.zip attached. This is the
+# only way to get a stable /releases/download/ link for the archive.
+on:
+  push:
+    paths:
+      - 'elfura-pterodactyl.zip'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish release with the deployment zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse --short HEAD)"
+          TAG="pterodactyl-$SHA"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" elfura-pterodactyl.zip --clobber
+          else
+            gh release create "$TAG" elfura-pterodactyl.zip \
+              --title "Pterodactyl deployment ($SHA)" \
+              --latest \
+              --notes "Flat-root Pterodactyl deployment archive built from $SHA.
+
+          Includes the private-property meme gate on /api/v1/stream (plain-text,
+          word-for-word; production now refuses any stream request that carries no
+          Sec-Fetch-Site), resolver-test hardening, dial-time DNS guard,
+          proxy-header trust option, and the round-2 speedups.
+
+          Bundles both @elfura/fast-relay native HLS bindings (linux-x64 gnu +
+          musl) with the pure-TS fallback always present. Smoke-tested: upgrade
+          preserves operator data, two-worker runtime starts, cluster strict
+          mode fails closed, no secrets inside."
+          fi

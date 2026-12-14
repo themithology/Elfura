@@ -55,6 +55,7 @@ if (REQUIRE_EXACT_SOURCE2_IDENTITY && !EXPECT_TITLE.trim()) {
 const REQUEST_TIMEOUT_MS = 20_000;
 const browserHeaders = {
   Origin: 'https://audit.elfura.invalid',
+  'Sec-Fetch-Site': 'same-origin',
   'User-Agent':
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
 };

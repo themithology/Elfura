@@ -1074,11 +1074,12 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       // The housewarming gift for scrapers — not a warning, just the meme,
       // served as the entire response body, word for word. Our own player is
       // always same-origin on this path (vite proxies /api in dev; production
-      // serves player and API from one origin), while a browser running on
-      // someone else's page announces itself with `Sec-Fetch-Site:
-      // cross-site`. Node/CLI clients never send the header at all — the
-      // bot-UA gate owns those. Valid tickets are not a discriminator:
-      // scrapers carry them too.
+      // serves player and API from one origin), so its requests carry
+      // `Sec-Fetch-Site: same-origin`. Real browsers — Chromium, Firefox,
+      // Safari ~2020+, every Android WebView — ALWAYS send Sec-Fetch-*;
+      // downloader apps, ffmpeg, OkHttp and other impersonators never do.
+      // Valid tickets are not a discriminator: scrapers carry them too, and
+      // they can copy our Referer — but they cannot fake being a browser.
       const privatePropertyNotice =
         "State? This? State? Hit the road, dude. This ain't no state property, this is private property";
       const sendPrivatePropertyNotice = () => {
@@ -1097,7 +1098,12 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         sendPrivatePropertyNotice();
         return;
       }
-      if (req.headers['sec-fetch-site'] === 'cross-site') {
+      const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim();
+      // Cross-site browsers are always turned away; in production a request
+      // with NO Sec-Fetch-Site at all is not a browser (apps, CLI, forged
+      // clients) and gets the meme too. Non-prod keeps only the cross-site
+      // rule so local curl debugging keeps working.
+      if (secFetchSite === 'cross-site' || (cfg.isProd && !secFetchSite)) {
         sendPrivatePropertyNotice();
         return;
       }

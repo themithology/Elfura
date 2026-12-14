@@ -218,7 +218,7 @@ try {
   const relayBase = `http://127.0.0.1:${relay.address().port}`;
   const requestRelay = (ticket, ip = viewerIp, ua = viewerUa, extraHeaders = {}) => fetch(
     `${relayBase}/api/v1/stream?t=${encodeURIComponent(ticket)}`,
-    { headers: { ...extraHeaders, 'cf-connecting-ip': ip, 'user-agent': ua } },
+    { headers: { ...extraHeaders, 'cf-connecting-ip': ip, 'user-agent': ua, 'sec-fetch-site': 'same-origin' } },
   );
 
   const rootTicket = sealStreamTicket(secret, {
