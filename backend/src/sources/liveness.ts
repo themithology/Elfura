@@ -1061,6 +1061,11 @@ export async function verifyAndFilterCandidatesDetailed(
 
   for (const cand of candidates) {
     const { primary: primaryOutcome, standby: standbyOutcome } = outcomeFor(cand);
+    if (cand.url.includes('/adaptive.m3u8')) {
+      console.warn(`[elfura-probe] disposition ${cand.url}: ${primaryOutcome
+        ? `alive=${primaryOutcome.alive} dead=${primaryOutcome.confirmedDead} kind=${primaryOutcome.manifestKind ?? 'none'} dur=${primaryOutcome.durationSec ?? 'n'} langs=${JSON.stringify(primaryOutcome.discoveredAudioLangs ?? null)} ladder=${JSON.stringify(primaryOutcome.qualityLadder ?? null)}`
+        : 'MISSING outcome'}`);
+    }
     const standbyHeaders = cand.standbyHeaders ?? cand.headers;
     const hasStandby = !!(cand.standbyUrl && cand.standbyUrl !== cand.url);
     const promoteStandby = (): RawStreamCandidate => ({
