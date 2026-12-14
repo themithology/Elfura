@@ -828,7 +828,12 @@ async function runSingleProbe(
       if (execTimer !== undefined) clearTimeout(execTimer);
       resolve(value);
     };
-    const onOuterAbort = () => finish({ alive: false, confirmedDead: false });
+    const onOuterAbort = () => {
+      // Pre-admission the outer window is the queue deadline. Post-admission
+      // the execution deadline below governs: queueing consumed the window,
+      // and the probe already holds its slot.
+      if (admittedAt === null) finish({ alive: false, confirmedDead: false });
+    };
     const arm = () => {
       if (settled || admittedAt === null) return;
       if (execTimer !== undefined) clearTimeout(execTimer);
@@ -923,6 +928,8 @@ export async function verifyAndFilterCandidatesDetailed(
           // The lane keeps its place (never proof of death), but the response
           // loses this measurement — surface it so load regressions are visible.
           console.warn(`[elfura-probe] uncertain outcome for ${target.url} (caller deadline or gate admission); measurement skipped`);
+        } else if (!res.alive && res.manifestKind) {
+          console.warn(`[elfura-probe] master read but lane not alive for ${target.url} kind=${res.manifestKind} langs=${JSON.stringify(res.discoveredAudioLangs ?? null)} ladder=${JSON.stringify(res.qualityLadder ?? null)}`);
         }
       }
     }),

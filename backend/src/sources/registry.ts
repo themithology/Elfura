@@ -865,14 +865,16 @@ export class SourceRegistry {
             // The probe decides whether a title is playable at all, so it gets a
             // real floor even when the response budget is nearly spent. Collapsing
             // this to a few milliseconds turned short budgets into empty lists.
-            // The upper bound is a deadline, not a forced wait: probes that
-            // finish early release the response immediately. Under a synchronized
-            // viewer burst the shared ProbeGate (40 probes/process) queues hundreds
-            // of probes at once, and the old 1.1 s cap cancelled first-wave
+            // The upper bound is the queue-admission deadline (aligned with the
+            // gate's own 3 s admission window), not the probe's runtime: under a
+            // synchronized viewer burst the shared ProbeGate (40 probes/process)
+            // queues hundreds of probes, and the old 1.1 s cap cancelled first-wave
             // measurements while they were still waiting for a gate slot — the
             // response then shipped without its measured quality ladder or audio
-            // languages. The bound only bites when probes are actually queued.
-            AbortSignal.timeout(Math.max(lateOnly ? 900 : probeFloorMs, Math.min(lateOnly ? 1_800 : 2_600, remaining()))),
+            // languages. Once admitted, the probe keeps its own execution patience
+            // (see PROBE_EXEC_PATIENCE_MS), so hung probes still cannot hold the
+            // response past the startup budget.
+            AbortSignal.timeout(Math.max(lateOnly ? 900 : probeFloorMs, Math.min(lateOnly ? 1_800 : 3_000, remaining()))),
             priorityProbeUrls.size ? priorityProbeUrls : undefined);
             const byIdx = new Map();
             for (const vc of vFlat) {
