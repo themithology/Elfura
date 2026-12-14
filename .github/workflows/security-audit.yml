@@ -4,6 +4,9 @@ name: Security audit
 # dependency advisories, a secret scan, the full regression suite (which
 # includes the SSRF guard and the HTTP-surface fuzz battery), and a strict
 # check that no upstream provider name leaks into player-facing output.
+# Note: supervisor.mjs inside the suite is a timing-sensitive process test
+# (crash/restart/port races under parallel job load) — a single failure with
+# a local pass is retriggered, not code.
 on:
   push:
     paths:
