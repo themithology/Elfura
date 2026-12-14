@@ -62,7 +62,19 @@ jobs:
           fi
           echo 'no hardcoded credentials'
       - name: Full regression suite (includes SSRF guard + security fuzz)
-        run: npm test
+        run: |
+          set -o pipefail
+          # Job logs are not always downloadable from restricted networks, so
+          # surface the failing assertion itself as annotations instead.
+          npm test 2>&1 | tee test-output.txt && exit 0 || {
+            echo '::group::failure excerpts'
+            grep -nE 'AssertionError|not ok|FAIL|✗|Error:|expected|actual|failing' test-output.txt \
+              | grep -v 'simulated background' | tail -30 \
+              | while IFS= read -r line; do echo "::error::$line"; done
+            echo '::endgroup::'
+            tail -40 test-output.txt | while IFS= read -r line; do echo "::notice::$line"; done
+            exit 1
+          }
       - name: Player bundle must not carry upstream domains
         run: |
           set -euo pipefail
