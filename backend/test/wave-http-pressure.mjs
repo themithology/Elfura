@@ -129,7 +129,7 @@ try {
   option.type==='hls'&&Array.isArray(option.qualityLadder)&&option.qualityLadder.length>1&&
   option.multiAudio===true&&option.availableAudioLangs?.includes('en')&&option.availableAudioLangs?.includes('hi'));
  const badFirst=first.map((b,i)=>({i,ok:hasMeasuredAdaptiveOption(b)})).filter(x=>!x.ok);
- assert(!badFirst.length,`every pressured first response keeps measured Hindi/English audio and a real multi-quality HLS option :: badCount=${badFirst.length}/${first.length} sample=${JSON.stringify((badFirst.length?first[badFirst[0].i]:first[0]).sources.filter(s=>s.sourceId==='fixture-fast-1').map(s=>({type:s.type,ladder:s.qualityLadder??null,langs:s.availableAudioLangs??null,multi:s.multiAudio??null,unverified:s.livenessUnverified??null})))} gate=${JSON.stringify(livenessWorkload())}`);
+ assert(!badFirst.length,`every pressured first response keeps measured Hindi/English audio and a real multi-quality HLS option :: badCount=${badFirst.length}/${first.length} badTitles=${JSON.stringify(badFirst.slice(0,25).map(x=>titles[x.i]))} sample=${JSON.stringify((badFirst.length?first[badFirst[0].i]:first[0]).sources.filter(s=>s.sourceId==='fixture-fast-1').map(s=>({type:s.type,ladder:s.qualityLadder??null,langs:s.availableAudioLangs??null,multi:s.multiAudio??null,unverified:s.livenessUnverified??null})))} gate=${JSON.stringify(livenessWorkload())}`);
  const adaptivePrimary=first[0].primary;
  assert.equal(adaptivePrimary.sourceId,'fixture-fast-1','measured adaptive playback leads first-play selection under pressure');
  assert.deepEqual(adaptivePrimary.qualityLadder,[1080,720],'quality choices come from two actual HLS renditions');

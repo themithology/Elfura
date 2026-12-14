@@ -935,6 +935,12 @@ export async function verifyAndFilterCandidatesDetailed(
     }),
   );
 
+  for (const [k, target] of entries) {
+    if (!outcomes.has(k)) {
+      console.warn(`[elfura-probe] entry never ran: ${target.url} (budget aborted before dispatch; cursor=${cursor}/${entries.length})`);
+    }
+  }
+
   const applyOutcomeToCandidate = (
     base: RawStreamCandidate,
     outcome: LivenessProbeOutcome | undefined,
