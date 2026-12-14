@@ -61,6 +61,20 @@ jobs:
             exit 1
           fi
           echo 'no hardcoded credentials'
+      - name: Player bundle must not carry upstream domains
+        run: |
+          set -euo pipefail
+          # RULES.md Part 1: no scraper logic, provider domains, or API keys in
+          # the client bundle. The built embed is the artifact that ships.
+          # Runs before the regression suite so a load-test failure downstream
+          # can never skip this gate.
+          for host in rivestream nxsha vidly multimovies animesalt vidsync rousav; do
+            if grep -RIl "$host" dist/assets dist/*.js 2>/dev/null; then
+              echo "::error::provider host '$host' leaked into the player bundle"
+              exit 1
+            fi
+          done
+          echo 'player bundle is provider-clean'
       - name: Full regression suite (includes SSRF guard + security fuzz)
         run: |
           set -uo pipefail
@@ -93,15 +107,3 @@ jobs:
             fi
           done < <(node -e "require('./package.json').scripts.test.split('&&').forEach(c=>process.stdout.write(c.trim()+'\n'))")
           exit "$failed"
-      - name: Player bundle must not carry upstream domains
-        run: |
-          set -euo pipefail
-          # RULES.md Part 1: no scraper logic, provider domains, or API keys in
-          # the client bundle. The built embed is the artifact that ships.
-          for host in rivestream nxsha vidly multimovies animesalt vidsync rousav; do
-            if grep -RIl "$host" dist/assets dist/*.js 2>/dev/null; then
-              echo "::error::provider host '$host' leaked into the player bundle"
-              exit 1
-            fi
-          done
-          echo 'player bundle is provider-clean'
