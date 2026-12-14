@@ -269,6 +269,8 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
   // Dedicated always-on bucket for the unauthenticated /api/v1/resolver-test
   // diagnostic (redacted response, but still a probe of internal state).
   const resolverTestLimiter = limiter('resolver-test', 30);
+  // Throttle for [elfura-stream-guard] block logs (scrapers hammer 403s).
+  let lastGuardLogAt = 0;
   // Artwork and playback are what one page load spends its requests on, and the
   // player reads any non-200 as "this title has no sources". Sharing the 120/min
   // abuse bucket with them meant a viewer who browsed a catalogue — every card
@@ -1080,9 +1082,29 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       // downloader apps, ffmpeg, OkHttp and other impersonators never do.
       // Valid tickets are not a discriminator: scrapers carry them too, and
       // they can copy our Referer — but they cannot fake being a browser.
+      //
+      // Escape hatches (operator-first: the player must never stay broken):
+      //   ELFURA_PRIVATE_PROPERTY_GATE=0  disables the cross-site/no-sec-fetch
+      //     meme rules entirely (bot-UA gate reverts to its JSON response).
+      //   Requests that predate or strip Sec-Fetch-* but carry OUR OWN
+      //   Referer (old browsers, privacy configs) pass rule no-sec-fetch —
+      //   friction, not auth: tickets, binding and rate limits still apply.
+      // Every block is logged (throttled) as [elfura-stream-guard] with the
+      // rule name, and the response carries X-Elfura-Guard: <rule>.
       const privatePropertyNotice =
         "State? This? State? Hit the road, dude. This ain't no state property, this is private property";
-      const sendPrivatePropertyNotice = () => {
+      const gateEnabled = process.env.ELFURA_PRIVATE_PROPERTY_GATE !== '0';
+      const sendPrivatePropertyNotice = (rule: string) => {
+        const now = Date.now();
+        if (now - lastGuardLogAt > 5_000) {
+          lastGuardLogAt = now;
+          console.warn(
+            `[elfura-stream-guard] blocked rule=${rule} ip=${getClientIp(req)}` +
+            ` sec-fetch-site=${String(req.headers['sec-fetch-site'] || 'absent')}` +
+            ` referer=${String(req.headers['referer'] || 'none').slice(0, 160)}` +
+            ` ua=${String(req.headers['user-agent'] || 'none').slice(0, 120)}`,
+          );
+        }
         const payload = Buffer.from(privatePropertyNotice, 'utf8');
         // CORS so the offending page's own console can read its eviction notice.
         applyCorsHeaders(res, resolveAllowedOrigin(req, cfg.allowedOrigins));
@@ -1091,21 +1113,44 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
           'Content-Type': 'text/plain; charset=utf-8',
           'Content-Length': String(payload.byteLength),
           'X-Content-Type-Options': 'nosniff',
+          'X-Elfura-Guard': rule,
         });
         res.end(payload);
       };
       if (isLikelyAutomatedScraper(req, cfg.isProd)) {
-        sendPrivatePropertyNotice();
+        if (gateEnabled) {
+          sendPrivatePropertyNotice('bot-ua');
+        } else {
+          sendJson(res, 403, { ok: false, error: 'automated scraper blocked' });
+        }
         return;
       }
-      const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim();
-      // Cross-site browsers are always turned away; in production a request
-      // with NO Sec-Fetch-Site at all is not a browser (apps, CLI, forged
-      // clients) and gets the meme too. Non-prod keeps only the cross-site
-      // rule so local curl debugging keeps working.
-      if (secFetchSite === 'cross-site' || (cfg.isProd && !secFetchSite)) {
-        sendPrivatePropertyNotice();
-        return;
+      if (gateEnabled) {
+        const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim();
+        let refererIsOurs = false;
+        const referer = String(req.headers['referer'] || '').trim();
+        if (referer) {
+          try {
+            // Host is attacker-controllable on direct connections, so this is
+            // deliberately a friction fallback, never an auth decision.
+            const reachedHost = new URL(`http://${String(req.headers.host || '')}`).hostname;
+            refererIsOurs = new URL(referer).hostname === reachedHost;
+          } catch {
+            refererIsOurs = false;
+          }
+        }
+        // Cross-site browsers are always turned away; in production a request
+        // with NO Sec-Fetch-Site and no Referer of our own is not a browser
+        // (apps, CLI, forged clients) and gets the meme too. Non-prod keeps
+        // only the cross-site rule so local curl debugging keeps working.
+        if (secFetchSite === 'cross-site') {
+          sendPrivatePropertyNotice('cross-site');
+          return;
+        }
+        if (cfg.isProd && !secFetchSite && !refererIsOurs) {
+          sendPrivatePropertyNotice('no-sec-fetch');
+          return;
+        }
       }
       const allowOrigin = resolveAllowedOrigin(req, cfg.allowedOrigins);
       const ticketParam = url.searchParams.get('t') || '';

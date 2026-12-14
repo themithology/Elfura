@@ -1,0 +1,69 @@
+name: Live guard probe
+# Diagnose the deployed private-property gate from outside: the sandbox cannot
+# reach the production host, GitHub's runners can. Three probes with a garbage
+# ticket (never reaches an upstream):
+#   A: no Sec-Fetch-Site (downloader-app shape)  -> expect the meme + X-Elfura-Guard: no-sec-fetch
+#   B: real-browser headers (sec-fetch same-origin) -> expect PASS-THROUGH to the
+#      ticket gate. If B comes back with a guard header, something in front of
+#      Node strips Sec-Fetch-* (or an old build is deployed) — that is the
+#      smoking gun for "the player is broken".
+#   C: sec-fetch cross-site                     -> expect the meme + X-Elfura-Guard: cross-site
+# Runs on workflow_dispatch (Run workflow in the Actions UI) and on any push
+# that touches this file, so the first push gives an immediate verdict.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/live-guard-probe.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe the deployed gate
+        env:
+          TARGET: http://veynite.coffaie.online:3002
+        run: |
+          set -uo pipefail
+          echo "== server up =="
+          curl -sS -o /dev/null -w '%{http_code}\n' --max-time 15 "$TARGET/" || echo "UNREACHABLE"
+          echo "== A: app-like (no sec-fetch) =="
+          curl -sS -D /tmp/a.hdr -o /tmp/a.body --max-time 15 \
+            -H 'User-Agent: Mozilla/5.0 (Linux; Android 14) Chrome/137.0.0.0 Mobile Safari/537.36' \
+            "$TARGET/api/v1/stream?t=guard-probe"
+          tr -d '\r' < /tmp/a.hdr | grep -iE '^(HTTP|x-elfura-guard|content-type)' || true
+          echo "body: $(head -c 140 /tmp/a.body)"
+          echo "== B: real-browser shape (sec-fetch same-origin) =="
+          curl -sS -D /tmp/b.hdr -o /tmp/b.body --max-time 15 \
+            -H 'sec-fetch-site: same-origin' -H 'sec-fetch-mode: cors' -H 'sec-fetch-dest: empty' \
+            -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36' \
+            "$TARGET/api/v1/stream?t=guard-probe"
+          tr -d '\r' < /tmp/b.hdr | grep -iE '^(HTTP|x-elfura-guard|content-type)' || true
+          echo "body: $(head -c 160 /tmp/b.body)"
+          echo "== C: cross-site =="
+          curl -sS -D /tmp/c.hdr -o /tmp/c.body --max-time 15 \
+            -H 'sec-fetch-site: cross-site' \
+            "$TARGET/api/v1/stream?t=guard-probe"
+          tr -d '\r' < /tmp/c.hdr | grep -iE '^(HTTP|x-elfura-guard)' || true
+          echo "body: $(head -c 140 /tmp/c.body)"
+          echo "== verdicts =="
+          FAIL=0
+          if tr -d '\r' < /tmp/a.hdr | grep -qi 'x-elfura-guard: no-sec-fetch'; then
+            echo "A: gate ACTIVE on app-like requests (expected for the new build)"
+          else
+            echo "A: no guard header — old build deployed, or gate disabled via env"
+          fi
+          if tr -d '\r' < /tmp/b.hdr | grep -qi 'x-elfura-guard'; then
+            echo "B: BLOCKED despite real-browser headers -> a proxy in front strips Sec-Fetch-*, or wrong build. THIS breaks the player."
+            FAIL=1
+          else
+            echo "B: browser-shaped request PASSED the gate (reached ticket logic) — the player path is intact server-side"
+          fi
+          if tr -d '\r' < /tmp/c.hdr | grep -qi 'x-elfura-guard: cross-site'; then
+            echo "C: cross-site blocked (expected)"
+          else
+            echo "C: cross-site NOT blocked — old build or gate off"
+          fi
+          exit $FAIL

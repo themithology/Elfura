@@ -197,6 +197,33 @@ try {
   const appLike = await call(base, stream(wellFormed), { headers: { 'sec-fetch-site': '' } });
   assert.equal(appLike.status, 403, 'production stream requests without Sec-Fetch-Site are refused');
   assert.equal(await appLike.text(), MEME, 'the app-like request gets the meme verbatim');
+  assert.equal(appLike.headers.get('x-elfura-guard'), 'no-sec-fetch', 'the guard names its rule for operators');
+  assert.equal(hotlinkRes.headers.get('x-elfura-guard'), 'cross-site', 'cross-site blocks are labelled too');
+
+  // A client that predates or strips Sec-Fetch-* but carries OUR Referer is
+  // a (possibly old) browser, not an app: it falls through to the ticket
+  // logic instead of the meme.
+  const oldBrowser = await call(base, stream('not-a-real-ticket-at-all-0000000000000000000001'), {
+    headers: { 'sec-fetch-site': '', referer: `${base}/` },
+  });
+  assert.equal(oldBrowser.status, 403, 'our-referer clients still fail closed on a bad ticket');
+  assert.match(await oldBrowser.text(), /invalid or expired stream ticket/, 'they reach the ticket gate, not the meme');
+
+  // Operator kill-switch: the meme rules can be turned off without a rebuild
+  // (bot gate reverts to its original JSON) so a player regression is a one-
+  // line env fix, never an outage.
+  process.env.ELFURA_PRIVATE_PROPERTY_GATE = '0';
+  try {
+    const switched = await call(base, stream('not-a-real-ticket-at-all-0000000000000000000002'), {
+      headers: { 'sec-fetch-site': '' },
+    });
+    assert.equal(switched.status, 403, 'tickets still fail closed with the gate off');
+    const switchedBody = await switched.text();
+    assert.ok(!switchedBody.includes('Hit the road'), 'gate off serves no meme');
+    assert.match(switchedBody, /invalid or expired stream ticket/, 'gate off falls through to ticket logic');
+  } finally {
+    delete process.env.ELFURA_PRIVATE_PROPERTY_GATE;
+  }
 
   // The bot-UA gate on the stream path serves the same plain meme.
   const streamBot = await call(base, stream('not-a-real-ticket-at-all-0000000000000000000000'), {
