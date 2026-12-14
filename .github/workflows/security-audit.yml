@@ -63,18 +63,28 @@ jobs:
           echo 'no hardcoded credentials'
       - name: Full regression suite (includes SSRF guard + security fuzz)
         run: |
-          set -o pipefail
-          # Job logs are not always downloadable from restricted networks, so
-          # surface the failing assertion itself as annotations instead.
-          npm test 2>&1 | tee test-output.txt && exit 0 || {
-            echo '::group::failure excerpts'
-            grep -nE 'AssertionError|not ok|FAIL|✗|Error:|expected|actual|failing' test-output.txt \
-              | grep -v 'simulated background' | tail -30 \
-              | while IFS= read -r line; do echo "::error::$line"; done
-            echo '::endgroup::'
-            tail -40 test-output.txt | while IFS= read -r line; do echo "::notice::$line"; done
-            exit 1
-          }
+          set -uo pipefail
+          # Run the npm test chain one command at a time so a failure names
+          # itself: job logs are not downloadable from restricted networks,
+          # and a bare `npm test` exit code hides which test broke.
+          # The test script is a flat `&&` chain of `node …` commands, so
+          # splitting it on `&&` is safe (verified: no quoted && inside).
+          failed=0
+          while IFS= read -r cmd; do
+            [ -z "$cmd" ] && continue
+            echo "::group::${cmd:0:100}"
+            : > step-out.txt
+            if eval "$cmd" 2>&1 | tee -a step-out.txt; then
+              echo '::endgroup::'
+            else
+              echo '::endgroup::'
+              echo "::error::FAILED COMMAND: ${cmd:0:200}"
+              tail -25 step-out.txt | while IFS= read -r line; do echo "::notice::$line"; done
+              failed=1
+              break
+            fi
+          done < <(node -e "require('./package.json').scripts.test.split('&&').forEach(c=>process.stdout.write(c.trim()+'\n'))")
+          exit "$failed"
       - name: Player bundle must not carry upstream domains
         run: |
           set -euo pipefail
