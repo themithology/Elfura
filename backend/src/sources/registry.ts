@@ -997,6 +997,9 @@ export class SourceRegistry {
                     // stream. Recorded here, sorted behind the correct-length lanes below.
                     droppedByRuntime.push({ id: adapter.id, measuredSec: measuredSec ?? 0 });
                     wrongRuntime.push({ adapter, candidate: cand });
+                    // The coverage pass must not smuggle this URL back in as a
+                    // raw unverified twin (see blockedByRuntime's declaration).
+                    blockedByRuntime.add(cand.url);
                     continue;
                 }
                 candidateEntries.push({ adapter, candidate: cand });
@@ -1026,6 +1029,17 @@ export class SourceRegistry {
         if (shouldResolveOpenSubtitles && !subtitleState.value && remaining() > 0 &&
             slots.some(slot => Boolean(slot?.result.candidates.length))) {
             await Promise.race([earlyOpenSubsPromise, wait(Math.min(100, remaining()))]);
+        }
+        // Close the list with wrong-length streams: they are real, they play, and
+        // they are better than nothing when every correctly-timed lane is blocked.
+        // This must run BEFORE the coverage pass: coverage dedups against
+        // candidateEntries, so a raw unverified twin of the same URL added there
+        // would shadow the measured copy and the re-add below would skip it —
+        // the viewer then saw the lane without its measured ladder or languages.
+        for (const entry of wrongRuntime) {
+            if (!candidateEntries.some((existing) => existing.candidate.url === entry.candidate.url)) {
+                candidateEntries.push(entry);
+            }
         }
         // Freeze the slots used for this response. A source completing after this
         // point must remain pending even if the live slots or stash change before
@@ -1098,13 +1112,6 @@ export class SourceRegistry {
             if (appended) {
                 console.info(`[elfura-resolve] ${params.type}/${params.tmdbId}: listed ${appended} extra lane(s) ` +
                     `behind the verified set (cap ${MAX_LANES_PER_SOURCE} per source; unexamined lanes bounded per source).`);
-            }
-        }
-        // Close the list with wrong-length streams: they are real, they play, and
-        // they are better than nothing when every correctly-timed lane is blocked.
-        for (const entry of wrongRuntime) {
-            if (!candidateEntries.some((existing) => existing.candidate.url === entry.candidate.url)) {
-                candidateEntries.push(entry);
             }
         }
         const counts = new Map();
