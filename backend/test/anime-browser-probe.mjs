@@ -308,8 +308,10 @@ const main = async () => {
     report.discovery = discovery;
     const winning = discovery?.variants?.find(v => v.ok);
     if (winning) {
-      const p = winning.path;
-      HINDI_PATH = (al, ep) => p.replace(/^\/anime\/\d+\/1\//, `/anime/${al}/${ep}/`);
+      // Align the per-title battery with whichever discovery shape worked first.
+      const q = winning.path.split('?')[1] || '';
+      const idx = HINDI_CANDIDATES.findIndex(c => c(999999, 1).split('?')[1] === q);
+      if (idx >= 0) hindiWinnerIdx = idx;
     }
     for (const sample of TITLES) {
       report.rows.push(await runTitle(context, sample));
