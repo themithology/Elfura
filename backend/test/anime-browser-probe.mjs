@@ -20,6 +20,8 @@ import fs from 'node:fs';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
+const HEADERS_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 const ANIZIP = 'https://api.ani.zip/mappings';
 const VIDNEST = 'https://vidnest.fun';
 const UA =
@@ -42,16 +44,38 @@ const TITLES = [
   { title: 'The Apothecary Diaries', tmdb: '220542' },
 ];
 
-// Hindi is NOT a valid path segment (that 200s to the homepage) — phase A
-// discovers how the embed exposes it (server list / query variant) and sets
-// HINDI_PATH; until then the default is the documented legacy segment.
-let HINDI_PATH = (al, ep) => `/anime/${al}/${ep}/hindi`;
+// Hindi is NOT a valid path segment (that 200s to the homepage). Battery of
+// candidate ways the embed may expose it — tried in order until one yields
+// media; the winning query shape is reused for the rest of the run.
+const HINDI_CANDIDATES = [
+  (al, ep) => `/anime/${al}/${ep}/sub?server=hindi`,
+  (al, ep) => `/anime/${al}/${ep}/sub?lang=hindi`,
+  (al, ep) => `/anime/${al}/${ep}/sub?audio=hindi`,
+  (al, ep) => `/anime/${al}/${ep}/dub?lang=hindi`,
+];
+let hindiWinnerIdx = 0;
 const LANG_PATHS = [
-  { name: 'hindi', path: (al, ep) => HINDI_PATH(al, ep), label: 'Hindi' },
+  { name: 'hindi', path: (al, ep) => HINDI_CANDIDATES[hindiWinnerIdx](al, ep), label: 'Hindi' },
   { name: 'sub', path: (al, ep) => `/anime/${al}/${ep}/sub`, label: 'Sub' },
   { name: 'dub', path: (al, ep) => `/anime/${al}/${ep}/dub`, label: 'Dub' },
   { name: 'pahe-sub', path: (al, ep) => `/animepahe/${al}/${ep}/sub`, label: 'Sub' },
 ];
+
+/** Fetch a captured master playlist and read its declared audio track names. */
+async function audioNames(context, mediaUrl) {
+  try {
+    const resp = await context.request.get(mediaUrl, {
+      headers: { Referer: `${VIDNEST}/`, Origin: VIDNEST, 'User-Agent': HEADERS_UA },
+      timeout: 9000,
+    });
+    const text = await resp.text();
+    const names = [...text.matchAll(/TYPE=AUDIO[^\r\n]*?NAME="([^"]+)"/gi)].map(m => m[1]);
+    const isHindi = names.some(n => /hindi/i.test(n)) || /hindi/i.test(text.slice(0, 4000));
+    return { status: resp.status(), len: text.length, names: [...new Set(names)].slice(0, 8), isHindi, sample: text.slice(0, 120).replace(/\s+/g, ' ') };
+  } catch (e) {
+    return { error: String(e?.message || e).slice(0, 60) };
+  }
+}
 
 /**
  * Phase A — on a title known to have working sub/dub, dump how Hindi could be
@@ -194,31 +218,65 @@ async function runTitle(context, sample) {
     return { title: sample.title, resolved: false, hindi: false, reason: mapped.reason, ms: Date.now() - startedAt };
   }
   const perLang = [];
-  for (const lane of LANG_PATHS) {
+  // Hindi lane: walk the candidate battery (stable winner across titles once
+  // one shape works, but retry from the top when a title comes up empty).
+  let hindiResult = null;
+  for (let i = 0; i < HINDI_CANDIDATES.length; i++) {
+    const idx = (hindiWinnerIdx + i) % HINDI_CANDIDATES.length;
+    const url = `${VIDNEST}${HINDI_CANDIDATES[idx](mapped.anilistId, 1)}`;
+    const result = await loadLanguagePage(context, url);
+    if (result.ok) {
+      hindiWinnerIdx = idx;
+      const mediaUrl = result.media?.[0]?.url;
+      if (mediaUrl) result.audio = await audioNames(context, mediaUrl);
+      hindiResult = { lane: 'hindi', label: 'Hindi', variant: HINDI_CANDIDATES[idx](mapped.anilistId, 1), ...result };
+      break;
+    }
+    if (!hindiResult || result.mediaCount > (hindiResult.mediaCount ?? 0)) {
+      hindiResult = { lane: 'hindi', label: 'Hindi', variant: HINDI_CANDIDATES[idx](mapped.anilistId, 1), ...result };
+    }
+  }
+  perLang.push(hindiResult);
+  for (const lane of LANG_PATHS.filter(l => l.name !== 'hindi')) {
     const url = `${VIDNEST}${lane.path(mapped.anilistId, 1)}`;
     const result = await loadLanguagePage(context, url);
     perLang.push({ lane: lane.name, label: lane.label, ...result });
   }
-  const working = perLang.filter(p => p.ok);
-  const hindi = perLang.find(p => p.lane === 'hindi');
+  let working = perLang.filter(p => p.ok);
+  // Total miss (e.g. transient challenge): one calm retry of sub/dub/pahe.
+  if (!working.length) {
+    await new Promise(r => setTimeout(r, 3000));
+    for (const lane of LANG_PATHS.filter(l => l.name !== 'hindi')) {
+      const url = `${VIDNEST}${lane.path(mapped.anilistId, 1)}`;
+      const again = await loadLanguagePage(context, url);
+      const at = perLang.findIndex(p => p.lane === lane.name);
+      if (at >= 0) perLang[at] = { lane: lane.name, label: lane.label, ...again };
+    }
+    working = perLang.filter(p => p.ok);
+  }
+  const hindi = perLang.find(p => p.lane === 'hindi' && p.ok);
+  const hindiProof = hindi?.audio ? (hindi.audio.isHindi ? 'audio-names-hindi' : `audio-names:${(hindi.audio.names || []).join('/') || '-'}`) : 'url-param-only';
+  const hindiAudioOk = hindi?.ok && (hindi.audio?.isHindi || false);
   return {
     title: sample.title,
     tmdb: sample.tmdb,
     anilistId: mapped.anilistId,
     resolved: working.length > 0,
     hindi: Boolean(hindi?.ok),
+    hindiConfirmed: hindiAudioOk,
+    hindiProof,
+    hindiVariant: hindi?.variant,
     hindiBytes: hindi?.bytes ?? 0,
-    working: working.map(p => `${p.lane}:${p.bytes}B`),
+    working: working.map(p => `${p.lane}:${p.bytes}B${p.lane === 'hindi' && p.audio ? `[${p.audio.names?.join('/') || 'no-names'}]` : ''}`),
     labels: working.map(p => p.label),
     ms: Date.now() - startedAt,
     langs: perLang.map(p => ({
       lane: p.lane,
       ok: p.ok,
       status: p.nav.status,
-      title: p.nav.title,
       bytes: p.bytes,
       mediaCount: p.mediaCount,
-      sample: p.media[0]?.url,
+      ...(p.lane === 'hindi' ? { variant: p.variant, audio: p.audio } : {}),
       ...(p.nav.error ? { error: p.nav.error } : {}),
     })),
   };
@@ -266,10 +324,12 @@ const main = async () => {
   const hindiBytes = rows.filter(r => r.hindi && r.hindiBytes > 0);
   const labelsUnion = [...new Set(rows.flatMap(r => r.labels || []))];
   const msSorted = resolved.map(r => r.ms).sort((a, b) => a - b);
+  const confirmed = rows.filter(r => r.hindiConfirmed);
   const totals = {
     resolved: `${resolved.length}/14`,
     hindiLabelled: `${hindi.length}/14`,
     hindiMediaBytes: `${hindiBytes.length}/14`,
+    hindiAudioConfirmed: `${confirmed.length}/14`,
     labels: labelsUnion.join(',') || '-',
     p50Ms: msSorted[Math.floor(msSorted.length / 2)] ?? null,
   };
@@ -279,7 +339,7 @@ const main = async () => {
   const lines = [
     'Bar (Source 5 qualification @1b1f2e3): resolved 14/14, hindiLabelled 14/14, hindiMediaBytes 14/14.',
     `Discovery: ${JSON.stringify(disc ? { controls: disc.controls, snips: disc.snips?.slice(0, 3), variants: disc.variants, requests: disc.requests?.slice(0, 12) } : null)}`,
-    `ID-solid Vidnest via Chromium (TMDB -> ani.zip -> AniList -> embed pages): resolved ${totals.resolved}, hindiLabelled ${totals.hindiLabelled}, hindiMediaBytes ${totals.hindiMediaBytes}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
+    `ID-solid Vidnest via Chromium (TMDB -> ani.zip -> AniList -> embed pages): resolved ${totals.resolved}, hindiLabelled ${totals.hindiLabelled}, hindiMediaBytes ${totals.hindiMediaBytes}, hindiAudioConfirmed ${totals.hindiAudioConfirmed}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
     '',
     'Per-title:',
     ...rows.map(r => `- ${r.title}: resolved=${r.resolved} hindi=${r.hindi} labels=${(r.labels || []).join('/') || '-'} lanes=${r.working?.join(' ') || r.reason} (${r.ms}ms)`),
