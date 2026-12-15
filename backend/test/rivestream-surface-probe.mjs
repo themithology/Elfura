@@ -156,25 +156,33 @@ const main = async () => {
     }
   }
 
-  // Annotations are capped ~4KB each: emit one per provider + a table + meta,
-  // so the annotations API (the only readable channel here — logs are on a
-  // blocked Azure host) carries the full dataset.
-  const clip = (s, n = 3600) => (s.length > n ? s.slice(0, n) + '…TRUNC' : s);
+  // Annotations: GitHub keeps only ~10 per check-run and caps each ~4KB —
+  // pack compact per-provider facts into <=10 batches, table+meta folded in.
+  const compact = Object.fromEntries(Object.entries(report.perProvider).map(([p, e]) => {
+    const c = (x) => (x.rows
+      ? { r: x.rows, k: x.kept, d: x.dropWhy, h: (x.hosts || []).slice(0, 3), q: (x.quals || []).slice(0, 6), s: (x.sources || []).slice(0, 3), L: (x.langs || []).slice(0, 5) }
+      : { e: x.error || x.status });
+    return [p, { m: c(e.movie), t: c(e.tv), d1: (e.movie.droppedPlayable || e.tv.droppedPlayable || []).slice(0, 1).map((d) => ({ w: d.why.slice(0, 40), f: d.format, q: d.quality, l: d.language, u: d.url.slice(0, 140) })) }];
+  }));
+  const lines = [`providers(${report.providers.list.length}): ${report.providers.list.join(',')}`, ''];
+  lines.push('| backend | movie kept/total | TV kept/total | drops | hosts | quals |');
+  lines.push('|---|---|---|---|---|---|');
   for (const [p, e] of Object.entries(report.perProvider)) {
-    console.log(`::notice title=Rive/${p}::` + clip(JSON.stringify(e)));
+    const fmt = (x) => (x.rows ? `${x.kept}/${x.rows}` : `-(${x.error || x.status})`);
+    lines.push(`| ${p} | ${fmt(e.movie)} | ${fmt(e.tv)} | ${JSON.stringify(e.movie.dropWhy || {})} | ${(e.movie.hosts || e.tv.hosts || []).slice(0, 2).join(' ') || '-'} | ${(e.movie.quals || e.tv.quals || []).slice(0, 4).join(' ') || '-'} |`);
   }
-  const lines = [`Discovered providers (${report.providers.list.length}): ${report.providers.list.join(', ')}`, ''];
-  lines.push('| backend | movie kept/total | TV kept/total | drops(movie) | hosts | langs | sources |');
-  lines.push('|---|---|---|---|---|---|---|');
-  for (const [p, e] of Object.entries(report.perProvider)) {
-    const m = e.movie, t = e.tv;
-    const fmt = (x) => (x.rows ? `${x.kept}/${x.rows}` : `–(${x.error || x.status})`);
-    lines.push(`| ${p} | ${fmt(m)} | ${fmt(t)} | ${JSON.stringify(m.dropWhy || {})} | ${(m.hosts || []).slice(0, 3).join(' ') || '-'} | ${(m.langs || []).slice(0, 4).join(' ') || '-'} | ${(m.sources || []).slice(0, 2).join(' ') || '-'} |`);
+  lines.push('Sniffs:', ...report.sniffs.map((s) => `${s.provider}@${s.host}(${s.why})=${s.kind}/${s.status}`));
+  const table = lines.join('\n');
+
+  const chunks = [];
+  let buf = table;
+  for (const [p, e] of Object.entries(compact)) {
+    const piece = `\n${p}=${JSON.stringify(e)}`;
+    if ((buf + piece).length > 3400) { chunks.push(buf); buf = piece; } else buf += piece;
   }
-  lines.push('', 'Sniffs (dropped-but-playable HLS):');
-  for (const s of report.sniffs) lines.push(`- ${s.provider} @ ${s.host} (${s.why}) -> ${s.kind} status=${s.status}`);
-  console.log('::notice title=RiveTable::' + clip(lines.join('\n'), 6500));
-  console.log('::notice title=RiveMeta::' + clip(JSON.stringify({ providers: report.providers, sniffs: report.sniffs, fetchedAt: report.fetchedAt }), 3000));
+  chunks.push(buf);
+  chunks.slice(0, 10).forEach((c, i) => console.log(`::notice title=RiveBatch${i}::` + (c.length > 3900 ? c.slice(0, 3900) + '...T' : c)));
+  console.log(`::notice title=RiveMeta::${JSON.stringify({ fetchedAt: report.fetchedAt, providers: report.providers.list, batches: chunks.length })}`);
 
   const sum = '## RiveStream surface probe\n\n' + lines.join('\n');
   console.log('--- summary ---');
