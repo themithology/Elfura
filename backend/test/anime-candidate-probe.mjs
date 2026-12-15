@@ -75,7 +75,7 @@ async function scriptRecon(pageUrl, html) {
     .map((m) => new URL(m[1], origin).href)
     .filter((u) => /player|engine|source|config|embed|video/i.test(u));
   const findings = { paths: [], contexts: [], scripts: [] };
-  for (const url of [...new Set(srcs)].slice(0, 2)) {
+  for (const url of [...new Set(srcs)].filter((u) => !/jwplayer|vast|vendor|cloudflare/i.test(u)).slice(0, 3)) {
     try {
       const r = await timeoutFetch(url, 9000, { headers: { 'User-Agent': UA, Referer: pageUrl } });
       if (!r.ok) continue;
@@ -83,8 +83,11 @@ async function scriptRecon(pageUrl, html) {
       if (!js || js.length > 400000) continue;
       findings.scripts.push(new URL(url).pathname);
       for (const m of js.matchAll(/["'`](\/api\/[a-z0-9/_-]{2,80})["'`]/gi)) findings.paths.push(m[1]);
-      findings.contexts.push(...contextsAround(js, ['m3u8', 'token', 'getSources', 'playlistUrl'], 3, 190));
-      if (findings.paths.length >= 4 && findings.contexts.length >= 3) break;
+      for (const m of js.matchAll(/fetch\((["'`])([^"'`]{4,140})\1/g)) findings.paths.push(m[2]);
+      findings.contexts.push(...contextsAround(js, ['token', 'getSources', 'MODE B'], 2, 240));
+      const flow = js.indexOf('MODE A');
+      if (flow >= 0) findings.flow = js.slice(flow, flow + 2600).replace(/\s+/g, ' ').trim();
+      if (findings.flow && findings.paths.length >= 3) break;
     } catch { /* next */ }
   }
   findings.paths = [...new Set(findings.paths)].slice(0, 5);
@@ -212,10 +215,22 @@ async function loadLane(pageUrl) {
       `sora:${(text.match(/sora/gi) || []).length}`,
     ];
     anatomy.scripts = [...text.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map(m => m[1]).slice(0, 6);
-    anatomy.contexts = contextsAround(text, ['m3u8', 'token', 'sources:', 'playlist'], 4);
+    anatomy.contexts = contextsAround(text, ['m3u8', 'token', 'sources:', 'playlist'], 4, 260);
+    const modeA = text.indexOf('MODE A');
+    if (modeA >= 0) anatomy.flow = text.slice(modeA, modeA + 1600).replace(/\s+/g, ' ').trim();
+    anatomy.params = [...new Set([...text.matchAll(/params\.get\(["']([A-Za-z0-9_]+)["']\)/g)].map((m) => m[1]))].slice(0, 12);
     try { anatomy.js = await scriptRecon(pageUrl, text); } catch { anatomy.js = null; }
   }
   if (!media.length) return { ok: false, status, reason: text ? 'no-media' : 'empty', mediaCount: 0, anatomy };
+  // MODE A without JS: if the embed URL itself carries a direct stream param, use it.
+  try {
+    const ep = new URL(pageUrl);
+    for (const k of ['url', 'file', 'src', 'playlist', 'stream', 'hls']) {
+      const v = ep.searchParams.get(k);
+      if (v && /^https?:/.test(v)) media.unshift(v);
+    }
+  } catch { /* not url */ }
+
   // Decode one base64 stream payload for diagnostics and as an extra route.
   let payloadInfo = null;
   for (const u of media) {
