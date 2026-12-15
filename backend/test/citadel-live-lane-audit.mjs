@@ -135,6 +135,9 @@ async function captureText(response, maxBytes = 512_000) {
 async function runCase(sample) {
   const capture = { status: null, contentLength: null, body: null, bodyBytes: 0, truncated: false, error: null };
   const adapter = createCitadelAdapter({
+    // This audit accounts for the citadel payload only; the v2 fan-out across
+    // /api/providers backends has its own live evidence (rivestream-fanout-live).
+    providers: ['citadel'],
     fetchImpl: async (input, init) => {
       try {
         const response = await globalThis.fetch(input, init);
