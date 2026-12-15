@@ -181,7 +181,12 @@ const main = async () => {
     if ((buf + piece).length > 3400) { chunks.push(buf); buf = piece; } else buf += piece;
   }
   chunks.push(buf);
-  chunks.slice(0, 10).forEach((c, i) => console.log(`::notice title=RiveBatch${i}::` + (c.length > 3900 ? c.slice(0, 3900) + '...T' : c)));
+  chunks.slice(0, 10).forEach((c, i) => {
+    // Workflow commands are line-based: newlines must be %0A, message trimmed,
+    // and a chunk starting with \n would emit an empty (dropped) message.
+    const m = c.trim().slice(0, 3500).replace(/\n/g, '%0A');
+    console.log(`::notice title=RiveBatch${i}::${m}`);
+  });
   console.log(`::notice title=RiveMeta::${JSON.stringify({ fetchedAt: report.fetchedAt, providers: report.providers.list, batches: chunks.length })}`);
 
   const sum = '## RiveStream surface probe\n\n' + lines.join('\n');
