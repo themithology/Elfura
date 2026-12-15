@@ -717,6 +717,8 @@ export class ElfuraPlayer {
   private stallWatchdogDeadline = 0;
   /** Test seam: 0 = derive from playbackTimeouts (25 s floor, 2× startup). */
   private stallWatchdogMs = 0;
+  /** Epoch ms of the last `playing` — 0 until this player has ever played. */
+  private lastPlayingAt = 0;
   private resolveGeneration = 0;
   /** Invalidates stale seek restores, probes and prewarms across episodes. */
   private episodeGeneration = 0;
@@ -5042,6 +5044,11 @@ export class ElfuraPlayer {
   private armStallWatchdog(): void {
     this.clearStallWatchdog();
     if (this.destroyed) return;
+    // First join of a never-played player is the startup watchdog's domain —
+    // keep its exact pre-existing semantics untouched. This watchdog exists
+    // for POST-playback wedges: the viewer was watching, switched
+    // source/language/quality, and the new lane froze after delivering bytes.
+    if (!this.lastPlayingAt) return;
     if (!this.stallWatchdogDeadline) this.stallWatchdogDeadline = Date.now() + 45_000;
     const seq = this.engineLoadSeq;
     const timeout = this.stallWatchdogInterval();
@@ -6449,6 +6456,7 @@ export class ElfuraPlayer {
       this.clearStartupWatchdog();
       this.clearStallWatchdog();
       this.stallWatchdogDeadline = 0;
+      this.lastPlayingAt = Date.now();
       this.emit('buffered', {});
       // A better source must prove it can play before we consider another
       // promotion. The engine sequence prevents a stale event from the previous

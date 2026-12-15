@@ -54,6 +54,7 @@ function makePlayer() {
     activeProbe: null,
     engineLoadSeq: 1,
     attemptPulseAt: 0,
+    lastPlayingAt: Date.now(), // these cases model a player that has already played
     shell: { dataset: { buffering: 'true' } },
     video,
     sources: [
@@ -124,6 +125,18 @@ function makePlayer() {
   assert.equal(player.failoverCalls, 0, 'pause mid-stall keeps the budget, never switches under the viewer');
   player.clearStallWatchdog();
   player.stallWatchdogDeadline = 0;
+}
+
+// ── 5. Never-played players: startup watchdog owns first joins ───────────
+{
+  const { player } = makePlayer();
+  player.lastPlayingAt = 0; // page fresh load, playback never started
+  player.shell.dataset.buffering = 'true';
+  player.attemptPulseAt = 0;
+  player.stallWatchdogMs = 600;
+  player.armStallWatchdog();
+  await sleep(750);
+  assert.equal(player.failoverCalls, 0, 'first joins keep the pre-existing startup-watchdog semantics untouched');
 }
 
 console.log('✓ stall watchdog: wedged switches recover, resumed/paused/trickling states never spuriously failover');
