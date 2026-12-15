@@ -42,12 +42,67 @@ const TITLES = [
   { title: 'The Apothecary Diaries', tmdb: '220542' },
 ];
 
+// Hindi is NOT a valid path segment (that 200s to the homepage) — phase A
+// discovers how the embed exposes it (server list / query variant) and sets
+// HINDI_PATH; until then the default is the documented legacy segment.
+let HINDI_PATH = (al, ep) => `/anime/${al}/${ep}/hindi`;
 const LANG_PATHS = [
-  { name: 'hindi', path: (al, ep) => `/anime/${al}/${ep}/hindi`, label: 'Hindi' },
+  { name: 'hindi', path: (al, ep) => HINDI_PATH(al, ep), label: 'Hindi' },
   { name: 'sub', path: (al, ep) => `/anime/${al}/${ep}/sub`, label: 'Sub' },
   { name: 'dub', path: (al, ep) => `/anime/${al}/${ep}/dub`, label: 'Dub' },
   { name: 'pahe-sub', path: (al, ep) => `/animepahe/${al}/${ep}/sub`, label: 'Sub' },
 ];
+
+/**
+ * Phase A — on a title known to have working sub/dub, dump how Hindi could be
+ * reached: visible server/language controls, page text around 'hindi', every
+ * network request (to spot a servers API), and a battery of URL variants.
+ */
+async function discoverHindi(context, al) {
+  const page = await context.newPage();
+  const requests = [];
+  page.on('request', (r) => {
+    const u = r.url();
+    if (!/\.(?:woff2?|png|jpe?g|svg|css|ico)(?:[?#]|$)|google|clarity|analytics|fonts/i.test(u)) requests.push(u.slice(0, 180));
+  });
+  const out = { al, controls: [], snips: [], requests: [], variants: [] };
+  try {
+    await page.goto(`${VIDNEST}/anime/${al}/1/sub`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForTimeout(6000);
+    const html = await page.content().catch(() => '');
+    for (const m of html.matchAll(/.{0,160}hindi.{0,160}/gi)) out.snips.push(m[0].replace(/\s+/g, ' ').slice(0, 320));
+    out.snips = out.snips.slice(0, 6);
+    out.controls = await page.evaluate(() => {
+      const seen = new Set();
+      for (const el of document.querySelectorAll('button, [class*="server" i], [class*="lang" i], li, .item, .tab')) {
+        const t = (el.textContent || '').trim().replace(/\s+/g, ' ');
+        if (t && t.length < 48 && /server|hindi|dub|sub|lang|audio|episode/i.test(t)) seen.add(t);
+      }
+      return [...seen].slice(0, 40);
+    }).catch(() => []);
+  } catch (e) {
+    out.error = String(e?.message || e).slice(0, 80);
+  } finally {
+    await page.close().catch(() => {});
+  }
+  out.requests = [...new Set(requests)].slice(0, 45);
+
+  // Battery of Hindi variants (documented legacy segment first).
+  const variants = [
+    `/anime/${al}/1/hindi`,
+    `/anime/${al}/1/sub?server=hindi`,
+    `/anime/${al}/1/sub?lang=hindi`,
+    `/anime/${al}/1/sub?audio=hindi`,
+    `/anime/${al}/1/dub?lang=hindi`,
+    `/anime/${al}/1/hi`,
+    `/anime/${al}/1/hindi-dub`,
+  ];
+  for (const path of variants) {
+    const r = await loadLanguagePage(context, `${VIDNEST}${path}`);
+    out.variants.push({ path, ok: r.ok, bytes: r.bytes, status: r.nav.status, mediaCount: r.mediaCount });
+  }
+  return out;
+}
 
 const MEDIA_URL_RE = /\.(?:m3u8|mp4)(?:[?#]|$)/i;
 
@@ -184,6 +239,20 @@ const main = async () => {
     viewport: { width: 1366, height: 768 },
   });
   try {
+    // Phase A: discover how Hindi is exposed (try working sub/dub titles until one loads).
+    let discovery = null;
+    for (const idx of [6, 2, 0]) { // Attack on Titan (16498-class), JJK, Naruto
+      const mapped = await mapToAnilist(TITLES[idx].tmdb);
+      if (!mapped.ok) continue;
+      discovery = await discoverHindi(context, mapped.anilistId);
+      if (discovery.snips.length || discovery.controls.length || discovery.variants.some(v => v.ok)) break;
+    }
+    report.discovery = discovery;
+    const winning = discovery?.variants?.find(v => v.ok);
+    if (winning) {
+      const p = winning.path;
+      HINDI_PATH = (al, ep) => p.replace(/^\/anime\/\d+\/1\//, `/anime/${al}/${ep}/`);
+    }
     for (const sample of TITLES) {
       report.rows.push(await runTitle(context, sample));
     }
@@ -206,8 +275,10 @@ const main = async () => {
   };
   report.totals = totals;
 
+  const disc = report.discovery;
   const lines = [
     'Bar (Source 5 qualification @1b1f2e3): resolved 14/14, hindiLabelled 14/14, hindiMediaBytes 14/14.',
+    `Discovery: ${JSON.stringify(disc ? { controls: disc.controls, snips: disc.snips?.slice(0, 3), variants: disc.variants, requests: disc.requests?.slice(0, 12) } : null)}`,
     `ID-solid Vidnest via Chromium (TMDB -> ani.zip -> AniList -> embed pages): resolved ${totals.resolved}, hindiLabelled ${totals.hindiLabelled}, hindiMediaBytes ${totals.hindiMediaBytes}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
     '',
     'Per-title:',
