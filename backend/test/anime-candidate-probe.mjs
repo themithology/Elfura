@@ -56,6 +56,44 @@ const LANG_PATHS = [
   { name: 'pahe-sub', path: (al, ep) => `/animepahe/${al}/${ep}/sub`, label: 'Sub' },
 ];
 
+const timeoutFetch = (url, ms = 9000, opts = {}) => {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  return fetch(url, { ...opts, signal: c.signal }).finally(() => clearTimeout(t));
+};
+
+async function mapToAnilist(tmdbId) {
+  try {
+    const r = await timeoutFetch(`${ANIZIP}?themoviedb_id=${encodeURIComponent(tmdbId)}`, 8000, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Elfura-probe' },
+    });
+    if (!r.ok) return { ok: false, reason: `anizip-${r.status}` };
+    const j = await r.json();
+    const al = j?.mappings?.anilist_id;
+    if (!al) return { ok: false, reason: 'anizip-no-mapping' };
+    return { ok: true, anilistId: String(al) };
+  } catch (e) {
+    return { ok: false, reason: String(e?.message || e).slice(0, 40) };
+  }
+}
+
+async function sniff(url, extraHeaders = {}) {
+  try {
+    const r = await timeoutFetch(url, 9000, {
+      headers: { ...HEADERS, ...extraHeaders, Range: 'bytes=0-2047', Accept: '*/*' },
+      redirect: 'follow',
+    });
+    const buf = Buffer.from(await r.arrayBuffer());
+    const head = buf.toString('utf8', 0, Math.min(buf.length, 600));
+    let kind = 'other';
+    if (head.startsWith('#EXTM') || head.includes('#EXT-X-')) kind = 'HLS';
+    else if (head.includes('ftyp')) kind = 'MP4';
+    return { ok: r.ok, status: r.status, bytes: buf.length, kind };
+  } catch (e) {
+    return { ok: false, status: 0, bytes: 0, kind: 'error', error: String(e?.message || e) };
+  }
+}
+
 const MEDIA_RE = /https?:\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:[^"'\\\s<>]*)?/gi;
 const REL_MEDIA_RE = /["'(](\/[^"'()\\\s]+?\.(?:m3u8|mp4)(?:[^"'()\\\s]*)?)["')]/gi;
 
