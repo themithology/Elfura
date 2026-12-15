@@ -176,7 +176,7 @@ try {
       currentMeta: cur ? {
         ladder: cur.qualityLadder ?? null,
         qUnrel: Boolean(cur.qualityLabelsUnreliable),
-        ceil: ceiling(cur),
+        quality: String(cur.quality ?? ''),
         rt: cur.runtimeMatch ?? null,
         multi: Boolean(cur.multiAudio),
         langs: (cur.availableAudioLangs ?? []).slice(0, 4),
@@ -197,7 +197,7 @@ try {
     rankedBoot: boot.ranked.slice(0, 10),
     rankedEndOrder: summary.rankedEnd.slice(0, 10).map(r => r.src),
     final: summary.final,
-    currentMeta: summary.currentMeta,
+    currentMeta: summary.currentMeta ? { ...summary.currentMeta, ceil: ceiling(summary.currentMeta) } : null,
     qualityLevels: summary.qualityLevels,
     lateAttempted: summary.lateAttempted,
     events: summary.events,
