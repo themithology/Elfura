@@ -72,18 +72,18 @@ jobs:
             "$TARGET/"
           tr -d '\r' < /tmp/d.hdr | grep -iE '^HTTP' || true
           if grep -q 'llvpn.com/tag.min.js' /tmp/d.body; then
-            echo "D: LIVE BUILD HAS the llvpn static tag (0e32742+ ads system)"
+            echo "::notice::D: LIVE BUILD HAS the llvpn static tag (0e32742+ ads system)"
           elif grep -q 'monetag' /tmp/d.body; then
-            echo "D: live build has the monetag meta only (c90bb64-era zip)"
+            echo "::notice::D: live build has the monetag meta only (c90bb64-era zip)"
           else
-            echo "D: no llvpn, no monetag — pre-ads-system build is live"
+            echo "::notice::D: no llvpn, no monetag — pre-ads-system build is live"
           fi
           curl -sS -o /tmp/e.body --max-time 15 \
             -H 'Referer: https://partner.example.com/watch' \
             "$TARGET/embed/movie/550"
           if grep -q 'llvpn.com/tag.min.js' /tmp/e.body; then
-            echo "D: embed carries the static tag (ads-on state for this referer)"
+            echo "::notice::D: embed carries the static tag (ads-on state for this referer)"
           else
-            echo "D: embed has NO static tag — either ad-free marked, stripped, or old build"
+            echo "::notice::D: embed has NO static tag — either ad-free marked, stripped, or old build"
           fi
           exit $FAIL
