@@ -355,8 +355,12 @@ const main = async () => {
   chunks.push(buf);
   chunks.slice(0, 9).forEach((c, i) => console.log(`::notice title=AniXo${i}::` + clip(c).replace(/\n/g, '%0A')));
   console.log(`::notice title=AniXoMeta::${JSON.stringify({ fetchedAt: report.fetchedAt, totals, batches: chunks.length })}`);
-  const anatomy = rows.flatMap(r => (r.anatomyMisses || []).map(a => ({ title: r.title, ...a }))).slice(0, 4);
-  if (anatomy.length) console.log(`::notice title=AniXoAnatomy::${JSON.stringify(anatomy).replace(/\n/g, '%0A').slice(0, 3800)}`);
+  const anatomy = rows.flatMap(r => (r.anatomyMisses || []).map(a => ({ title: r.title, ...a }))).slice(0, 6);
+  anatomy.forEach((a, i) => {
+    // One annotation per entry so flow/js/contexts survive (rows clip at 3500).
+    const body = JSON.stringify(a).replace(/\n/g, '%0A');
+    console.log(`::notice title=AniXoAnatomy${i}::${body.length > 3750 ? body.slice(0, 3750) : body}`);
+  });
   console.log('--- summary ---');
   console.log('## AniXo family (ID-solid sub/dub multi-server) vs spec\n\n' + table);
   const sm = process.env.GITHUB_STEP_SUMMARY;
