@@ -301,7 +301,7 @@ async function runTitle(sample) {
     working: working.map(r => `${r.lane}/${r.lang}:${r.kind}:${r.bytes}B`),
     ms: Date.now() - startedAt,
     lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample, ...(r.body ? { body: r.body } : {}), ...(r.payload ? { payload: r.payload } : {}), ...(r.anatomy && !r.ok ? { anatomy: r.anatomy } : {}) })),
-    anatomyMisses: results.filter(r => !r.ok && (r.anatomy || r.body)).slice(0, 3).map(r => ({ lane: r.lane, lang: r.lang, ...(r.body ? { body: r.body, sample: r.sample } : {}), ...(r.anatomy || {}) })),
+    anatomyMisses: results.filter(r => !r.ok && (r.anatomy || r.body)).slice(0, 4).map(r => ({ lane: r.lane, lang: r.lang, ...(r.body ? { body: r.body, sample: r.sample } : {}), ...(r.anatomy || {}) })),
   };
 }
 
@@ -346,21 +346,30 @@ const main = async () => {
   const table = lines.join('\n');
 
   const clip = (s, n = 3500) => s.trim().slice(0, n);
-  const chunks = [];
-  let buf = table;
-  for (const r of rows) {
-    const piece = `\n${r.title}=${JSON.stringify(r)}`;
-    if ((buf + piece).length > 3400) { chunks.push(buf); buf = piece; } else buf += piece;
+
+  // GitHub persists only ~10 workflow-command annotations per step, so order
+  // matters: deep anatomy FIRST (diversified across lanes), then meta, then rows.
+  const allMisses = rows.flatMap(r => (r.anatomyMisses || []).map(a => ({ title: r.title, ...a })));
+  const perLane = {};
+  for (const a of allMisses) {
+    perLane[a.lane] ??= [];
+    if (perLane[a.lane].length < 2) perLane[a.lane].push(a);
   }
-  chunks.push(buf);
-  chunks.slice(0, 9).forEach((c, i) => console.log(`::notice title=AniXo${i}::` + clip(c).replace(/\n/g, '%0A')));
-  console.log(`::notice title=AniXoMeta::${JSON.stringify({ fetchedAt: report.fetchedAt, totals, batches: chunks.length })}`);
-  const anatomy = rows.flatMap(r => (r.anatomyMisses || []).map(a => ({ title: r.title, ...a }))).slice(0, 6);
+  const anatomy = Object.values(perLane).flat().slice(0, 6);
   anatomy.forEach((a, i) => {
-    // One annotation per entry so flow/js/contexts survive (rows clip at 3500).
     const body = JSON.stringify(a).replace(/\n/g, '%0A');
     console.log(`::notice title=AniXoAnatomy${i}::${body.length > 3750 ? body.slice(0, 3750) : body}`);
   });
+
+  console.log(`::notice title=AniXoMeta::${JSON.stringify({
+    fetchedAt: report.fetchedAt,
+    totals,
+    lanes: laneStats,
+    perTitle: rows.map((r) => ({ t: r.title, res: r.resolved, sub: r.subOk, dub: r.dubOk, f: r.forbidden, w: r.working || [], ms: r.ms })),
+  }).slice(0, 3750)}`);
+
+  const detail = rows.slice(0, 2).map((r) => `${r.title}=${JSON.stringify(r)}`).join('\n');
+  console.log(`::notice title=AniXoRows::${clip(detail, 3750).replace(/\n/g, '%0A')}`);
   console.log('--- summary ---');
   console.log('## AniXo family (ID-solid sub/dub multi-server) vs spec\n\n' + table);
   const sm = process.env.GITHUB_STEP_SUMMARY;
