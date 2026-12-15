@@ -81,7 +81,26 @@ try {
   await page.goto(`${base}/embed/${media}?autoplay=1&muted=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForFunction(() => window.__elfura?.player, null, { timeout: 15000 });
 
-  // Ranked list exactly as the player sorted it, at boot. The helpers are
+  // Capture every player event (source changes, quality, upgrades) with timestamps.
+  await page.evaluate(() => {
+    const p = window.__elfura.player;
+    window.__caseEvents = [];
+    const orig = p.emit?.bind(p);
+    if (orig) {
+      p.emit = (ev, data) => {
+        try {
+          if (typeof ev === 'string' && /source|quality|server/.test(ev)) {
+            window.__caseEvents.push({ t: Math.round(performance.now()), ev, d: JSON.stringify(data ?? null).slice(0, 260) });
+          }
+        } catch { /* diagnostics never break playback */ }
+        return orig(ev, data);
+      };
+    }
+  });
+
+  // Sources arrive async (first wave) — wait for the ranking to exist.
+  await page.waitForFunction(() => (window.__elfura.player.getSources()?.length ?? 0) > 0, null, { timeout: 30000 });
+  await page.waitForTimeout(1500); // let the first wave settle The helpers are
   // serialized into the page because tier/ceiling logic lives in module scope.
   const rankSrc = [canonLangMirror.toString(), tierMirror.toString(), ceiling.toString(), rankRow.toString()].join('\n');
   const boot = await page.evaluate((src) => {
@@ -143,6 +162,7 @@ try {
     const p = window.__elfura.player;
     const w = window.__caseStudy;
     const h = p.hls;
+    const cur = p.currentSource;
     return {
       stalls: w.stalls,
       final: {
@@ -153,6 +173,17 @@ try {
         lvl: h ? h.currentLevel : null,
         lvls: h ? h.levels.map(l => l.height) : [],
       },
+      currentMeta: cur ? {
+        ladder: cur.qualityLadder ?? null,
+        qUnrel: Boolean(cur.qualityLabelsUnreliable),
+        ceil: ceiling(cur),
+        rt: cur.runtimeMatch ?? null,
+        multi: Boolean(cur.multiAudio),
+        langs: (cur.availableAudioLangs ?? []).slice(0, 4),
+      } : null,
+      qualityLevels: (p.qualityLevels ?? []).map(q => q.height),
+      lateAttempted: Boolean(p.lateSourceUpgradeAttempted),
+      events: (window.__caseEvents ?? []).slice(0, 30),
       rankedEnd: p.getSources().map((s, i) => ({ i, src: s.sourceId })),
       unavailable: document.querySelector('.elf-shell')?.dataset.unavailable === 'true',
     };
@@ -166,6 +197,10 @@ try {
     rankedBoot: boot.ranked.slice(0, 10),
     rankedEndOrder: summary.rankedEnd.slice(0, 10).map(r => r.src),
     final: summary.final,
+    currentMeta: summary.currentMeta,
+    qualityLevels: summary.qualityLevels,
+    lateAttempted: summary.lateAttempted,
+    events: summary.events,
     stalls: summary.stalls,
     unavailable: summary.unavailable,
     // tuple: [ms, sourceId, videoW, videoH, effectiveH, bandwidthEstimate, levelIdx, readyState, buffering]

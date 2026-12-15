@@ -1357,6 +1357,32 @@ export class ElfuraPlayer {
   }
 
   /** Return every currently eligible, strictly higher-ranked late HLS option. */
+  /**
+   * May an automatic late-source upgrade cut away from a stream that is
+   * currently playing? Only for a gain the viewer can feel:
+   *  1. a higher ceiling (more pixels when the rendition lands),
+   *  2. a real adaptive ladder over a fixed rendition,
+   *  3. a better match for the viewer's language,
+   *  4. measured language breadth at a tied ceiling (an extra audio track the
+   *     viewer can actually switch to — locked by the equal-resolution
+   *     promotion scenario),
+   *  5. fleeing a lane this browser has actually suffered stalls on,
+   *  6. or leaving a 4K last-resort fallback for any normal lane.
+   * Pure tiebreak wins (speed, bytes, provider identity) keep governing the
+   * INITIAL pick and failover, but never tear down healthy mid-playback video
+   * for nothing — that was the live case-study churn (healthy 720p streams
+   * cut at 9/12/15s for zero visible gain).
+   */
+  private lateUpgradeJustified(current: SourceOption, best: SourceOption, preferredLang: string | null): boolean {
+    if (this.qualityRank(best) > this.qualityRank(current)) return true;
+    if (sourceHasRealQualityLadder(best) && !sourceHasRealQualityLadder(current)) return true;
+    if (this.sourceLanguagePreferenceTier(best, preferredLang) < this.sourceLanguagePreferenceTier(current, preferredLang)) return true;
+    if (sourceMeasuredLanguageCodes(best).length > sourceMeasuredLanguageCodes(current).length) return true;
+    if (this.isSourceBufferingProne(current.sourceId)) return true;
+    if (sourceHas4KCapability(current) && !sourceHas4KCapability(best)) return true;
+    return false;
+  }
+
   private lateSourceUpgradeCandidates(current: SourceOption, preferredLang: string | null): SourceOption[] {
     const requiredSource = this.manualSourceGroup ??
       (this.input.config.source ? String(this.input.config.source) : null);
@@ -1483,6 +1509,12 @@ export class ElfuraPlayer {
 
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
+    // A marginally higher-ranked row is not worth a mid-playback cutover:
+    // every cut tears down the engine and re-attaches at the playhead, which
+    // is exactly the "slow and jerky" churn the live case study recorded
+    // (healthy 720p streams cut at 9/12/15s for zero visible gain). Cut only
+    // for a gain the viewer can feel.
+    if (!this.lateUpgradeJustified(current, best, preferredLang)) return;
     const hasPreferredLang = !!preferredLang && canonLang(preferredLang) !== 'und';
     const candidatePreferredLang = hasPreferredLang &&
       this.sourceLanguagePreferenceTier(best, preferredLang) > 0
