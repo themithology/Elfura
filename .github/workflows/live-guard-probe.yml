@@ -88,3 +88,4 @@ jobs:
             echo "::notice::D: embed has NO static tag — either ad-free marked, stripped, or old build"
           fi
           exit $FAIL
+# retrigger 12:34:07
