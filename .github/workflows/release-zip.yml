@@ -31,10 +31,14 @@ jobs:
               --latest \
               --notes "Flat-root Pterodactyl deployment archive built from $SHA.
 
-          Includes the private-property meme gate on /api/v1/stream (plain-text,
-          word-for-word; production now refuses any stream request that carries no
-          Sec-Fetch-Site), resolver-test hardening, dial-time DNS guard,
-          proxy-header trust option, and the round-2 speedups.
+          Includes the post-switch stall watchdog (source/language/quality
+          switches that wedge after delivering bytes now fail over within
+          25-45s instead of spinning forever), the private-property meme
+          gate on /api/v1/stream (plain-text, word-for-word; production
+          refuses any stream request with no Sec-Fetch-Site), panel-only ad
+          policy with the static llvpn popunder, resolver-test hardening,
+          dial-time DNS guard, proxy-header trust option, and the round-2
+          speedups.
 
           Bundles both @elfura/fast-relay native HLS bindings (linux-x64 gnu +
           musl) with the pure-TS fallback always present. Smoke-tested: upgrade
