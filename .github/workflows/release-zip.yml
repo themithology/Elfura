@@ -44,6 +44,16 @@ jobs:
           dial-time DNS guard, proxy-header trust option, and the round-2
           speedups.
 
+          Source-1 v2 multi-backend fan-out: the citadel lane now fans out
+          every backend from /api/providers (20+ live servers) behind the
+          legacy citadel-first ranking — corsflix-wrapped rows play as
+          measured (HLS/200), direct ngcloud rows accepted, mp4/embed still
+          rejected, discovery with static fallback, and a 900ms join bound so
+          resolve latency stays in check. Live before/after: Fight Club
+          2 to 22 candidates adding Hindi/Tamil/Telugu/Malayalam/Kannada
+          claims and a 1080p tier; multi-language source-1 coverage without
+          touching the player contract.
+
           Bundles both @elfura/fast-relay native HLS bindings (linux-x64 gnu +
           musl) with the pure-TS fallback always present. Smoke-tested: upgrade
           preserves operator data, two-worker runtime starts, cluster strict
