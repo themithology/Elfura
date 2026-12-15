@@ -51,7 +51,10 @@ try {
   // switching pipeline, not the spoken language of any real provider's dub.
   await page.goto(`${base}/embed.html?src=${encodeURIComponent(base+'/fixture/multi.m3u8')}&autoplay=1&muted=1`);
   await page.waitForFunction(() => window.__elfura?.player?.getAudioTracks().some(t => t.lang === 'hi'), null, {timeout:20000});
-  await page.getByRole('button', {name:/Audio:/}).click();
+  // force: the top bar can still be settling (reveal/label updates) on a loaded
+  // runner; waiting for perfect stability timed out at 30s in CI (same class as
+  // the skip-click flake). The button is visible — skip the stability dance.
+  await page.getByRole('button', {name:/Audio:/}).click({force:true});
   await page.locator('.elf-audio-option').filter({hasText:'Hindi'}).click();
   await page.waitForFunction(() => {
     const p = window.__elfura?.player;
