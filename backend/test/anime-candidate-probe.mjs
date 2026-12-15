@@ -83,24 +83,27 @@ async function buildCatalogMap() {
       });
       if (!r.ok) return { letter: L, status: r.status, cards: 0 };
       const html = await r.text();
-      // Cards: href="/series/<sid>" with a nearby anilist cover bx<id>.
+      // Cards: any /series/<sid> reference (hrefs are absolute, covers are
+      // percent-encoded Next.js image URLs) with a nearby bx<anilistId> cover.
       let cards = 0;
-      const hrefRe = /href="(\/series\/[a-z0-9]+)"/gi;
-      let m;
       const hits = [];
-      while ((m = hrefRe.exec(html))) hits.push({ sid: m[1].split('/').pop(), at: m.index });
+      const sidRe = /\/series\/([a-z0-9]{4,})/gi;
+      let m;
+      while ((m = sidRe.exec(html))) hits.push({ sid: m[1], at: m.index });
+      const seenSids = new Set();
       for (const h of hits) {
-        const window = html.slice(Math.max(0, h.at - 1200), h.at + 1200);
-        const al = window.match(/\/media\/anime\/cover\/[^"' ]*?\/bx(\d+)-/i);
+        if (seenSids.has(h.sid)) continue;
+        const window = html.slice(Math.max(0, h.at - 2000), h.at + 2000);
+        const al = window.match(/bx(\d+)-[A-Za-z0-9_]+\.(?:jpg|jpeg|png|webp)/i);
         if (!al) continue;
-        if (!map.has(al[1])) {
-          const langs = (window.match(/(Hindi-Dub|HI\/TA\/TE(?:\/KA)?|Hindi|Tamil|Telugu)/i) || [])[1] || '';
-          const label = (window.match(/alt="([^"]{2,80})"/) || [])[1] || '';
-          map.set(al[1], { sid: h.sid, label, langs });
-          cards++;
-        }
+        if (map.has(al[1])) { seenSids.add(h.sid); continue; }
+        const langs = (window.match(/(Hindi-Dub|HI\/TA\/TE(?:\/KA)?|Hindi|Tamil|Telugu)/i) || [])[1] || '';
+        const label = (window.match(/alt="([^"]{2,90})"/) || [])[1] || '';
+        map.set(al[1], { sid: h.sid, label, langs });
+        seenSids.add(h.sid);
+        cards++;
       }
-      return { letter: L, status: 200, cards };
+      return { letter: L, status: 200, cards, hrefs: hits.length };
     } catch (e) {
       return { letter: L, status: 0, cards: 0, error: String(e?.message || e).slice(0, 50) };
     }
@@ -268,7 +271,7 @@ const main = async () => {
   catalog = built.map;
   report.catalog = {
     size: catalog.size,
-    perLetter: built.stats.map(s => `${s.letter}:${s.cards}${s.status !== 200 ? `(${s.status})` : ''}`).join(' '),
+    perLetter: built.stats.map(s => `${s.letter}:${s.cards}/${s.hrefs ?? 0}${s.status !== 200 ? `(${s.status})` : ''}`).join(' '),
   };
 
   for (const sample of TITLES) report.rows.push(await runTitle(sample));
