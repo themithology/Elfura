@@ -390,7 +390,7 @@ async function aniZipAniListId(
       await response.body?.cancel().catch(() => {});
       return null;
     }
-    const payload = await response.json();
+    const payload = (await response.json()) as { mappings?: { anilist_id?: unknown } };
     const anilistId = positiveId(payload?.mappings?.anilist_id);
     return anilistId;
   } catch {
