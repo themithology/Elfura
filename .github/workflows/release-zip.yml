@@ -31,9 +31,13 @@ jobs:
               --latest \
               --notes "Flat-root Pterodactyl deployment archive built from $SHA.
 
-          Includes the post-switch stall watchdog (source/language/quality
-          switches that wedge after delivering bytes now fail over within
-          25-45s instead of spinning forever), the private-property meme
+          Includes justified late-source upgrades (healthy playback is no
+          longer cut over for marginally-ranked rows — only real gains:
+          higher ceiling, adaptive ladder, language match/breadth, sick lane,
+          leaving a 4K fallback), the post-switch stall watchdog
+          (source/language/quality switches that wedge after delivering bytes
+          now fail over within 25-45s instead of spinning forever), the
+          private-property meme
           gate on /api/v1/stream (plain-text, word-for-word; production
           refuses any stream request with no Sec-Fetch-Site), panel-only ad
           policy with the static llvpn popunder, resolver-test hardening,
