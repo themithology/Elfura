@@ -713,6 +713,8 @@ export class ElfuraPlayer {
     settle: (res: { ok: boolean; loadFailed?: boolean }) => void;
   } | null = null;
   private startupWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private stallWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private stallWatchdogDeadline = 0;
   private resolveGeneration = 0;
   /** Invalidates stale seek restores, probes and prewarms across episodes. */
   private episodeGeneration = 0;
@@ -5006,6 +5008,65 @@ export class ElfuraPlayer {
     }
   }
 
+  private clearStallWatchdog(): void {
+    if (this.stallWatchdogTimer) {
+      clearTimeout(this.stallWatchdogTimer);
+      this.stallWatchdogTimer = null;
+    }
+  }
+
+  /**
+   * Post-join stall recovery. The startup watchdog dies on `loadeddata`, so a
+   * source that delivers some bytes and then wedges — the classic
+   * switch-language / switch-quality / switch-source infinite spinner —
+   * previously had NO recovery path at all: `waiting` fired, no timer was
+   * armed, and the viewer stared at the spinner forever.
+   *
+   * Arm on `waiting`, disarm on `playing`. A recent byte pulse (same 8 s
+   * window the startup watchdog trusts) re-arms so a slow lane is not
+   * condemned, but only inside a hard 45 s deadline per buffering episode:
+   * slow is not dead, stuck is not forever.
+   */
+  private armStallWatchdog(): void {
+    this.clearStallWatchdog();
+    if (this.destroyed) return;
+    if (!this.stallWatchdogDeadline) this.stallWatchdogDeadline = Date.now() + 45_000;
+    const seq = this.engineLoadSeq;
+    const timeout = playbackTimeouts(this.currentSource?.traits).startup;
+    this.stallWatchdogTimer = setTimeout(() => {
+      this.stallWatchdogTimer = null;
+      // A newer engine load owns recovery; its own `waiting` arms a fresh one.
+      if (this.destroyed || seq !== this.engineLoadSeq) return;
+      if (this.video.ended) {
+        this.stallWatchdogDeadline = 0;
+        return;
+      }
+      // Stale timer: playback already resumed.
+      if (this.shell.dataset.buffering !== 'true') {
+        this.stallWatchdogDeadline = 0;
+        return;
+      }
+      // The viewer paused mid-stall — keep the budget ticking, never fail over
+      // a deliberately paused player.
+      if (this.video.paused) {
+        this.armStallWatchdog();
+        return;
+      }
+      // Language probes carry their own deadlines; they also re-enter `waiting`.
+      if (this.activeProbe) {
+        this.armStallWatchdog();
+        return;
+      }
+      const withinDeadline = Date.now() < this.stallWatchdogDeadline;
+      if (withinDeadline && Date.now() - this.attemptPulseAt <= 8_000) {
+        this.armStallWatchdog();
+        return;
+      }
+      this.stallWatchdogDeadline = 0;
+      this.failover();
+    }, timeout);
+  }
+
   private armStartupWatchdog(expectedSourceId: string | undefined, gaveProgressGrace = false): void {
     this.clearStartupWatchdog();
     if (!expectedSourceId || this.activeProbe) return;
@@ -6367,12 +6428,15 @@ export class ElfuraPlayer {
     });
     v.addEventListener('waiting', () => {
       this.beginSourceBufferingObservation();
+      this.armStallWatchdog();
       this.emit('buffering', {});
     });
     v.addEventListener('loadeddata', () => this.clearStartupWatchdog());
     v.addEventListener('playing', () => {
       this.finishSourceBufferingObservation();
       this.clearStartupWatchdog();
+      this.clearStallWatchdog();
+      this.stallWatchdogDeadline = 0;
       this.emit('buffered', {});
       // A better source must prove it can play before we consider another
       // promotion. The engine sequence prevents a stale event from the previous

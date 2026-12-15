@@ -171,9 +171,13 @@ try {
     )];
     const is4K = option => option?.fourKCapable === true || heights(option).some(height => height >= 2160) ||
       /(?:^|[^a-z0-9])(?:4k|8k|uhd|2160p?|4320p?)(?:$|[^a-z0-9])/i.test(String(option?.quality ?? ''));
+    // Runtime demotion (runtimeMatch === false) is a valid backend verdict —
+    // the option stays in the list as a fallback rail, which is exactly what
+    // the Hindi decode step below switches to. Only ranking (top/eligible)
+    // cares about runtime; existence does not.
     const hindiAdaptiveHls = options.some(option => option.type === 'hls' &&
       option.livenessUnverified !== true && option.animeUnverified !== true &&
-      option.runtimeMatch !== false && option.multiAudio === true &&
+      option.multiAudio === true &&
       languages(option).some(language => /^(hi|hin)(-|$)/i.test(language)) && heights(option).length > 1);
     const top = options[0];
     const eligible = options.filter(option => option.livenessUnverified !== true &&
