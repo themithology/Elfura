@@ -113,7 +113,7 @@ const main = async () => {
 
   // 2. per-backend payloads: movie (807) + TV (1396 S1E1)
   const cb = Math.floor(Date.now() / 3000000);
-  for (const p of list.slice(0, 14)) {
+  for (const p of list.slice(0, 22)) {
     const cbq = p === 'primevids' || p === 'citadel' ? `&cb=${cb}` : '';
     const movie = await getJson(`${API}/api/provider?provider=${encodeURIComponent(p)}&id=807${cbq}`);
     const tv = await getJson(`${API}/api/provider?provider=${encodeURIComponent(p)}&id=1396&season=1&episode=1${cbq}`);
