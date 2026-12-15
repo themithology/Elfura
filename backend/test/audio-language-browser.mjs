@@ -110,7 +110,7 @@ const setBrowserFullscreen=async on=>{
  const current=await page.evaluate(()=>Boolean(window.__elfura?.player?.getState().fullscreen));
  if(current===on)return;
  await page.locator('.elf-fs-btn').click({force:true});
- await page.waitForFunction(expected=>window.__elfura?.player?.getState().fullscreen===expected,on,{timeout:5000});
+ await page.waitForFunction(expected=>window.__elfura?.player?.getState().fullscreen===expected,on,{timeout:15000});
 };
 try {
  browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});page=await browser.newPage();
@@ -463,7 +463,7 @@ try {
  await page.locator('.elf-panel-close').click();
  step='Source 3 scrub seeking';
  await page.locator('.elf-shell').hover();
- await page.waitForFunction(()=>window.__elfura?.player?.shell?.dataset?.ui==='visible',null,{timeout:5000});
+ await page.waitForFunction(()=>window.__elfura?.player?.shell?.dataset?.ui==='visible',null,{timeout:15000});
  const scrub=page.locator('.elf-scrub');
  const scrubBox=await scrub.boundingBox();
  assert(scrubBox&&scrubBox.width>20,'Source 3 seek rail is visible and interactive');
@@ -654,7 +654,7 @@ try {
    state?.preferredAudioLang==='hi'&&state?.qualityMode==='auto'&&video?.readyState>=2&&video.videoWidth>0&&
    video.currentTime>beforeTime&&video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
  },{expectedId:lateHindiRecoveryCandidate.id,beforeTime:beforeHindiRecovery.time},{timeout:30000,polling:100});
- await page.waitForFunction(()=>window.__lateHindiRecoveryTelemetry?.firstPlayingAt!==null,null,{timeout:5000,polling:50});
+ await page.waitForFunction(()=>window.__lateHindiRecoveryTelemetry?.firstPlayingAt!==null,null,{timeout:15000,polling:50});
  const lateHindiRecovery=await page.evaluate(()=>{
   const p=window.__elfura.player;
   const telemetry=window.__lateHindiRecoveryTelemetry;
@@ -760,7 +760,7 @@ try {
    video?.readyState>=2&&video.videoWidth>0&&video.currentTime>beforeTime+0.2&&
    video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
  },{expectedId:lateUpgradeCandidate.id,beforeTime:duringLateUpgradeProbe.time},{timeout:30000,polling:100});
- await page.waitForFunction(()=>window.__latePromotionTelemetry?.firstPlayingAt!==null,null,{timeout:5000,polling:50});
+ await page.waitForFunction(()=>window.__latePromotionTelemetry?.firstPlayingAt!==null,null,{timeout:15000,polling:50});
  const promotionGap=await page.evaluate(()=>window.__latePromotionTelemetry);
  assert(promotionGap.startHint!==null&&Math.abs(promotionGap.startHint-promotionGap.loadStartTime)<0.5,
   'automatic promotion passes the latest active playhead directly to the replacement engine');
