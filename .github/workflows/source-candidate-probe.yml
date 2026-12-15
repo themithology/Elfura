@@ -1,0 +1,26 @@
+name: Multi-language source candidate probe
+# Research: evaluate multi-language source candidates live (the sandbox cannot
+# reach these hosts). Checks out the candidate provider bundle and calls it
+# the way its own addon does, then verifies per-language streams are distinct
+# and playable (HLS/mp4 sniff), plus reachability of backup candidates.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - backend/test/multilang-source-probe.mjs
+      - .github/workflows/source-candidate-probe.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SA7ANI/cb-providers
+          path: cb-providers
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: node backend/test/multilang-source-probe.mjs
