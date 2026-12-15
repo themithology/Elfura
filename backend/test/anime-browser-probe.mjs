@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+/**
+ * Anime candidate — BROWSER probe (ID-solid) against the live vidnest.fun
+ * embed surface, because plain fetch gets the Cloudflare 403 from datacenter
+ * IPs. A real Chromium loads the embed the way a viewer would, and we capture
+ * the media requests the player actually issues (m3u8/mp4), per language page:
+ *
+ *   TMDB id -> api.ani.zip/mappings -> AniList id
+ *           -> vidnest.fun/anime/{al}/{ep}/{hindi|sub|dub}  (+ animepahe sub)
+ *
+ * Metrics per title (same 14 as Source 5's qualification, S01E01):
+ *   resolved        - any media request answered 2xx
+ *   hindiLabelled   - the /hindi page issued media requests
+ *   hindiMediaBytes - bytes observed on the /hindi page's media responses
+ *
+ * Bar (Source 5 @1b1f2e3): 14/14, 14/14, 14/14.
+ * Runs on GitHub Actions with playwright-core + @sparticuz/chromium.
+ */
+import fs from 'node:fs';
+import { chromium } from 'playwright-core';
+import chromiumBinary from '@sparticuz/chromium';
+
+const ANIZIP = 'https://api.ani.zip/mappings';
+const VIDNEST = 'https://vidnest.fun';
+const UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
+
+const TITLES = [
+  { title: 'Naruto', tmdb: '46260' },
+  { title: 'Spy × Family', tmdb: '120089' },
+  { title: 'Jujutsu Kaisen', tmdb: '95479' },
+  { title: 'Demon Slayer', tmdb: '85937' },
+  { title: 'My Hero Academia', tmdb: '65930' },
+  { title: 'One Piece', tmdb: '37854' },
+  { title: 'Attack on Titan', tmdb: '1429' },
+  { title: 'Black Clover', tmdb: '73223' },
+  { title: 'Solo Leveling', tmdb: '127532' },
+  { title: 'Chainsaw Man', tmdb: '114410' },
+  { title: 'Death Note', tmdb: '13916' },
+  { title: 'Haikyu!!', tmdb: '60863' },
+  { title: 'Frieren', tmdb: '209867' },
+  { title: 'The Apothecary Diaries', tmdb: '220542' },
+];
+
+const LANG_PATHS = [
+  { name: 'hindi', path: (al, ep) => `/anime/${al}/${ep}/hindi`, label: 'Hindi' },
+  { name: 'sub', path: (al, ep) => `/anime/${al}/${ep}/sub`, label: 'Sub' },
+  { name: 'dub', path: (al, ep) => `/anime/${al}/${ep}/dub`, label: 'Dub' },
+  { name: 'pahe-sub', path: (al, ep) => `/animepahe/${al}/${ep}/sub`, label: 'Sub' },
+];
+
+const MEDIA_URL_RE = /\.(?:m3u8|mp4)(?:[?#]|$)/i;
+
+async function mapToAnilist(tmdbId) {
+  try {
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), 8000);
+    const r = await fetch(`${ANIZIP}?themoviedb_id=${encodeURIComponent(tmdbId)}`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'Elfura-probe' },
+      signal: c.signal,
+    }).finally(() => clearTimeout(t));
+    if (!r.ok) return { ok: false, reason: `anizip-${r.status}` };
+    const j = await r.json();
+    const al = j?.mappings?.anilist_id;
+    if (!al) return { ok: false, reason: 'anizip-no-mapping' };
+    return { ok: true, anilistId: String(al) };
+  } catch (e) {
+    return { ok: false, reason: String(e?.message || e).slice(0, 40) };
+  }
+}
+
+/**
+ * Load one embed page in Chromium, pass a managed challenge if it appears,
+ * and record media traffic. Returns per-page evidence.
+ */
+async function loadLanguagePage(context, url) {
+  const page = await context.newPage();
+  const media = []; // {url, status, bytes, type}
+  const onResponse = async (response) => {
+    try {
+      const u = response.url();
+      const ct = response.headers()['content-type'] || '';
+      if (!MEDIA_URL_RE.test(u.split('#')[0]) && !/mpegurl|mp4|video\//i.test(ct)) return;
+      let bytes = Number(response.headers()['content-length'] || 0);
+      if (!bytes) {
+        // Read up to 64KB of the body to prove real bytes (playlists are small).
+        try {
+          const buf = await response.body();
+          bytes = Math.min(buf.length, 65536);
+        } catch { bytes = 0; }
+      }
+      media.push({ url: u.slice(0, 200), status: response.status(), bytes, type: ct.slice(0, 40) });
+    } catch { /* response gone */ }
+  };
+  page.on('response', onResponse);
+  const nav = { ok: false, status: 0, title: '' };
+  try {
+    const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    nav.status = resp?.status() ?? 0;
+    nav.ok = Boolean(resp?.ok());
+    // Managed challenge: give it a moment to clear itself.
+    for (let i = 0; i < 8; i++) {
+      const title = await page.title().catch(() => '');
+      nav.title = title.slice(0, 60);
+      if (!/just a moment|attention required|checking your browser/i.test(title)) break;
+      await page.waitForTimeout(2500);
+    }
+    // Let the player bootstrap issue its media requests.
+    await page.waitForTimeout(4000);
+    // A nudge: click the biggest play-ish element if nothing loaded yet.
+    if (!media.length) {
+      await page
+        .locator('video, [class*="play"], [class*="Play"], button')
+        .first()
+        .click({ timeout: 2500, force: true })
+        .catch(() => {});
+      await page.waitForTimeout(3500);
+    }
+  } catch (e) {
+    nav.error = String(e?.message || e).slice(0, 80);
+  } finally {
+    page.off('response', onResponse);
+    await page.close().catch(() => {});
+  }
+  const okMedia = media.filter(m => m.status >= 200 && m.status < 400 && m.bytes > 0);
+  return {
+    ok: okMedia.length > 0,
+    nav,
+    mediaCount: media.length,
+    bytes: okMedia.reduce((sum, m) => sum + m.bytes, 0),
+    media: media.slice(0, 4),
+  };
+}
+
+async function runTitle(context, sample) {
+  const startedAt = Date.now();
+  const mapped = await mapToAnilist(sample.tmdb);
+  if (!mapped.ok) {
+    return { title: sample.title, resolved: false, hindi: false, reason: mapped.reason, ms: Date.now() - startedAt };
+  }
+  const perLang = [];
+  for (const lane of LANG_PATHS) {
+    const url = `${VIDNEST}${lane.path(mapped.anilistId, 1)}`;
+    const result = await loadLanguagePage(context, url);
+    perLang.push({ lane: lane.name, label: lane.label, ...result });
+  }
+  const working = perLang.filter(p => p.ok);
+  const hindi = perLang.find(p => p.lane === 'hindi');
+  return {
+    title: sample.title,
+    tmdb: sample.tmdb,
+    anilistId: mapped.anilistId,
+    resolved: working.length > 0,
+    hindi: Boolean(hindi?.ok),
+    hindiBytes: hindi?.bytes ?? 0,
+    working: working.map(p => `${p.lane}:${p.bytes}B`),
+    labels: working.map(p => p.label),
+    ms: Date.now() - startedAt,
+    langs: perLang.map(p => ({
+      lane: p.lane,
+      ok: p.ok,
+      status: p.nav.status,
+      title: p.nav.title,
+      bytes: p.bytes,
+      mediaCount: p.mediaCount,
+      sample: p.media[0]?.url,
+      ...(p.nav.error ? { error: p.nav.error } : {}),
+    })),
+  };
+}
+
+const report = { fetchedAt: new Date().toISOString(), rows: [] };
+
+const main = async () => {
+  const executablePath = await chromiumBinary.executablePath();
+  const browser = await chromium.launch({
+    executablePath,
+    args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
+    headless: true,
+  });
+  const context = await browser.newContext({
+    userAgent: UA,
+    locale: 'en-US',
+    viewport: { width: 1366, height: 768 },
+  });
+  try {
+    for (const sample of TITLES) {
+      report.rows.push(await runTitle(context, sample));
+    }
+  } finally {
+    await browser.close().catch(() => {});
+  }
+
+  const rows = report.rows;
+  const resolved = rows.filter(r => r.resolved);
+  const hindi = rows.filter(r => r.hindi);
+  const hindiBytes = rows.filter(r => r.hindi && r.hindiBytes > 0);
+  const labelsUnion = [...new Set(rows.flatMap(r => r.labels || []))];
+  const msSorted = resolved.map(r => r.ms).sort((a, b) => a - b);
+  const totals = {
+    resolved: `${resolved.length}/14`,
+    hindiLabelled: `${hindi.length}/14`,
+    hindiMediaBytes: `${hindiBytes.length}/14`,
+    labels: labelsUnion.join(',') || '-',
+    p50Ms: msSorted[Math.floor(msSorted.length / 2)] ?? null,
+  };
+  report.totals = totals;
+
+  const lines = [
+    'Bar (Source 5 qualification @1b1f2e3): resolved 14/14, hindiLabelled 14/14, hindiMediaBytes 14/14.',
+    `ID-solid Vidnest via Chromium (TMDB -> ani.zip -> AniList -> embed pages): resolved ${totals.resolved}, hindiLabelled ${totals.hindiLabelled}, hindiMediaBytes ${totals.hindiMediaBytes}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
+    '',
+    'Per-title:',
+    ...rows.map(r => `- ${r.title}: resolved=${r.resolved} hindi=${r.hindi} labels=${(r.labels || []).join('/') || '-'} lanes=${r.working?.join(' ') || r.reason} (${r.ms}ms)`),
+    '',
+    'First page-nav states:',
+    ...rows.slice(0, 4).map(r => `- ${r.title}: ${JSON.stringify((r.langs || []).map(l => ({ lane: l.lane, status: l.status, title: l.title, media: l.mediaCount, bytes: l.bytes })))}`),
+  ];
+  const table = lines.join('\n');
+
+  const clip = (s, n = 3500) => s.trim().slice(0, n);
+  const chunks = [];
+  let buf = table;
+  for (const r of rows) {
+    const piece = `\n${r.title}=${JSON.stringify(r)}`;
+    if ((buf + piece).length > 3400) { chunks.push(buf); buf = piece; } else buf += piece;
+  }
+  chunks.push(buf);
+  chunks.slice(0, 9).forEach((c, i) => console.log(`::notice title=AniBrowser${i}::` + clip(c).replace(/\n/g, '%0A')));
+  console.log(`::notice title=AniBrowserMeta::${JSON.stringify({ fetchedAt: report.fetchedAt, totals, batches: chunks.length })}`);
+  console.log('--- summary ---');
+  console.log('## Vidnest browser probe vs Source 5 bar\n\n' + table);
+  const sm = process.env.GITHUB_STEP_SUMMARY;
+  if (sm) { try { fs.appendFileSync(sm, `## Vidnest browser probe vs Source 5 bar\n\n${table}\n`); } catch { /* ignore */ } }
+};
+
+main().catch((e) => {
+  console.log('::error title=AniBrowser::' + String(e?.message || e));
+  process.exitCode = 1;
+});

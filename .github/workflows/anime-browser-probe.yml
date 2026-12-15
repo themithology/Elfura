@@ -1,0 +1,25 @@
+name: Anime candidate browser probe
+
+on:
+  push:
+    paths:
+      - backend/test/anime-browser-probe.mjs
+      - .github/workflows/anime-browser-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Vidnest embeds via Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - name: Load 14 identities x 4 language pages, capture media traffic
+        run: node backend/test/anime-browser-probe.mjs
