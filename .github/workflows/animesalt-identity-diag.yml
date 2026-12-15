@@ -1,0 +1,23 @@
+name: AnimeSalt identity diagnostic
+
+on:
+  push:
+    paths:
+      - backend/test/animesalt-identity-diag.mjs
+      - .github/workflows/animesalt-identity-diag.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    name: Why the automatic route misses
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node backend/test/animesalt-identity-diag.mjs

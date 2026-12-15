@@ -1,30 +1,27 @@
 #!/usr/bin/env node
 /**
- * Anime candidate probe — AnimeDUB (animedub.app), ID-solid, Hindi-labelled.
+ * Anime candidate probe — AniXo family (sub/dub, multi-server, ID-solid).
  *
- * Why this candidate: animedub.app is a Hindi/Tamil/Telugu multi-language anime
- * site whose player is the same ravok.buzz pipeline AnimeSalt uses — masters
- * advertise audio groups jpn/eng/hin/tam/tel — and its pages EXPOSE AniList
- * ids (cover URLs contain bx<anilistId>), so resolution never touches title
- * search:
+ * Goal (user spec): ONE sub+dub multi-server source that does NOT answer 403.
+ * AniXo fits the shape: recon (2026-11-30) recorded its pages as unprotected
+ * (2 tries, 200) and its anime embeds as AniList-id keyed with four server
+ * mirrors:
  *
- *   1. Crawl /atozlist/<letter>  ->  /series/<sid> cards with bx<anilistId>
- *      covers  ->  deterministic map anilistId -> seriesId (site's own ids).
- *   2. TMDB id -> api.ani.zip/mappings -> AniList id -> map lookup.
- *   3. /series/<sid>/<anything>/<ep> (slug is ignored by the route) ->
- *      episode servers -> ravok hash -> POST player/index.php?do=getVideo ->
- *      securedLink master.m3u8 -> EXT-X-MEDIA audio groups.
- *   4. Hindi proof = declared track matching hi/hin/hindi -> audio playlist ->
- *      first segment bytes (same chain as the Source 5 qualification).
+ *   https://anixo.buzz/embed/ani/{anilistId}/{ep}?track={sub|dub}&server={1..4}
+ *   https://vidcloud.sbs/embed/ani/{anilistId}/{ep}/{sub|dub}
+ *   https://megaup.buzz/embed/ani/{anilistId}/{ep}/{sub|dub}
+ *   https://megaplay.buzz/stream/ani/{anilistId}/{ep}/{sub|dub}
  *
- * Bar (Source 5 @1b1f2e3): resolved 14/14, hindiLabelled 14/14,
- * hindiMediaBytes 14/14.
+ * Chain: TMDB -> api.ani.zip/mappings -> AniList id -> embed pages (plain
+ * fetch) -> media extraction -> Range sniff. Metrics per title:
+ *   resolved / subOk / dubOk / serversOk (distinct mirrors yielding bytes)
+ *   http403 (must be 0 — the whole point) / p50.
+ *
+ * Bar for this candidate: resolved 14/14, sub 14/14, dub 14/14, 403 = 0.
  */
 import fs from 'node:fs';
 
 const ANIZIP = 'https://api.ani.zip/mappings';
-const SITE = 'https://animedub.app';
-const RAVOK = 'https://ravok.buzz';
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
@@ -43,6 +40,13 @@ const TITLES = [
   { title: 'Haikyu!!', tmdb: '60863' },
   { title: 'Frieren', tmdb: '209867' },
   { title: 'The Apothecary Diaries', tmdb: '220542' },
+];
+
+const LANES = [
+  { name: 'anixo-buzz', url: (al, ep, lang) => `https://anixo.buzz/embed/ani/${al}/${ep}?track=${lang}&server=1`, langOf: (u) => /track=(\w+)/.exec(u)?.[1] || '' },
+  { name: 'vidcloud', url: (al, ep, lang) => `https://vidcloud.sbs/embed/ani/${al}/${ep}/${lang}` },
+  { name: 'megaup', url: (al, ep, lang) => `https://megaup.buzz/embed/ani/${al}/${ep}/${lang}` },
+  { name: 'megaplay', url: (al, ep, lang) => `https://megaplay.buzz/stream/ani/${al}/${ep}/${lang}` },
 ];
 
 const timeoutFetch = (url, ms = 12000, opts = {}) => {
@@ -66,241 +70,167 @@ async function mapToAnilist(tmdbId) {
   }
 }
 
-/**
- * Phase 1 — build anilistId -> seriesId from the A-Z catalog. Every card's
- * cover URL is an AniList CDN link (bx<id>-...), so the mapping is the site's
- * own id annotation, never a title match.
- */
-async function buildCatalogMap() {
-  const map = new Map(); // anilistId -> { sid, label, langs }
-  const letters = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-  const pages = [];
-  for (let i = 0; i < letters.length; i += 6) pages.push(letters.slice(i, i + 6));
-  const fetchLetter = async (L) => {
-    try {
-      const r = await timeoutFetch(`${SITE}/atozlist/${L}`, 12000, {
-        headers: { 'User-Agent': UA, Accept: 'text/html' },
-      });
-      if (!r.ok) return { letter: L, status: r.status, cards: 0 };
-      const html = await r.text();
-      // Cards: any /series/<sid> reference (hrefs are absolute, covers are
-      // percent-encoded Next.js image URLs) with a nearby bx<anilistId> cover.
-      let cards = 0;
-      const hits = [];
-      const sidRe = /\/series\/([a-z0-9]{4,})/gi;
-      let m;
-      while ((m = sidRe.exec(html))) hits.push({ sid: m[1], at: m.index });
-      const seenSids = new Set();
-      for (const h of hits) {
-        if (seenSids.has(h.sid)) continue;
-        const window = html.slice(Math.max(0, h.at - 2000), h.at + 2000);
-        const al = window.match(/bx(\d+)-[A-Za-z0-9_]+\.(?:jpg|jpeg|png|webp)/i);
-        if (!al) continue;
-        if (map.has(al[1])) { seenSids.add(h.sid); continue; }
-        const langs = (window.match(/(Hindi-Dub|HI\/TA\/TE(?:\/KA)?|Hindi|Tamil|Telugu)/i) || [])[1] || '';
-        const label = (window.match(/alt="([^"]{2,90})"/) || [])[1] || '';
-        map.set(al[1], { sid: h.sid, label, langs });
-        seenSids.add(h.sid);
-        cards++;
-      }
-      return { letter: L, status: 200, cards, hrefs: hits.length };
-    } catch (e) {
-      return { letter: L, status: 0, cards: 0, error: String(e?.message || e).slice(0, 50) };
-    }
-  };
-  const stats = [];
-  for (const group of pages) stats.push(...(await Promise.all(group.map(fetchLetter))));
-  return { map, stats };
-}
+const MEDIA_RE = /https?:\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:[^"'\\\s<>]*)?/gi;
+const REL_MEDIA_RE = /["'(](\/[^"'()\\\s]+?\.(?:m3u8|mp4)(?:[^"'()\\\s]*)?)["')]/gi;
 
-/** Phase 2a — episode page -> server list (ravok hashes and friends). */
-async function episodeServers(sid, ep) {
-  const url = `${SITE}/series/${sid}/probe/${ep}`;
-  try {
-    const r = await timeoutFetch(url, 12000, {
-      headers: { 'User-Agent': UA, Accept: 'text/html', Referer: `${SITE}/` },
-    });
-    if (!r.ok) return { ok: false, reason: `page-${r.status}` };
-    const html = await r.text();
-    const servers = [];
-    // "servers":[{"url":"https://ravok.buzz/video/<hash>","name":"Multi"}] style pairs.
-    const pairRe = /"url"\s*:\s*"(https?:\\\/\\\/[^"]+|https?:\/\/[^"]+)"\s*,\s*"name"\s*:\s*"([^"]{1,40})"|"name"\s*:\s*"([^"]{1,40})"\s*,\s*"url"\s*:\s*"(https?:\\\/\\\/[^"]+|https?:\/\/[^"]+)"/g;
-    let m;
-    while ((m = pairRe.exec(html))) {
-      const raw = (m[1] || m[4] || '').replace(/\\\//g, '/');
-      const name = (m[2] || m[3] || '').replace(/\\\//g, '/');
-      if (raw && !servers.some(s => s.url === raw)) servers.push({ name, url: raw });
-    }
-    // Fallback: any ravok video hash mentioned.
-    if (!servers.length) {
-      const h = html.match(/ravok\.buzz\\?\/video\\?\/([a-f0-9]{16,})/i);
-      if (h) servers.push({ name: 'Multi', url: `${RAVOK}/video/${h[1]}` });
-    }
-    if (!servers.length) return { ok: false, reason: 'no-servers', pageLen: html.length };
-    return { ok: true, servers: servers.slice(0, 6) };
-  } catch (e) {
-    return { ok: false, reason: String(e?.message || e).slice(0, 50) };
+function collectMedia(text, base) {
+  const found = new Set();
+  for (const m of text.matchAll(MEDIA_RE)) found.add(m[0].replace(/\\u0026/g, '&'));
+  for (const m of text.matchAll(REL_MEDIA_RE)) {
+    try { found.add(new URL(m[1], base).href); } catch { /* skip */ }
   }
+  for (const m of text.matchAll(/["'](?:file|src|url|link|playlist|playlistUrl)["']\s*:\s*["'](https?:\/\/[^"']{10,400})["']/gi)) {
+    if (/m3u8|mp4|stream|playlist|master|hls/i.test(m[1])) found.add(m[1]);
+  }
+  return [...found];
 }
 
-/** Phase 2b — ravok embed hash -> secured master URL (the AnimeSalt recipe). */
-async function ravokMaster(hashUrl) {
-  const hash = (hashUrl.match(/video\/([a-f0-9]{8,})/i) || [])[1];
-  if (!hash) return { ok: false, reason: 'no-hash' };
+async function sniff(url, referer) {
   try {
-    const r = await timeoutFetch(`${RAVOK}/player/index.php?data=${hash}&do=getVideo`, 12000, {
-      method: 'POST',
+    const r = await timeoutFetch(url, 9000, {
       headers: {
         'User-Agent': UA,
-        'X-Requested-With': 'XMLHttpRequest',
-        Referer: `${RAVOK}/video/${hash}`,
-        Origin: RAVOK,
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        Accept: 'application/json, text/plain, */*',
+        Accept: '*/*',
+        Referer: referer,
+        Range: 'bytes=0-2047',
       },
-      body: `hash=${hash}&r=`,
+      redirect: 'follow',
     });
-    const text = await r.text();
-    let j = null;
-    try { j = JSON.parse(text); } catch { /* served as html sometimes */ }
-    const link = j?.securedLink || (text.match(/https?:\/\/[^"'\s]+master\.m3u8[^"'\s]*/) || [])[0];
-    if (!link) return { ok: false, reason: `getVideo-${r.status}`, head: text.slice(0, 80) };
-    return { ok: true, master: link, hash };
+    const buf = Buffer.from(await r.arrayBuffer());
+    const head = buf.toString('utf8', 0, Math.min(buf.length, 600));
+    let kind = 'other';
+    if (head.startsWith('#EXTM') || head.includes('#EXT-X-')) kind = 'HLS';
+    else if (head.includes('ftyp')) kind = 'MP4';
+    return { ok: r.ok, status: r.status, bytes: buf.length, kind };
   } catch (e) {
-    return { ok: false, reason: String(e?.message || e).slice(0, 50) };
+    return { ok: false, status: 0, bytes: 0, kind: 'error', error: String(e?.message || e).slice(0, 40) };
   }
 }
 
-const HI_NAME_RE = /\bhindi\b|हिंदी|हिन्दी/i;
-const HI_LANG_RE = /^(?:hi|hin)(?:[-_]|$)/i;
-
-function parseAudioTracks(text) {
-  return text
-    .split(/\r?\n/)
-    .map(l => l.trim())
-    .filter(l => /^#EXT-X-MEDIA:/i.test(l))
-    .map(l => {
-      const attrs = {};
-      for (const m of l.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)) {
-        attrs[m[1]] = String(m[2] || '').replace(/^"|"$/g, '');
-      }
-      return { type: (attrs.TYPE || '').toUpperCase(), name: attrs.NAME || '', language: attrs.LANGUAGE || '', uri: attrs.URI || '' };
-    })
-    .filter(t => t.type === 'AUDIO');
-}
-
-/** Phase 2c — master -> declared tracks -> (hindi?) playlist -> segment bytes. */
-async function inspectMaster(masterUrl) {
-  const headers = { 'User-Agent': UA, Referer: `${RAVOK}/`, Accept: '*/*' };
+async function loadLane(pageUrl) {
+  let status = 0;
+  let text = '';
   try {
-    const r = await timeoutFetch(masterUrl, 12000, { headers });
-    const text = await r.text();
-    if (!r.ok || !/#EXTM3U/.test(text)) return { ok: false, reason: `master-${r.status}` };
-    const tracks = parseAudioTracks(text);
-    const names = [...new Set(tracks.map(t => t.name || t.language).filter(Boolean))];
-    const hindi = tracks.find(t => HI_NAME_RE.test(t.name) || HI_LANG_RE.test(t.language) || HI_LANG_RE.test(t.name));
-    const result = { ok: true, names, trackCount: tracks.length, isHindi: Boolean(hindi) };
-    if (hindi?.uri) {
-      const audioUrl = new URL(hindi.uri, masterUrl).href;
-      const ap = await timeoutFetch(audioUrl, 12000, { headers });
-      const at = await ap.text();
-      if (ap.ok()) {
-        const seg = at.split(/\r?\n/).map(l => l.trim()).find(l => l && !l.startsWith('#'));
-        if (seg) {
-          const segUrl = new URL(seg, audioUrl).href;
-          const sr = await timeoutFetch(segUrl, 12000, { headers: { ...headers, Range: 'bytes=0-4095' } });
-          const buf = Buffer.from(await sr.arrayBuffer());
-          result.hindiBytes = sr.ok ? buf.length : 0;
-          result.segmentStatus = sr.status;
-        }
-      }
-    }
-    return result;
+    const r = await timeoutFetch(pageUrl, 12000, {
+      headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,*/*;q=0.8', Referer: 'https://anixo.live/' },
+      redirect: 'follow',
+    });
+    status = r.status;
+    if (status === 403 || status === 429) return { ok: false, status, reason: `http-${status}`, mediaCount: 0 };
+    if (!r.ok) return { ok: false, status, reason: `http-${status}`, mediaCount: 0 };
+    text = await r.text();
   } catch (e) {
-    return { ok: false, reason: String(e?.message || e).slice(0, 50) };
+    return { ok: false, status: 0, reason: String(e?.message || e).slice(0, 40), mediaCount: 0 };
   }
+  let media = collectMedia(text, pageUrl);
+  let via = 'page';
+  if (!media.length) {
+    // One level deeper: same-origin API-ish references.
+    const apis = new Set();
+    for (const m of text.matchAll(/["'](https?:\/\/[^"'\\s]*(?:anixo|vidcloud|megaup|megaplay)[^"'\\s]*\/(?:api|ajax|embed|source|play)[^"'\\s]{0,160}|\/api\/[^"'\\s]{3,160})["']/gi)) {
+      try { apis.add(new URL(m[1], pageUrl).href); } catch { /* skip */ }
+    }
+    for (const api of [...apis].slice(0, 3)) {
+      try {
+        const sr = await timeoutFetch(api, 9000, {
+          headers: { 'User-Agent': UA, Accept: 'application/json,text/html,*/*', Referer: pageUrl, 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        if (!sr.ok) continue;
+        const st = await sr.text();
+        const more = collectMedia(st, api);
+        if (more.length) { media = more; via = `api:${new URL(api).pathname}`; break; }
+      } catch { /* skip */ }
+    }
+  }
+  if (!media.length) return { ok: false, status, reason: text ? 'no-media' : 'empty', mediaCount: 0, pageLen: text.length };
+  let measured = null;
+  for (const url of [...media].slice(0, 3)) {
+    const m = await sniff(url, pageUrl);
+    if (!measured || m.bytes > measured.bytes) measured = m;
+    if (measured?.bytes > 0) break;
+  }
+  return {
+    ok: Boolean(measured && measured.bytes > 0),
+    status,
+    via,
+    mediaCount: media.length,
+    bytes: measured?.bytes ?? 0,
+    httpStatus: measured?.status ?? 0,
+    kind: measured?.kind ?? 'none',
+    sample: (media[0] || '').slice(0, 140),
+    ...(measured?.bytes ? {} : { reason: measured?.error ? `sniff-${measured.error}` : `sniff-${measured?.status}` }),
+  };
 }
 
 async function runTitle(sample) {
   const startedAt = Date.now();
   const mapped = await mapToAnilist(sample.tmdb);
-  if (!mapped.ok) return { title: sample.title, resolved: false, reason: mapped.reason, ms: Date.now() - startedAt };
-  const entry = catalog.get(mapped.anilistId);
-  if (!entry) {
-    return { title: sample.title, tmdb: sample.tmdb, anilistId: mapped.anilistId, resolved: false, reason: 'not-in-catalog', ms: Date.now() - startedAt };
+  if (!mapped.ok) return { title: sample.title, resolved: false, reason: mapped.reason, ms: Date.now() - startedAt, lanes: [] };
+  const results = [];
+  for (const lane of LANES) {
+    for (const lang of ['sub', 'dub']) {
+      const url = lane.url(mapped.anilistId, 1, lang);
+      const r = await loadLane(url);
+      results.push({ lane: lane.name, lang, url, ...r });
+    }
   }
-  const ep = await episodeServers(entry.sid, 1);
-  if (!ep.ok) return { title: sample.title, anilistId: mapped.anilistId, sid: entry.sid, resolved: false, reason: ep.reason, ms: Date.now() - startedAt };
-
-  const attempts = [];
-  let masterInfo = null;
-  for (const s of ep.servers) {
-    const mv = await ravokMaster(s.url);
-    attempts.push({ server: s.name, ...mv });
-    if (!mv.ok) continue;
-    const info = await inspectMaster(mv.master);
-    attempts[attempts.length - 1].master = { ...info, url: mv.master.slice(0, 120) };
-    if (info.ok && (!masterInfo || (info.isHindi && info.hindiBytes > 0))) masterInfo = info;
-    if (masterInfo?.isHindi && masterInfo?.hindiBytes > 0) break;
-  }
-  const working = attempts.filter(a => a.master?.ok);
-  const hindi = masterInfo?.isHindi;
-  const hindiBytes = masterInfo?.hindiBytes ?? 0;
+  const working = results.filter(r => r.ok);
+  const subOk = results.some(r => r.lang === 'sub' && r.ok);
+  const dubOk = results.some(r => r.lang === 'dub' && r.ok);
+  const serversOk = [...new Set(working.map(r => r.lane))].length;
+  const forbidden = results.filter(r => r.status === 403 || r.status === 429).length;
   return {
     title: sample.title,
     tmdb: sample.tmdb,
     anilistId: mapped.anilistId,
-    sid: entry.sid,
-    siteLabel: entry.label,
-    siteLangs: entry.langs,
     resolved: working.length > 0,
-    hindi: Boolean(hindi),
-    hindiBytes,
-    labels: [...new Set(working.flatMap(a => a.master?.names || []))],
-    servers: ep.servers.map(s => s.name),
+    subOk,
+    dubOk,
+    serversOk,
+    forbidden,
+    working: working.map(r => `${r.lane}/${r.lang}:${r.kind}:${r.bytes}B`),
     ms: Date.now() - startedAt,
-    attempts,
+    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample })),
   };
 }
 
 const report = { fetchedAt: new Date().toISOString(), rows: [] };
-let catalog = new Map();
 
 const main = async () => {
-  const built = await buildCatalogMap();
-  catalog = built.map;
-  report.catalog = {
-    size: catalog.size,
-    perLetter: built.stats.map(s => `${s.letter}:${s.cards}/${s.hrefs ?? 0}${s.status !== 200 ? `(${s.status})` : ''}`).join(' '),
-  };
-
   for (const sample of TITLES) report.rows.push(await runTitle(sample));
 
   const rows = report.rows;
   const resolved = rows.filter(r => r.resolved);
-  const hindi = rows.filter(r => r.hindi);
-  const hindiBytes = rows.filter(r => r.hindi && r.hindiBytes > 0);
-  const labelsUnion = [...new Set(rows.flatMap(r => r.labels || []))];
+  const sub = rows.filter(r => r.subOk);
+  const dub = rows.filter(r => r.dubOk);
+  const forbidden = rows.reduce((n, r) => n + (r.forbidden || 0), 0);
   const msSorted = resolved.map(r => r.ms).sort((a, b) => a - b);
   const totals = {
     resolved: `${resolved.length}/14`,
-    hindiLabelled: `${hindi.length}/14`,
-    hindiMediaBytes: `${hindiBytes.length}/14`,
-    labels: labelsUnion.join(',') || '-',
+    subOk: `${sub.length}/14`,
+    dubOk: `${dub.length}/14`,
+    forbidden403: forbidden,
     p50Ms: msSorted[Math.floor(msSorted.length / 2)] ?? null,
-    catalogSize: catalog.size,
   };
   report.totals = totals;
 
+  const laneStats = {};
+  for (const r of rows) for (const l of r.lanes || []) {
+    laneStats[l.lane] ??= { ok: 0, total: 0, sub: 0, dub: 0 };
+    laneStats[l.lane].total++;
+    if (l.ok) { laneStats[l.lane].ok++; laneStats[l.lane][l.lang]++; }
+  }
+
   const lines = [
-    'Bar (Source 5 qualification @1b1f2e3): resolved 14/14, hindiLabelled 14/14, hindiMediaBytes 14/14.',
-    `ID-solid AnimeDUB (atozlist bx<anilistId> map -> /series/<sid> -> ravok getVideo -> master): resolved ${totals.resolved}, hindiLabelled ${totals.hindiLabelled}, hindiMediaBytes ${totals.hindiMediaBytes}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms, catalog ${totals.catalogSize}.`,
-    `Catalog: ${report.catalog.perLetter}`,
+    'Bar for this candidate (user spec): resolved 14/14, subOk 14/14, dubOk 14/14, forbidden403 = 0.',
+    `ID-solid AniXo family (TMDB -> ani.zip -> AniList -> embeds): resolved ${totals.resolved}, subOk ${totals.subOk}, dubOk ${totals.dubOk}, forbidden403 ${totals.forbidden403}, p50 ${totals.p50Ms ?? '-'} ms.`,
+    '',
+    '| lane | ok/28 | sub | dub |',
+    '|---|---|---|---|',
+    ...Object.entries(laneStats).map(([lane, s]) => `| ${lane} | ${s.ok}/${s.total} | ${s.sub} | ${s.dub} |`),
     '',
     'Per-title:',
-    ...rows.map(r =>
-      `- ${r.title}: resolved=${r.resolved} hindi=${r.hindi} bytes=${r.hindiBytes ?? 0} labels=${(r.labels || []).join('/') || '-'} servers=${(r.servers || []).join('+') || '-'} sid=${r.sid || '-'}${r.reason ? ` reason=${r.reason}` : ''} (${r.ms}ms)`
-    ),
+    ...rows.map(r => `- ${r.title}: resolved=${r.resolved} sub=${r.subOk} dub=${r.dubOk} servers=${r.serversOk} 403=${r.forbidden} lanes=${r.working?.join(' ') || r.reason} (${r.ms}ms)`),
   ];
   const table = lines.join('\n');
 
@@ -312,15 +242,15 @@ const main = async () => {
     if ((buf + piece).length > 3400) { chunks.push(buf); buf = piece; } else buf += piece;
   }
   chunks.push(buf);
-  chunks.slice(0, 9).forEach((c, i) => console.log(`::notice title=AniCand${i}::` + clip(c).replace(/\n/g, '%0A')));
-  console.log(`::notice title=AniCandMeta::${JSON.stringify({ fetchedAt: report.fetchedAt, totals, batches: chunks.length })}`);
+  chunks.slice(0, 9).forEach((c, i) => console.log(`::notice title=AniXo${i}::` + clip(c).replace(/\n/g, '%0A')));
+  console.log(`::notice title=AniXoMeta::${JSON.stringify({ fetchedAt: report.fetchedAt, totals, batches: chunks.length })}`);
   console.log('--- summary ---');
-  console.log('## AnimeDUB (ID-solid) vs Source 5 bar\n\n' + table);
+  console.log('## AniXo family (ID-solid sub/dub multi-server) vs spec\n\n' + table);
   const sm = process.env.GITHUB_STEP_SUMMARY;
-  if (sm) { try { fs.appendFileSync(sm, `## AnimeDUB (ID-solid) vs Source 5 bar\n\n${table}\n`); } catch { /* ignore */ } }
+  if (sm) { try { fs.appendFileSync(sm, `## AniXo family vs spec\n\n${table}\n`); } catch { /* ignore */ } }
 };
 
 main().catch((e) => {
-  console.log('::error title=AniCand::' + String(e?.message || e));
+  console.log('::error title=AniXo::' + String(e?.message || e));
   process.exitCode = 1;
 });
