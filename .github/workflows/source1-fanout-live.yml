@@ -1,0 +1,27 @@
+name: Source-1 fan-out live
+
+on:
+  push:
+    paths:
+      - backend/src/sources/citadel.ts
+      - backend/test/rivestream-fanout-live.mjs
+      - .github/workflows/source1-fanout-live.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: fan-out before/after
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - name: Resolve titles pinned vs fanned out
+        run: node backend/test/rivestream-fanout-live.mjs
