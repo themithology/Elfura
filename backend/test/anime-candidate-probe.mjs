@@ -22,16 +22,11 @@
 import fs from 'node:fs';
 
 const ANIZIP = 'https://api.ani.zip/mappings';
-const VIDNEST = 'https://backend.vidnest.fun';
-const DECRYPT = 'https://aesdec.nuvioapp.space/decrypt';
-const PASSPHRASE = 'T8c8PQlSQVU4mBuW4CbE/g57VBbM5009QHd+ym93aZZ5pEeVpToY6OdpYPvRMVYp';
+const VIDNEST = 'https://vidnest.fun';
 const HEADERS = {
-  'User-Agent': 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36',
-  Accept: 'application/json, text/plain, */*',
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/json,*/*;q=0.8',
   'Accept-Language': 'en-US,en;q=0.9',
-  Referer: 'https://vidnest.fun/',
-  Origin: 'https://vidnest.fun',
-  DNT: '1',
 };
 
 // Same identities as backend/test/animesalt-live-coverage.mjs (all S01E01 -> abs ep 1).
@@ -49,136 +44,143 @@ const TITLES = [
   { title: 'Death Note', tmdb: '13916' },
   { title: 'Haikyu!!', tmdb: '60863' },
   { title: 'Frieren', tmdb: '209867' },
-  { title: 'The Apothecary Diaries', tmdb: '222160' },
+  { title: 'The Apothecary Diaries', tmdb: '220542' },
 ];
 
-// Lane map — all keyed by AniList id (no title search anywhere).
-const LANES = [
-  { name: 'hindi', url: (al, ep) => `${VIDNEST}/animeworld/${al}/${ep}/server/my%20server`, label: 'Hindi' },
-  { name: 'satoru', url: (al, ep) => `${VIDNEST}/satoru/${al}/${ep}`, label: 'Original' },
-  { name: 'miko-sub', url: (al, ep) => `${VIDNEST}/aniwave/${al}/${ep}/sub/wave`, label: 'Sub' },
-  { name: 'miko-dub', url: (al, ep) => `${VIDNEST}/aniwave/${al}/${ep}/dub/wave`, label: 'Dub' },
-  { name: 'pahe-sub', url: (al, ep) => `${VIDNEST}/aniwave/${al}/${ep}/sub/pahe`, label: 'Sub' },
-  { name: 'pahe-dub', url: (al, ep) => `${VIDNEST}/aniwave/${al}/${ep}/dub/pahe`, label: 'Dub' },
-  { name: 'anya-sub', url: (al, ep) => `${VIDNEST}/aniwave/${al}/${ep}/sub/anya`, label: 'Sub' },
-  { name: 'anya-dub', url: (al, ep) => `${VIDNEST}/aniwave/${al}/${ep}/dub/anya`, label: 'Dub' },
+// Live embed surface (official docs): vidnest.fun/anime/{anilistId}/{ep}/{lang}
+// with lang = sub | dub | hindi, plus the animepahe engine. All ID-keyed.
+const LANG_PATHS = [
+  { name: 'hindi', path: (al, ep) => `/anime/${al}/${ep}/hindi`, label: 'Hindi' },
+  { name: 'sub', path: (al, ep) => `/anime/${al}/${ep}/sub`, label: 'Sub' },
+  { name: 'dub', path: (al, ep) => `/anime/${al}/${ep}/dub`, label: 'Dub' },
+  { name: 'pahe-sub', path: (al, ep) => `/animepahe/${al}/${ep}/sub`, label: 'Sub' },
 ];
 
-const timeoutFetch = (url, ms = 9000, opts = {}) => {
-  const c = new AbortController();
-  const t = setTimeout(() => c.abort(), ms);
-  return fetch(url, { ...opts, signal: c.signal }).finally(() => clearTimeout(t));
-};
+const MEDIA_RE = /https?:\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:[^"'\\\s<>]*)?/gi;
+const REL_MEDIA_RE = /["'(](\/[^"'()\\\s]+?\.(?:m3u8|mp4)(?:[^"'()\\\s]*)?)["')]/gi;
 
-async function mapToAnilist(tmdbId) {
-  try {
-    const r = await timeoutFetch(`${ANIZIP}?themoviedb_id=${encodeURIComponent(tmdbId)}`, 8000, {
-      headers: { Accept: 'application/json', 'User-Agent': 'Elfura-probe' },
-    });
-    if (!r.ok) return { ok: false, reason: `anizip-${r.status}` };
-    const j = await r.json();
-    const al = j?.mappings?.anilist_id;
-    if (!al) return { ok: false, reason: 'anizip-no-mapping' };
-    return { ok: true, anilistId: String(al) };
-  } catch (e) {
-    return { ok: false, reason: String(e?.message || e).slice(0, 40) };
+function collectMedia(text, base) {
+  const found = new Set();
+  for (const m of text.matchAll(MEDIA_RE)) found.add(m[0].replace(/\\u0026/g, '&'));
+  for (const m of text.matchAll(REL_MEDIA_RE)) {
+    try { found.add(new URL(m[1], base).href); } catch { /* skip */ }
   }
+  // JSON-ish "file":"..." / "src":"..." entries without an extension guess
+  for (const m of text.matchAll(/["'](?:file|src|url|link)["']\s*:\s*["'](https?:\/\/[^"']{10,400})["']/gi)) {
+    if (/m3u8|mp4|stream|playlist|master/i.test(m[1])) found.add(m[1]);
+  }
+  return [...found];
 }
 
-async function decryptPayload(encryptedB64) {
-  try {
-    const r = await timeoutFetch(DECRYPT, 9000, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Elfura-probe' },
-      body: JSON.stringify({ encryptedData: encryptedB64, passphrase: PASSPHRASE }),
-    });
-    if (!r.ok) return null;
-    const j = await r.json();
-    return j?.decrypted ?? null;
-  } catch {
-    return null;
+function collectApiCandidates(text, base) {
+  const found = new Set();
+  for (const m of text.matchAll(/["'](https?:\/\/[^"'\s]*vidnest[^"'\s]*|\/api\/[^"'\s]{3,200})["']/gi)) {
+    try {
+      const u = new URL(m[1], base);
+      if (/vidnest\.fun$|vidnest\.fun\//.test(u.href) || m[1].startsWith('/api/')) found.add(u.href);
+    } catch { /* skip */ }
   }
+  return [...found].slice(0, 4);
 }
 
-async function sniff(url, extraHeaders = {}) {
+async function fetchPage(url) {
   try {
-    const r = await timeoutFetch(url, 9000, {
-      headers: { ...HEADERS, ...extraHeaders, Range: 'bytes=0-2047', Accept: '*/*' },
-      redirect: 'follow',
-    });
-    const buf = Buffer.from(await r.arrayBuffer());
-    const head = buf.toString('utf8', 0, Math.min(buf.length, 600));
-    let kind = 'other';
-    if (head.startsWith('#EXTM') || head.includes('#EXT-X-')) kind = 'HLS';
-    else if (head.includes('ftyp')) kind = 'MP4';
-    return { ok: r.ok, status: r.status, bytes: buf.length, kind };
-  } catch (e) {
-    return { ok: false, status: 0, bytes: 0, kind: 'error', error: String(e?.message || e) };
-  }
-}
-
-async function fetchLane(lane, anilistId, episode) {
-  const url = lane.url(anilistId, episode);
-  try {
-    const r = await timeoutFetch(url, 9000, { headers: HEADERS, redirect: 'manual' });
+    const r = await timeoutFetch(url, 9000, { headers: HEADERS, redirect: 'follow' });
     const text = await r.text();
-    if (!r.ok) return { lane: lane.name, ok: false, reason: `http-${r.status}` };
-    let data;
-    try { data = JSON.parse(text); } catch { return { lane: lane.name, ok: false, reason: 'not-json' }; }
-    if (data?.encrypted && data?.data) {
-      const decrypted = await decryptPayload(data.data);
-      if (!decrypted) return { lane: lane.name, ok: false, reason: 'decrypt-failed' };
-      try { data = JSON.parse(decrypted); } catch { return { lane: lane.name, ok: false, reason: 'decrypt-parse' }; }
-    }
-    const sources = Array.isArray(data?.sources) ? data.sources : (Array.isArray(data?.streams) ? data.streams : []);
-    const videos = sources
-      .map(s => s?.file || s?.url || s?.src || s?.link)
-      .filter(u => typeof u === 'string' && u.startsWith('http'));
-    if (!videos.length) return { lane: lane.name, ok: false, reason: 'no-sources' };
-    // Measure the first video that yields real media bytes.
-    let measured = null;
-    for (const video of [...new Set(videos)].slice(0, 3)) {
-      const m = await sniff(video, sources[0]?.headers || {});
-      if (!measured || (m.bytes > measured.bytes)) measured = m;
-      if (measured?.bytes > 0) break;
-    }
-    return {
-      lane: lane.name,
-      label: lane.label,
-      ok: Boolean(measured && measured.bytes > 0),
-      sources: videos.length,
-      bytes: measured?.bytes ?? 0,
-      status: measured?.status ?? 0,
-      kind: measured?.kind ?? 'none',
-      ...(measured?.bytes ? {} : { reason: 'media-empty' }),
-    };
+    return { ok: r.ok, status: r.status, text, url: r.url };
   } catch (e) {
-    return { lane: lane.name, ok: false, reason: String(e?.message || e).slice(0, 40) };
+    return { ok: false, status: 0, text: '', error: String(e?.message || e) };
   }
+}
+
+async function resolveEmbedPath(path) {
+  const pageUrl = `${VIDNEST}${path}`;
+  const page = await fetchPage(pageUrl);
+  if (!page.ok && !page.text) return { ok: false, reason: `page-${page.status || 'net'}` };
+  let media = collectMedia(page.text, page.url);
+  let via = 'page';
+  if (!media.length) {
+    // One level deeper: same-site API-ish references the player bootstrap may use.
+    for (const api of collectApiCandidates(page.text, page.url)) {
+      const sub = await fetchPage(api);
+      if (!sub.ok) continue;
+      const more = collectMedia(sub.text, sub.url);
+      if (more.length) { media = more; via = `api:${new URL(api).pathname}`; break; }
+    }
+  }
+  if (!media.length) return { ok: false, reason: page.ok ? 'no-media' : `page-${page.status}`, pageLen: page.text.length };
+  let measured = null;
+  for (const url of [...media].slice(0, 3)) {
+    const m = await sniff(url, { Referer: page.url, Origin: VIDNEST });
+    if (!measured || m.bytes > measured.bytes) measured = m;
+    if (measured?.bytes > 0) break;
+  }
+  return {
+    ok: Boolean(measured && measured.bytes > 0),
+    via,
+    mediaCount: media.length,
+    bytes: measured?.bytes ?? 0,
+    status: measured?.status ?? 0,
+    kind: measured?.kind ?? 'none',
+    sample: (media[0] || '').slice(0, 140),
+    ...(measured?.bytes ? {} : { reason: 'media-empty' }),
+  };
 }
 
 async function runTitle(sample) {
   const startedAt = Date.now();
   const mapped = await mapToAnilist(sample.tmdb);
   if (!mapped.ok) {
-    return { title: sample.title, tmdb: sample.tmdb, resolved: false, hindi: false, reason: mapped.reason, ms: Date.now() - startedAt, lanes: [] };
+    return { title: sample.title, tmdb: sample.tmdb, resolved: false, hindi: false, reason: mapped.reason, ms: Date.now() - startedAt, langs: [] };
   }
-  // S01E01 -> absolute episode 1 (every sample is season 1).
-  const lanes = await Promise.all(LANES.map(lane => fetchLane(lane, mapped.anilistId, 1)));
-  const working = lanes.filter(l => l.ok);
-  const hindiLane = lanes.find(l => l.lane === 'hindi');
-  const labels = [...new Set(lanes.filter(l => l.ok).map(l => l.label))];
+  const results = await Promise.all(LANG_PATHS.map(async lane => ({
+    lane: lane.name,
+    label: lane.label,
+    ...(await resolveEmbedPath(lane.path(mapped.anilistId, 1))),
+  })));
+  const working = results.filter(r => r.ok);
+  const hindi = results.find(r => r.lane === 'hindi');
   return {
     title: sample.title,
     tmdb: sample.tmdb,
     anilistId: mapped.anilistId,
     resolved: working.length > 0,
-    hindi: Boolean(hindiLane?.ok),
-    hindiBytes: hindiLane?.bytes ?? 0,
-    workingLanes: working.map(l => `${l.lane}:${l.kind}:${l.bytes}B`),
-    labels,
+    hindi: Boolean(hindi?.ok),
+    hindiBytes: hindi?.bytes ?? 0,
+    working: working.map(r => `${r.lane}:${r.kind}:${r.bytes}B via ${r.via}`),
+    labels: working.map(r => r.label),
     ms: Date.now() - startedAt,
-    lanes: lanes.map(l => ({ lane: l.lane, ok: l.ok, reason: l.reason, bytes: l.bytes ?? 0, kind: l.kind })),
+    langs: results.map(r => ({ lane: r.lane, ok: r.ok, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind })),
+    // Anatomy of the first page for pattern discovery if everything misses.
+    anatomy: results[0]?.reason === 'no-media' ? { pageLen: results[0].pageLen } : undefined,
+  };
+}
+
+// One-title page anatomy dump (only when a lane found no media) — helps
+// iterate the extractor without another blind push.
+async function anatomyDump() {
+  const sample = TITLES[2]; // Jujutsu Kaisen (anilist 113415)
+  const mapped = await mapToAnilist(sample.tmdb);
+  if (!mapped.ok) return null;
+  const url = `${VIDNEST}/anime/${mapped.anilistId}/1/sub`;
+  const page = await fetchPage(url);
+  const media = collectMedia(page.text, page.url);
+  const apis = collectApiCandidates(page.text, page.url);
+  const scripts = [...page.text.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map(m => m[1]).slice(0, 12);
+  const markers = [];
+  for (const re of [/vidstackPlayer\(/g, /sources\s*:/g, /master\.m3u8/g, /"file"\s*:/g, /\/api\//g, /m3u8/g]) {
+    const hits = page.text.match(re);
+    if (hits) markers.push(`${re.source.slice(0, 18)}x${hits.length}`);
+  }
+  return {
+    url,
+    status: page.status,
+    len: page.text.length,
+    media: media.slice(0, 5),
+    apis: apis.slice(0, 5),
+    scripts,
+    markers,
+    head: page.text.slice(0, 400).replace(/\s+/g, ' '),
   };
 }
 
@@ -196,7 +198,7 @@ const main = async () => {
   const labelsUnion = [...new Set(rows.flatMap(r => r.labels || []))];
   const laneStats = {};
   for (const r of rows) {
-    for (const l of r.lanes) {
+    for (const l of r.langs || []) {
       laneStats[l.lane] = laneStats[l.lane] || { ok: 0, total: 0 };
       laneStats[l.lane].total += 1;
       if (l.ok) laneStats[l.lane].ok += 1;
@@ -213,16 +215,21 @@ const main = async () => {
   report.totals = totals;
   report.laneStats = laneStats;
 
+  const anatomy = await anatomyDump();
+  report.anatomy = anatomy;
+
   const lines = [
     'Bar (Source 5 qualification @1b1f2e3): resolved 14/14, hindiLabelled 14/14, hindiMediaBytes 14/14.',
-    `ID-solid Vidnest (TMDB -> ani.zip -> AniList -> lanes): resolved ${totals.resolved}, hindiLabelled ${totals.hindiLabelled}, hindiMediaBytes ${totals.hindiMediaBytes}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
+    `ID-solid Vidnest embed (TMDB -> ani.zip -> AniList -> /anime/{al}/1/{hindi,sub,dub} + animepahe): resolved ${totals.resolved}, hindiLabelled ${totals.hindiLabelled}, hindiMediaBytes ${totals.hindiMediaBytes}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
     '',
     '| lane | ok/14 |',
     '|---|---|',
     ...Object.entries(laneStats).map(([lane, s]) => `| ${lane} | ${s.ok}/${s.total} |`),
     '',
+    `Anatomy: ${JSON.stringify(anatomy)}`,
+    '',
     'Per-title:',
-    ...rows.map(r => `- ${r.title}: resolved=${r.resolved} hindi=${r.hindi} labels=${(r.labels || []).join('/') || '-'} lanes=${r.workingLanes?.join(' ') || r.reason} (${r.ms}ms)`),
+    ...rows.map(r => `- ${r.title}: resolved=${r.resolved} hindi=${r.hindi} labels=${(r.labels || []).join('/') || '-'} langs=${r.working?.join(' ') || r.reason} (${r.ms}ms)`),
   ];
   const table = lines.join('\n');
 
