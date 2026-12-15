@@ -6447,7 +6447,8 @@ export class ElfuraPlayer {
     });
     v.addEventListener('waiting', () => {
       this.beginSourceBufferingObservation();
-      this.armStallWatchdog();
+      // A/B: arming disabled for CI isolation run
+      // this.armStallWatchdog();
       this.emit('buffering', {});
     });
     v.addEventListener('loadeddata', () => this.clearStartupWatchdog());
