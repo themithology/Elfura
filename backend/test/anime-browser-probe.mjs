@@ -61,20 +61,63 @@ const LANG_PATHS = [
   { name: 'pahe-sub', path: (al, ep) => `/animepahe/${al}/${ep}/sub`, label: 'Sub' },
 ];
 
-/** Fetch a captured master playlist and read its declared audio track names. */
-async function audioNames(context, mediaUrl) {
+const reqHeaders = { Referer: `${VIDNEST}/`, Origin: VIDNEST, 'User-Agent': HEADERS_UA };
+const HI_NAME_RE = /\bhindi\b|हिंदी|हिन्दी/i;
+const HI_LANG_RE = /^(?:hi|hin)(?:[-_]|$)/i;
+
+function parseAudioTracks(text) {
+  return text
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => /^#EXT-X-MEDIA:/i.test(l))
+    .map(l => {
+      const attrs = {};
+      for (const m of l.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)) {
+        attrs[m[1]] = String(m[2] || '').replace(/^"|"$/g, '');
+      }
+      return { type: (attrs.TYPE || '').toUpperCase(), name: attrs.NAME || '', language: attrs.LANGUAGE || '', uri: attrs.URI || '' };
+    })
+    .filter(t => t.type === 'AUDIO');
+}
+
+/**
+ * Baseline-compatible Hindi proof for ONE master URL: declare -> audio
+ * playlist -> first segment bytes (same chain as animesalt-live-coverage).
+ */
+async function verifyHindiMaster(context, mediaUrl) {
   try {
-    const resp = await context.request.get(mediaUrl, {
-      headers: { Referer: `${VIDNEST}/`, Origin: VIDNEST, 'User-Agent': HEADERS_UA },
-      timeout: 9000,
-    });
+    const resp = await context.request.get(mediaUrl, { headers: reqHeaders, timeout: 9000 });
     const text = await resp.text();
-    const names = [...text.matchAll(/TYPE=AUDIO[^\r\n]*?NAME="([^"]+)"/gi)].map(m => m[1]);
-    const isHindi = names.some(n => /hindi/i.test(n)) || /hindi/i.test(text.slice(0, 4000));
-    return { status: resp.status(), len: text.length, names: [...new Set(names)].slice(0, 8), isHindi, sample: text.slice(0, 120).replace(/\s+/g, ' ') };
+    const tracks = parseAudioTracks(text);
+    const names = [...new Set(tracks.map(t => t.name || t.language).filter(Boolean))].slice(0, 10);
+    const hindi = tracks.find(t => HI_NAME_RE.test(t.name) || HI_LANG_RE.test(t.language) || HI_NAME_RE.test(t.language));
+    if (!hindi) return { status: resp.status(), names, isHindi: false, reason: tracks.length ? 'no-hindi-track' : 'no-audio-tracks' };
+    if (!hindi.uri) return { status: resp.status(), names, isHindi: true, reason: 'hindi-track-has-no-uri' };
+    const audioUrl = new URL(hindi.uri, mediaUrl).href;
+    const ap = await context.request.get(audioUrl, { headers: reqHeaders, timeout: 9000 });
+    const at = await ap.text();
+    let bytes = 0;
+    if (ap.ok()) {
+      const segLine = at.split(/\r?\n/).map(l => l.trim()).find(l => l && !l.startsWith('#'));
+      if (segLine) {
+        const segUrl = new URL(segLine, audioUrl).href;
+        const sr = await context.request.get(segUrl, { headers: { ...reqHeaders, Range: 'bytes=0-4095' }, timeout: 9000 });
+        if (sr.ok()) bytes = (await sr.body()).length;
+      }
+    }
+    return { status: resp.status(), names, isHindi: true, segmentBytes: bytes, ok: bytes > 0, label: hindi.name || hindi.language };
   } catch (e) {
-    return { error: String(e?.message || e).slice(0, 60) };
+    return { isHindi: false, error: String(e?.message || e).slice(0, 60) };
   }
+}
+
+/** Check every captured master on a lane (up to 5) for declared Hindi audio. */
+async function proveLaneHindi(context, laneResult) {
+  const proofs = [];
+  for (const m of (laneResult.media || []).slice(0, 5)) {
+    proofs.push({ url: m.url.slice(0, 120), ...(await verifyHindiMaster(context, m.url)) });
+  }
+  return proofs;
 }
 
 /**
@@ -224,16 +267,25 @@ async function runTitle(context, sample) {
   for (let i = 0; i < HINDI_CANDIDATES.length; i++) {
     const idx = (hindiWinnerIdx + i) % HINDI_CANDIDATES.length;
     const url = `${VIDNEST}${HINDI_CANDIDATES[idx](mapped.anilistId, 1)}`;
-    const result = await loadLanguagePage(context, url);
+    let result = await loadLanguagePage(context, url);
+    if (!result.ok && result.mediaCount > 0) {
+      // partial capture — one calm retry
+      await new Promise(r => setTimeout(r, 1500));
+      const again = await loadLanguagePage(context, url);
+      if (again.mediaCount > result.mediaCount || again.ok) result = again;
+    }
+    const variant = HINDI_CANDIDATES[idx](mapped.anilistId, 1);
     if (result.ok) {
-      hindiWinnerIdx = idx;
-      const mediaUrl = result.media?.[0]?.url;
-      if (mediaUrl) result.audio = await audioNames(context, mediaUrl);
-      hindiResult = { lane: 'hindi', label: 'Hindi', variant: HINDI_CANDIDATES[idx](mapped.anilistId, 1), ...result };
-      break;
+      result.proofs = await proveLaneHindi(context, result);
+      result.audio = result.proofs[0];
+      const hit = result.proofs.find(p => p.isHindi && p.ok);
+      hindiResult = { lane: 'hindi', label: 'Hindi', variant, ...result, proven: Boolean(hit) };
+      if (hit) { hindiWinnerIdx = idx; break; }
+      // media loads but no declared Hindi — keep looking through the battery
+      continue;
     }
     if (!hindiResult || result.mediaCount > (hindiResult.mediaCount ?? 0)) {
-      hindiResult = { lane: 'hindi', label: 'Hindi', variant: HINDI_CANDIDATES[idx](mapped.anilistId, 1), ...result };
+      hindiResult = { lane: 'hindi', label: 'Hindi', variant, ...result, proven: false };
     }
   }
   perLang.push(hindiResult);
@@ -255,18 +307,22 @@ async function runTitle(context, sample) {
     working = perLang.filter(p => p.ok);
   }
   const hindi = perLang.find(p => p.lane === 'hindi' && p.ok);
-  const hindiProof = hindi?.audio ? (hindi.audio.isHindi ? 'audio-names-hindi' : `audio-names:${(hindi.audio.names || []).join('/') || '-'}`) : 'url-param-only';
-  const hindiAudioOk = hindi?.ok && (hindi.audio?.isHindi || false);
+  const hindiProven = Boolean(hindi?.proven);
   return {
     title: sample.title,
     tmdb: sample.tmdb,
     anilistId: mapped.anilistId,
     resolved: working.length > 0,
     hindi: Boolean(hindi?.ok),
-    hindiConfirmed: hindiAudioOk,
-    hindiProof,
+    hindiConfirmed: hindiProven,
+    hindiProof: hindi?.ok
+      ? (hindiProven
+          ? `declared-hindi-track:${hindi.proofs?.find(p => p.isHindi && p.ok)?.label || '?'} segment=${hindi.proofs?.find(p => p.isHindi && p.ok)?.segmentBytes}B`
+          : `loaded-no-hindi-label:${(hindi.audio?.names || []).join('/') || 'no-tracks'}`)
+      : 'no-media',
     hindiVariant: hindi?.variant,
     hindiBytes: hindi?.bytes ?? 0,
+    hindiProofs: (hindi?.proofs || []).map(p => ({ names: p.names, isHindi: p.isHindi, reason: p.reason, segmentBytes: p.segmentBytes })),
     working: working.map(p => `${p.lane}:${p.bytes}B${p.lane === 'hindi' && p.audio ? `[${p.audio.names?.join('/') || 'no-names'}]` : ''}`),
     labels: working.map(p => p.label),
     ms: Date.now() - startedAt,
@@ -329,9 +385,10 @@ const main = async () => {
   const confirmed = rows.filter(r => r.hindiConfirmed);
   const totals = {
     resolved: `${resolved.length}/14`,
-    hindiLabelled: `${hindi.length}/14`,
+    hindiLoaded: `${hindi.length}/14`,
     hindiMediaBytes: `${hindiBytes.length}/14`,
-    hindiAudioConfirmed: `${confirmed.length}/14`,
+    hindiLabelled: `${confirmed.length}/14`,
+    hindiMediaBytesProven: `${confirmed.filter(r => r.hindiBytes > 0).length}/14`,
     labels: labelsUnion.join(',') || '-',
     p50Ms: msSorted[Math.floor(msSorted.length / 2)] ?? null,
   };
@@ -341,7 +398,7 @@ const main = async () => {
   const lines = [
     'Bar (Source 5 qualification @1b1f2e3): resolved 14/14, hindiLabelled 14/14, hindiMediaBytes 14/14.',
     `Discovery: ${JSON.stringify(disc ? { controls: disc.controls, snips: disc.snips?.slice(0, 3), variants: disc.variants, requests: disc.requests?.slice(0, 12) } : null)}`,
-    `ID-solid Vidnest via Chromium (TMDB -> ani.zip -> AniList -> embed pages): resolved ${totals.resolved}, hindiLabelled ${totals.hindiLabelled}, hindiMediaBytes ${totals.hindiMediaBytes}, hindiAudioConfirmed ${totals.hindiAudioConfirmed}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
+    `ID-solid Vidnest via Chromium (TMDB -> ani.zip -> AniList -> embeds): resolved ${totals.resolved}, hindiLoaded ${totals.hindiLoaded}, hindiLabelled(baseline: declared track) ${totals.hindiLabelled}, hindiSegmentBytes ${totals.hindiMediaBytesProven}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
     '',
     'Per-title:',
     ...rows.map(r => `- ${r.title}: resolved=${r.resolved} hindi=${r.hindi} labels=${(r.labels || []).join('/') || '-'} lanes=${r.working?.join(' ') || r.reason} (${r.ms}ms)`),
