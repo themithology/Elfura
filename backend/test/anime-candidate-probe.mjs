@@ -74,24 +74,39 @@ const MEDIA_RE = /https?:\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:[^"'\\\s<>]*)?/gi;
 const REL_MEDIA_RE = /["'(](\/[^"'()\\\s]+?\.(?:m3u8|mp4)(?:[^"'()\\\s]*)?)["')]/gi;
 
 function collectMedia(text, base) {
+  // Players often build sources inside JS string literals where slashes are
+  // escaped (https:\/\/...). Normalize before matching or the one real
+  // master on the page stays invisible.
+  const norm = text
+    .replace(/\\\//g, '/')
+    .replace(/\\u0026/g, '&')
+    .replace(/\\u003d/g, '=')
+    .replace(/&amp;/g, '&');
   const found = new Set();
-  for (const m of text.matchAll(MEDIA_RE)) found.add(m[0].replace(/\\u0026/g, '&'));
-  for (const m of text.matchAll(REL_MEDIA_RE)) {
+  for (const m of norm.matchAll(MEDIA_RE)) found.add(m[0]);
+  for (const m of norm.matchAll(REL_MEDIA_RE)) {
     try { found.add(new URL(m[1], base).href); } catch { /* skip */ }
   }
-  for (const m of text.matchAll(/["'](?:file|src|url|link|playlist|playlistUrl)["']\s*:\s*["'](https?:\/\/[^"']{10,400})["']/gi)) {
+  for (const m of norm.matchAll(/["'](?:file|src|url|link|playlist|playlistUrl)["']\s*:\s*["'](https?:\/\/[^"']{10,400})["']/gi)) {
     if (/m3u8|mp4|stream|playlist|master|hls/i.test(m[1])) found.add(m[1]);
   }
-  return [...found];
+  // Real video first: thumbnail/poster playlists (WEBVTT thumbs) otherwise win.
+  const rank = (u) => {
+    if (/thumb|preview|poster|vtt|subtitle/i.test(u)) return 2;
+    if (/master|index|video|playlist|stream|hls/i.test(u)) return 0;
+    return 1;
+  };
+  return [...found].sort((a, b) => rank(a) - rank(b));
 }
 
-async function sniff(url, referer) {
+async function sniff(url, referer, origin) {
   try {
     const r = await timeoutFetch(url, 9000, {
       headers: {
         'User-Agent': UA,
         Accept: '*/*',
         Referer: referer,
+        ...(origin ? { Origin: origin, 'X-Requested-With': 'XMLHttpRequest' } : {}),
         Range: 'bytes=0-2047',
       },
       redirect: 'follow',
@@ -162,9 +177,25 @@ async function loadLane(pageUrl) {
     anatomy.scripts = [...text.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map(m => m[1]).slice(0, 6);
   }
   if (!media.length) return { ok: false, status, reason: text ? 'no-media' : 'empty', mediaCount: 0, anatomy };
+  // Decode one base64 stream payload for diagnostics and as an extra route.
+  let payloadInfo = null;
+  for (const u of media) {
+    const b64 = (u.match(/api\/stream\/hls\/([A-Za-z0-9+/=_-]{40,})/) || [])[1];
+    if (!b64) continue;
+    try {
+      const json = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+      payloadInfo = json;
+      if (typeof json.origin_m3u8 === 'string' && json.origin_m3u8.startsWith('/')) {
+        media.unshift(new URL(json.origin_m3u8, new URL(pageUrl).origin).href);
+      }
+      break;
+    } catch { /* not base64 json */ }
+  }
+
   let measured = null;
-  for (const url of [...media].slice(0, 3)) {
-    const m = await sniff(url, pageUrl);
+  for (const url of [...media].slice(0, 4)) {
+    const sameOrigin = new URL(url, pageUrl).origin === new URL(pageUrl).origin;
+    const m = await sniff(url, pageUrl, sameOrigin ? new URL(pageUrl).origin : undefined);
     const realMedia = m.kind === 'HLS' || m.kind === 'MP4' || (m.kind === 'TS' && m.bytes >= 1024);
     if (!measured || (realMedia && !measured.real) || (realMedia === measured.real && m.bytes > measured.bytes)) {
       measured = { ...m, real: realMedia };
@@ -177,6 +208,7 @@ async function loadLane(pageUrl) {
     status,
     via,
     mediaCount: media.length,
+    ...(payloadInfo ? { payload: payloadInfo } : {}),
     bytes: measured?.bytes ?? 0,
     httpStatus: measured?.status ?? 0,
     kind: measured?.kind ?? 'none',
@@ -214,7 +246,7 @@ async function runTitle(sample) {
     forbidden,
     working: working.map(r => `${r.lane}/${r.lang}:${r.kind}:${r.bytes}B`),
     ms: Date.now() - startedAt,
-    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample, ...(r.body ? { body: r.body } : {}), ...(r.anatomy && !r.ok ? { anatomy: r.anatomy } : {}) })),
+    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample, ...(r.body ? { body: r.body } : {}), ...(r.payload ? { payload: r.payload } : {}), ...(r.anatomy && !r.ok ? { anatomy: r.anatomy } : {}) })),
     anatomyMisses: results.filter(r => !r.ok && (r.anatomy || r.body)).slice(0, 3).map(r => ({ lane: r.lane, lang: r.lang, ...(r.body ? { body: r.body, sample: r.sample } : {}), ...(r.anatomy || {}) })),
   };
 }
