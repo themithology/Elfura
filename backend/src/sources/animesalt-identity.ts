@@ -1,4 +1,5 @@
 import anilistToAnimeSalt from './animesalt-data/anilist-to-animesalt.json' with { type: 'json' };
+import tmdbToAniList from './animesalt-data/tmdb-to-anilist.json' with { type: 'json' };
 
 /** AnimeAPI publishes a complete TSV so consumers can detect ambiguous crosswalk rows. */
 export const ANIME_ID_MAPPING_ORIGIN = 'https://animeapi.my.id';
@@ -348,5 +349,106 @@ export function createAnimeSaltAniListResolver(fetchImpl: typeof fetch = globalT
     const index = await loadIndex();
     if (signal?.aborted || !index) return null;
     return uniqueAnimeApiAniListId(index, tmdbId, normalizedSeasonId);
+  };
+}
+
+
+const ANIZIP_ORIGIN = 'https://api.ani.zip';
+const ANIZIP_PATH = '/mappings';
+const ANIZIP_TIMEOUT_MS = 8_000;
+const ANIZIP_CACHE_TTL_MS = 12 * 60 * 60_000;
+
+const bundledTmdbMap = tmdbToAniList as Record<string, string>;
+
+function inAniListSaltMap(anilistId: string): boolean {
+  return Object.hasOwn(anilistMap, anilistId);
+}
+
+async function aniZipAniListId(
+  fetchImpl: typeof fetch,
+  tmdbId: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  try {
+    const timeout = AbortSignal.any([
+      signal ?? new AbortController().signal,
+      AbortSignal.timeout(ANIZIP_TIMEOUT_MS),
+    ]);
+    const response = await fetchImpl(
+      new URL(`${ANIZIP_PATH}?themoviedb_id=${encodeURIComponent(tmdbId)}`, ANIZIP_ORIGIN),
+      {
+        method: 'GET',
+        redirect: 'error',
+        signal: timeout,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Elfura/1.0 (+https://github.com/themithology/Elfura)',
+        },
+      },
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const payload = await response.json();
+    const anilistId = positiveId(payload?.mappings?.anilist_id);
+    return anilistId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Composed automatic-route identity resolver, in priority order:
+ *
+ *   1. The bundled TMDB -> AniList table (offline, curated: covers the exact
+ *      ids the bundled AniList -> AnimeSalt route is keyed by, including rows
+ *      the live feeds disagree with, e.g. Black Clover).
+ *   2. The AnimeAPI TSV crosswalk (complete feed, ambiguity-proof) — unchanged
+ *      behavior when the feed is reachable.
+ *   3. api.ani.zip deterministic mapping (small, fast; used when both above
+ *      miss or the TSV feed is down).
+ *
+ * Candidates are preferred when they exist in the bundled AniList -> AnimeSalt
+ * route table, because that table is what actually resolves an episode slug.
+ * Falls back to the first candidate so the caller can report an honest
+ * unmapped-route reason instead of pretending the identity failed.
+ */
+export function createAnimeSaltIdentityResolver(fetchImpl: typeof fetch = globalThis.fetch) {
+  const tsvResolver = createAnimeSaltAniListResolver(fetchImpl);
+  const anizipCache = new Map<string, { expiresAt: number; id: string | null }>();
+
+  return async (
+    tmdbId: string,
+    tmdbSeasonId?: string | number | null,
+    signal?: AbortSignal,
+  ): Promise<string | null> => {
+    if (signal?.aborted) return null;
+    const normalizedTmdbId = positiveId(tmdbId);
+    if (!normalizedTmdbId) return null;
+
+    const candidates: string[] = [];
+    const push = (value: string | null | undefined) => {
+      const id = value ? String(value).trim() : '';
+      if (/^\d{1,12}$/.test(id) && !candidates.includes(id)) candidates.push(id);
+    };
+
+    push(bundledTmdbMap[normalizedTmdbId]);
+    if (signal?.aborted) return null;
+    push(await tsvResolver(normalizedTmdbId, tmdbSeasonId, signal));
+    if (signal?.aborted) return null;
+
+    const cached = anizipCache.get(normalizedTmdbId);
+    if (cached && Date.now() < cached.expiresAt) {
+      push(cached.id);
+    } else {
+      const id = await aniZipAniListId(fetchImpl, normalizedTmdbId, signal);
+      anizipCache.set(normalizedTmdbId, { expiresAt: Date.now() + ANIZIP_CACHE_TTL_MS, id });
+      push(id);
+    }
+
+    if (!candidates.length) return null;
+    const routable = candidates.find(inAniListSaltMap);
+    return routable ?? candidates[0];
   };
 }

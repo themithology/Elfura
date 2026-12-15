@@ -101,7 +101,10 @@ async function sniff(url, referer) {
     let kind = 'other';
     if (head.startsWith('#EXTM') || head.includes('#EXT-X-')) kind = 'HLS';
     else if (head.includes('ftyp')) kind = 'MP4';
-    return { ok: r.ok, status: r.status, bytes: buf.length, kind };
+    else if (buf[0] === 0x47) kind = 'TS';
+    // Tiny non-media bodies are diagnostics, not streams — keep the text.
+    const body = kind === 'other' && buf.length <= 512 ? head.replace(/\s+/g, ' ').slice(0, 240) : undefined;
+    return { ok: r.ok, status: r.status, bytes: buf.length, kind, ...(body ? { body } : {}) };
   } catch (e) {
     return { ok: false, status: 0, bytes: 0, kind: 'error', error: String(e?.message || e).slice(0, 40) };
   }
@@ -162,19 +165,24 @@ async function loadLane(pageUrl) {
   let measured = null;
   for (const url of [...media].slice(0, 3)) {
     const m = await sniff(url, pageUrl);
-    if (!measured || m.bytes > measured.bytes) measured = m;
-    if (measured?.bytes > 0) break;
+    const realMedia = m.kind === 'HLS' || m.kind === 'MP4' || (m.kind === 'TS' && m.bytes >= 1024);
+    if (!measured || (realMedia && !measured.real) || (realMedia === measured.real && m.bytes > measured.bytes)) {
+      measured = { ...m, real: realMedia };
+    }
+    if (measured?.real) break;
   }
+  const reallyOk = Boolean(measured?.real);
   return {
-    ok: Boolean(measured && measured.bytes > 0),
+    ok: reallyOk,
     status,
     via,
     mediaCount: media.length,
     bytes: measured?.bytes ?? 0,
     httpStatus: measured?.status ?? 0,
     kind: measured?.kind ?? 'none',
-    sample: (media[0] || '').slice(0, 140),
-    ...(measured?.bytes ? {} : { reason: measured?.error ? `sniff-${measured.error}` : `sniff-${measured?.status}` }),
+    sample: (media[0] || '').slice(0, 160),
+    ...(measured?.body ? { body: measured.body } : {}),
+    ...(reallyOk ? {} : { reason: measured?.error ? `sniff-${measured.error}` : `sniff-${measured?.status ?? 'no-media'}` }),
   };
 }
 
@@ -206,8 +214,8 @@ async function runTitle(sample) {
     forbidden,
     working: working.map(r => `${r.lane}/${r.lang}:${r.kind}:${r.bytes}B`),
     ms: Date.now() - startedAt,
-    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample, ...(r.anatomy && !r.ok ? { anatomy: r.anatomy } : {}) })),
-    anatomyMisses: results.filter(r => !r.ok && r.anatomy).slice(0, 3).map(r => ({ lane: r.lane, lang: r.lang, ...r.anatomy })),
+    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample, ...(r.body ? { body: r.body } : {}), ...(r.anatomy && !r.ok ? { anatomy: r.anatomy } : {}) })),
+    anatomyMisses: results.filter(r => !r.ok && (r.anatomy || r.body)).slice(0, 3).map(r => ({ lane: r.lane, lang: r.lang, ...(r.body ? { body: r.body, sample: r.sample } : {}), ...(r.anatomy || {}) })),
   };
 }
 

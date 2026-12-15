@@ -71,6 +71,7 @@ function buildIndex(text) {
 }
 
 const lines = [];
+let tsvDiag = 'not-attempted';
 const push = (s) => { lines.push(s); console.log(s); };
 
 const main = async () => {
@@ -84,7 +85,22 @@ const main = async () => {
     });
     const ms = Date.now() - t0;
     if (!r.ok) {
-      push(`TSV: HTTP ${r.status} in ${ms}ms`);
+      tsvDiag = `HTTP ${r.status} in ${ms}ms (redirect:error)`;
+      push(`TSV: ${tsvDiag}`);
+      // Distinguish a redirect loop from a hard failure.
+      try {
+        const r2 = await timeoutFetch(TSV_URL, 20000, {
+          headers: { Accept: 'text/tab-separated-values, text/plain', 'User-Agent': UA },
+          redirect: 'follow',
+        });
+        const body2 = r2.ok ? await r2.text() : '';
+        const head = body2 ? body2.split('\n', 1)[0].slice(0, 120) : '';
+        tsvDiag += ` | follow=${r2.status}${r2.redirected ? '->redirected' : ''} bytes=${body2.length} head=${head}`;
+        if (body2.endsWith('\n')) tsv = body2;
+      } catch (e2) {
+        tsvDiag += ` | follow-error=${String(e2?.message || e2).slice(0, 60)}`;
+      }
+      push(`TSV follow: ${tsvDiag}`);
     } else {
       const buf = Buffer.from(await r.arrayBuffer());
       push(`TSV: 200 in ${ms}ms bytes=${buf.length}`);
@@ -145,6 +161,7 @@ const main = async () => {
   // Annotations: the Azure log download is blocked from this sandbox, so the
   // findings must travel through the check-run annotations API.
   const ann = [
+    `TSV: ${tsvDiag}`,
     `Summary: ${JSON.stringify(summary)}`,
     ...perTitle.map(r => `${r.title}: tsv=${r.tsvVerdict ?? '-'} bundled=${r.bundled} anizip=${r.anizip ?? '-'} anizipBundled=${r.anizipBundled ?? '-'}`),
   ].join('%0A');

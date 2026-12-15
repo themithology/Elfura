@@ -3,7 +3,7 @@ import { isSafeUpstreamUrl } from '../security.js';
 import { sourceEnv } from './index.js';
 import {
   animeSaltEpisodeRouteFromAniList,
-  createAnimeSaltAniListResolver,
+  createAnimeSaltIdentityResolver,
 } from './animesalt-identity.js';
 
 /** Source 5 is an anime-episode adapter; upstream identities stay server-side. */
@@ -199,7 +199,7 @@ export function createAnimesaltAdapter(options = {}) {
   const enabled = options.enabled ?? (() => (env.ELFURA_ANIMESALT_ENABLED ?? '1') !== '0');
   const fetchPage = options.fetchPage ?? defaultFetchPage;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
-  const resolveAniListIdentity = options.resolveAniListIdentity ?? createAnimeSaltAniListResolver(fetchImpl);
+  const resolveAniListIdentity = options.resolveAniListIdentity ?? createAnimeSaltIdentityResolver(fetchImpl);
   // Warm the optional TLS client during backend startup, not on the first
   // viewer's latency-sensitive AnimeSalt lookup.
   if (!options.fetchPage && enabled()) void optionalBrowserFetch();
