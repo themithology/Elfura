@@ -124,13 +124,18 @@ async function loadLane(pageUrl) {
   }
   let media = collectMedia(text, pageUrl);
   let via = 'page';
+  const anatomy = { pageLen: text.length, iframes: [], scripts: [], urls: [], markers: [] };
   if (!media.length) {
-    // One level deeper: same-origin API-ish references.
-    const apis = new Set();
-    for (const m of text.matchAll(/["'](https?:\/\/[^"'\\s]*(?:anixo|vidcloud|megaup|megaplay)[^"'\\s]*\/(?:api|ajax|embed|source|play)[^"'\\s]{0,160}|\/api\/[^"'\\s]{3,160})["']/gi)) {
-      try { apis.add(new URL(m[1], pageUrl).href); } catch { /* skip */ }
+    // Follow player iframes one level down (vidcloud/megaplay hydrate there).
+    const iframes = [...text.matchAll(/<iframe\b[^>]*\bsrc=["']([^"']+)["']/gi)]
+      .map(m => { try { return new URL(m[1], pageUrl).href; } catch { return null; } })
+      .filter(u => u && !/google|ads?\./i.test(u));
+    anatomy.iframes = iframes.slice(0, 6);
+    const candidates = new Set(iframes.slice(0, 4));
+    for (const m of text.matchAll(/["'](https?:\/\/[^"'\\s]*(?:anixo|vidcloud|megaup|megaplay|sora|gogo|play)[^"'\\s]*\/(?:api|ajax|source|play|playlist|stream)[^"'\\s]{0,160}|\/api\/[^"'\\s]{3,160})["']/gi)) {
+      try { candidates.add(new URL(m[1], pageUrl).href); } catch { /* skip */ }
     }
-    for (const api of [...apis].slice(0, 3)) {
+    for (const api of [...candidates].slice(0, 5)) {
       try {
         const sr = await timeoutFetch(api, 9000, {
           headers: { 'User-Agent': UA, Accept: 'application/json,text/html,*/*', Referer: pageUrl, 'X-Requested-With': 'XMLHttpRequest' },
@@ -138,11 +143,22 @@ async function loadLane(pageUrl) {
         if (!sr.ok) continue;
         const st = await sr.text();
         const more = collectMedia(st, api);
-        if (more.length) { media = more; via = `api:${new URL(api).pathname}`; break; }
+        if (more.length) { media = more; via = `deep:${new URL(api).host}${new URL(api).pathname}`; break; }
+        // Remember interesting refs for the anatomy report.
+        for (const m of st.matchAll(/https?:\/\/[^"'\\s]{10,180}/g)) {
+          if (/playlist|source|stream|m3u8|api/i.test(m[0]) && anatomy.urls.length < 8) anatomy.urls.push(m[0].slice(0, 160));
+        }
       } catch { /* skip */ }
     }
+    anatomy.markers = [
+      `sources:${(text.match(/sources\s*:/g) || []).length}`,
+      `m3u8:${(text.match(/m3u8/g) || []).length}`,
+      `playlist:${(text.match(/playlist/gi) || []).length}`,
+      `sora:${(text.match(/sora/gi) || []).length}`,
+    ];
+    anatomy.scripts = [...text.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map(m => m[1]).slice(0, 6);
   }
-  if (!media.length) return { ok: false, status, reason: text ? 'no-media' : 'empty', mediaCount: 0, pageLen: text.length };
+  if (!media.length) return { ok: false, status, reason: text ? 'no-media' : 'empty', mediaCount: 0, anatomy };
   let measured = null;
   for (const url of [...media].slice(0, 3)) {
     const m = await sniff(url, pageUrl);
@@ -190,7 +206,8 @@ async function runTitle(sample) {
     forbidden,
     working: working.map(r => `${r.lane}/${r.lang}:${r.kind}:${r.bytes}B`),
     ms: Date.now() - startedAt,
-    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample })),
+    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample, ...(r.anatomy && !r.ok ? { anatomy: r.anatomy } : {}) })),
+    anatomyMisses: results.filter(r => !r.ok && r.anatomy).slice(0, 3).map(r => ({ lane: r.lane, lang: r.lang, ...r.anatomy })),
   };
 }
 
@@ -244,6 +261,8 @@ const main = async () => {
   chunks.push(buf);
   chunks.slice(0, 9).forEach((c, i) => console.log(`::notice title=AniXo${i}::` + clip(c).replace(/\n/g, '%0A')));
   console.log(`::notice title=AniXoMeta::${JSON.stringify({ fetchedAt: report.fetchedAt, totals, batches: chunks.length })}`);
+  const anatomy = rows.flatMap(r => (r.anatomyMisses || []).map(a => ({ title: r.title, ...a }))).slice(0, 4);
+  if (anatomy.length) console.log(`::notice title=AniXoAnatomy::${JSON.stringify(anatomy).replace(/\n/g, '%0A').slice(0, 3800)}`);
   console.log('--- summary ---');
   console.log('## AniXo family (ID-solid sub/dub multi-server) vs spec\n\n' + table);
   const sm = process.env.GITHUB_STEP_SUMMARY;

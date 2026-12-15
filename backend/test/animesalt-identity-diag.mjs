@@ -142,6 +142,13 @@ const main = async () => {
   };
   push(`SUMMARY ${JSON.stringify(summary)}`);
 
+  // Annotations: the Azure log download is blocked from this sandbox, so the
+  // findings must travel through the check-run annotations API.
+  const ann = [
+    `Summary: ${JSON.stringify(summary)}`,
+    ...perTitle.map(r => `${r.title}: tsv=${r.tsvVerdict ?? '-'} bundled=${r.bundled} anizip=${r.anizip ?? '-'} anizipBundled=${r.anizipBundled ?? '-'}`),
+  ].join('%0A');
+  console.log(`::notice title=IdentityDiag::${ann.slice(0, 3900)}`);
   console.log('--- summary ---');
   console.log('## Source 5 identity diagnostic\n\n```json\n' + JSON.stringify({ summary, perTitle }, null, 2) + '\n```');
   const sm = process.env.GITHUB_STEP_SUMMARY;
