@@ -17,6 +17,9 @@
  * Runs on GitHub Actions with playwright-core + @sparticuz/chromium.
  */
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
@@ -111,6 +114,48 @@ async function verifyHindiMaster(context, mediaUrl) {
   }
 }
 
+/**
+ * Muxed streams carry no HLS language labels — ask ffprobe about the actual
+ * segment bytes (language/title tags when the muxer set them).
+ */
+async function ffprobeSegment(context, mediaUrl) {
+  try {
+    // Resolve master -> variant playlist -> first segment.
+    const mr = await context.request.get(mediaUrl, { headers: reqHeaders, timeout: 9000 });
+    const mt = await mr.text();
+    let segUrl = null;
+    if (/EXT-X-STREAM-INF/.test(mt)) {
+      const variantLine = mt.split(/\r?\n/).map(l => l.trim()).find(l => l && !l.startsWith('#'));
+      if (variantLine) {
+        const vr = await context.request.get(new URL(variantLine, mediaUrl).href, { headers: reqHeaders, timeout: 9000 });
+        const vt = await vr.text();
+        const seg = vt.split(/\r?\n/).map(l => l.trim()).find(l => l && !l.startsWith('#'));
+        if (seg) segUrl = new URL(seg, new URL(variantLine, mediaUrl).href).href;
+      }
+    } else {
+      const seg = mt.split(/\r?\n/).map(l => l.trim()).find(l => l && !l.startsWith('#'));
+      if (seg) segUrl = new URL(seg, mediaUrl).href;
+    }
+    if (!segUrl) return { reason: 'no-segment' };
+    const sr = await context.request.get(segUrl, { headers: { ...reqHeaders, Range: 'bytes=0-262143' }, timeout: 12000 });
+    if (!sr.ok()) return { reason: `segment-${sr.status()}` };
+    const body = await sr.body();
+    const tmp = path.join(os.tmpdir(), `seg-${Date.now()}-${Math.random().toString(36).slice(2)}.bin`);
+    fs.writeFileSync(tmp, body);
+    try {
+      const out = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=index,codec_type,codec_name:stream_tags=language,title,handler_name:format_tags=language,title', '-of', 'json', tmp], { timeout: 15000 }).toString();
+      const j = JSON.parse(out);
+      const tags = [];
+      for (const st of j.streams || []) if (st.tags) tags.push(st.tags);
+      return { bytes: body.length, tags: tags.slice(0, 4), streams: (j.streams || []).map(x => x.codec_type) };
+    } finally {
+      fs.unlinkSync(tmp, () => {});
+    }
+  } catch (e) {
+    return { reason: String(e?.message || e).slice(0, 80) };
+  }
+}
+
 /** Check every captured master on a lane (up to 5) for declared Hindi audio. */
 async function proveLaneHindi(context, laneResult) {
   const proofs = [];
@@ -153,6 +198,21 @@ async function discoverHindi(context, al) {
     await page.close().catch(() => {});
   }
   out.requests = [...new Set(requests)].slice(0, 45);
+
+  // Grep the client bundle for the real language/server contract.
+  const chunks = out.requests.filter(u => /_next\/static\/chunks\/.*\.js/.test(u)).slice(0, 8);
+  const vocab = { hits: [], endpoints: [] };
+  for (const cu of chunks) {
+    try {
+      const r = await context.request.get(cu, { timeout: 8000 });
+      if (!r.ok()) continue;
+      const js = await r.text();
+      for (const m of js.matchAll(/.{0,80}(?:hindi|Hindi).{0,80}/g)) vocab.hits.push(m[0].replace(/\s+/g, ' ').slice(0, 170));
+      for (const m of js.matchAll(/["'`](\/api\/[^"'`\s]{3,80}|https?:\/\/[^"'`\s]*vidnest[^"'`\s]*)["'`]/g)) vocab.endpoints.push(m[1]);
+      if (vocab.hits.length > 12) break;
+    } catch { /* skip */ }
+  }
+  out.vocab = { hits: [...new Set(vocab.hits)].slice(0, 12), endpoints: [...new Set(vocab.endpoints)].slice(0, 12) };
 
   // Battery of Hindi variants (documented legacy segment first).
   const variants = [
@@ -264,6 +324,7 @@ async function runTitle(context, sample) {
   // Hindi lane: walk the candidate battery (stable winner across titles once
   // one shape works, but retry from the top when a title comes up empty).
   let hindiResult = null;
+  const batteryLog = [];
   for (let i = 0; i < HINDI_CANDIDATES.length; i++) {
     const idx = (hindiWinnerIdx + i) % HINDI_CANDIDATES.length;
     const url = `${VIDNEST}${HINDI_CANDIDATES[idx](mapped.anilistId, 1)}`;
@@ -279,13 +340,28 @@ async function runTitle(context, sample) {
       result.proofs = await proveLaneHindi(context, result);
       result.audio = result.proofs[0];
       const hit = result.proofs.find(p => p.isHindi && p.ok);
+      batteryLog.push({ variant, ok: true, mediaCount: result.mediaCount, proven: Boolean(hit), proofNames: (result.proofs[0]?.names || []).slice(0, 7) });
       hindiResult = { lane: 'hindi', label: 'Hindi', variant, ...result, proven: Boolean(hit) };
       if (hit) { hindiWinnerIdx = idx; break; }
       // media loads but no declared Hindi — keep looking through the battery
       continue;
     }
+    batteryLog.push({ variant, ok: false, mediaCount: result.mediaCount ?? 0 });
     if (!hindiResult || result.mediaCount > (hindiResult.mediaCount ?? 0)) {
       hindiResult = { lane: 'hindi', label: 'Hindi', variant, ...result, proven: false };
+    }
+  }
+  if (hindiResult) hindiResult.batteryLog = batteryLog;
+  // For a loaded-but-unlabelled server=hindi step, read the segment tags directly.
+  const serverStep = batteryLog.find(b => /server=hindi/.test(b.variant) && b.mediaCount > 0);
+  if (serverStep && !hindiResult?.proven) {
+    const serverVariantIdx = HINDI_CANDIDATES.findIndex(c => c(mapped.anilistId, 1) === serverStep.variant);
+    if (serverVariantIdx >= 0) {
+      const url = `${VIDNEST}${serverStep.variant}`;
+      const fresh = await loadLanguagePage(context, url);
+      if (fresh.media?.length) {
+        hindiResult.segmentProbe = await ffprobeSegment(context, fresh.media[0].url);
+      }
     }
   }
   perLang.push(hindiResult);
@@ -323,6 +399,8 @@ async function runTitle(context, sample) {
     hindiVariant: hindi?.variant,
     hindiBytes: hindi?.bytes ?? 0,
     hindiProofs: (hindi?.proofs || []).map(p => ({ names: p.names, isHindi: p.isHindi, reason: p.reason, segmentBytes: p.segmentBytes })),
+    batteryLog: hindi?.batteryLog,
+    segmentProbe: hindi?.segmentProbe,
     working: working.map(p => `${p.lane}:${p.bytes}B${p.lane === 'hindi' && p.audio ? `[${p.audio.names?.join('/') || 'no-names'}]` : ''}`),
     labels: working.map(p => p.label),
     ms: Date.now() - startedAt,
@@ -389,6 +467,7 @@ const main = async () => {
     hindiMediaBytes: `${hindiBytes.length}/14`,
     hindiLabelled: `${confirmed.length}/14`,
     hindiMediaBytesProven: `${confirmed.filter(r => r.hindiBytes > 0).length}/14`,
+    hindiTaggedSegment: `${rows.filter(r => /hindi|\bhi\b|हिंदी/i.test(JSON.stringify(r.segmentProbe?.tags || []))).length}/14`,
     labels: labelsUnion.join(',') || '-',
     p50Ms: msSorted[Math.floor(msSorted.length / 2)] ?? null,
   };
@@ -397,7 +476,7 @@ const main = async () => {
   const disc = report.discovery;
   const lines = [
     'Bar (Source 5 qualification @1b1f2e3): resolved 14/14, hindiLabelled 14/14, hindiMediaBytes 14/14.',
-    `Discovery: ${JSON.stringify(disc ? { controls: disc.controls, snips: disc.snips?.slice(0, 3), variants: disc.variants, requests: disc.requests?.slice(0, 12) } : null)}`,
+    `Discovery: ${JSON.stringify(disc ? { controls: disc.controls, snips: disc.snips?.slice(0, 3), variants: disc.variants, vocab: disc.vocab } : null)}`,
     `ID-solid Vidnest via Chromium (TMDB -> ani.zip -> AniList -> embeds): resolved ${totals.resolved}, hindiLoaded ${totals.hindiLoaded}, hindiLabelled(baseline: declared track) ${totals.hindiLabelled}, hindiSegmentBytes ${totals.hindiMediaBytesProven}, labels ${totals.labels}, p50 ${totals.p50Ms ?? '-'} ms.`,
     '',
     'Per-title:',
