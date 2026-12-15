@@ -83,6 +83,16 @@ assert.deepEqual(new AdSettingsStore(dir).get().adFreeSites, []);
 reopened.setEnabled(false);
 assert.equal(new AdSettingsStore(dir).get().enabled, false);
 
+// Cross-process visibility: a panel write from ANOTHER process (file change
+// this instance never made) must be visible on the next get() — no restart.
+fs.writeFileSync(path.join(dir, 'ad-settings.json'), JSON.stringify({ enabled: true, adFreeSites: ['w2.test'] }));
+const early = new AdSettingsStore(dir);
+assert.deepEqual(early.get().adFreeSites, ['w2.test'], 'a fresh instance reads the file');
+fs.writeFileSync(path.join(dir, 'ad-settings.json'), JSON.stringify({ enabled: false, adFreeSites: ['w3.test'] }));
+assert.deepEqual(early.get().adFreeSites, ['w3.test'], 'an existing instance picks up another writer');
+assert.equal(early.get().enabled, false, 'enabled flips without a restart');
+fs.writeFileSync(path.join(dir, 'ad-settings.json'), JSON.stringify({ enabled: true, adFreeSites: [] }));
+
 // ── serving: static tag everywhere, stripped only by the panel ─────────────
 new AdSettingsStore(dir).setEnabled(true);
 const { createBackendServer } = await import('../../dist/backend/index.js');

@@ -123,25 +123,43 @@ export function popunderTag(src: string): string {
 export class AdSettingsStore {
   private settings: AdSettings;
   private file: string;
+  /** mtime:size of the last disk read — cheap change detection. */
+  private stamp = '';
 
   constructor(directory = process.env.ROXY_DATA_DIR || path.join(process.cwd(), 'data')) {
     this.file = path.join(directory, 'ad-settings.json');
     this.settings = { enabled: true, adFreeSites: [] };
+    this.reloadFromDisk(true);
+  }
+
+  /**
+   * Panel writes land on whichever process handled them (cluster worker,
+   * second role, …). Every process sharing this data dir must see those
+   * writes without a restart, so get() re-reads when the file changed.
+   */
+  private reloadFromDisk(force = false): void {
     try {
+      const st = fs.statSync(this.file);
+      const stamp = `${st.mtimeMs}:${st.size}`;
+      if (!force && stamp === this.stamp) return;
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<AdSettings>;
-      if (typeof raw.enabled === 'boolean') this.settings.enabled = raw.enabled;
+      const next: AdSettings = { enabled: true, adFreeSites: [] };
+      if (typeof raw.enabled === 'boolean') next.enabled = raw.enabled;
       if (Array.isArray(raw.adFreeSites)) {
-        this.settings.adFreeSites = raw.adFreeSites
+        next.adFreeSites = raw.adFreeSites
           .map((site) => normalizeHost(site))
           .filter(Boolean)
           .slice(0, 2000);
       }
+      this.settings = next;
+      this.stamp = stamp;
     } catch {
-      /* first boot, or unreadable: defaults apply */
+      /* missing/unreadable/corrupt: keep current in-memory state */
     }
   }
 
   get(): AdSettings {
+    this.reloadFromDisk();
     return { enabled: this.settings.enabled, adFreeSites: [...this.settings.adFreeSites] };
   }
 
@@ -169,6 +187,8 @@ export class AdSettingsStore {
       const tmp = `${this.file}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(this.settings, null, 2), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
+      const st = fs.statSync(this.file);
+      this.stamp = `${st.mtimeMs}:${st.size}`;
     } catch {
       /* settings stay in memory for this boot */
     }

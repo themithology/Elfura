@@ -271,6 +271,8 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
   const resolverTestLimiter = limiter('resolver-test', 30);
   // Throttle for [elfura-stream-guard] block logs (scrapers hammer 403s).
   let lastGuardLogAt = 0;
+  // Throttle for [elfura-ads] decision logs (one line per embed/landing hit).
+  let lastAdsLogAt = 0;
   // Artwork and playback are what one page load spends its requests on, and the
   // player reads any non-200 as "this title has no sources". Sharing the 120/min
   // abuse bucket with them meant a viewer who browsed a catalogue — every card
@@ -1178,9 +1180,15 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         }
         // The static pop-under ships in the document; the panel decides whose
         // requests get it stripped (master switch + ad-free site list).
-        const html = staticAdsAllowed(await ads.get(), siteOrigin(req.headers.referer))
-          ? template
-          : stripPopunderTag(template);
+        const landingSite = siteOrigin(req.headers.referer);
+        const landingSettings = await ads.get();
+        const landingAllowed = staticAdsAllowed(landingSettings, landingSite);
+        const landingNow = Date.now();
+        if (landingNow - lastAdsLogAt > 5_000) {
+          lastAdsLogAt = landingNow;
+          console.warn(`[elfura-ads] landing decision=${landingAllowed ? 'serve' : 'strip'} site=${landingSite || 'direct'} enabled=${landingSettings.enabled}`);
+        }
+        const html = landingAllowed ? template : stripPopunderTag(template);
         const buf = Buffer.from(html, 'utf8');
         setCloudflareCache(res, 'no-store');
         res.writeHead(200, {
@@ -1207,7 +1215,14 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
           return;
         }
         // Static pop-under: the panel decides whose embed gets it stripped.
-        const tpl = staticAdsAllowed(await ads.get(), parentSite) ? tplRaw : stripPopunderTag(tplRaw);
+        const adSettings = await ads.get();
+        const adsAllowed = staticAdsAllowed(adSettings, parentSite);
+        const adsNow = Date.now();
+        if (adsNow - lastAdsLogAt > 5_000) {
+          lastAdsLogAt = adsNow;
+          console.warn(`[elfura-ads] embed decision=${adsAllowed ? 'serve' : 'strip'} site=${parentSite || 'direct'} enabled=${adSettings.enabled}`);
+        }
+        const tpl = adsAllowed ? tplRaw : stripPopunderTag(tplRaw);
 
         const qAnilistRaw = url.searchParams.get('anilist')?.trim() || url.searchParams.get('anilistId')?.trim() || '';
         if (qAnilistRaw && (!/^\d{1,10}$/.test(qAnilistRaw) || Number(qAnilistRaw) < 1)) {
