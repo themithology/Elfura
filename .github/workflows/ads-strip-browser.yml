@@ -1,0 +1,28 @@
+name: Ads strip browser (field-report repro)
+# Real-browser reproduction of the field report: marking a site ad-free must
+# strip the static pop-under WITHOUT blanking the embed. Boots the actual
+# `node cluster.js` entrypoint, drives the panel API, loads the embed in
+# Chromium directly (embedding-page Referer) and inside an iframe on a local
+# partner page. The llvpn provider is route-stubbed for determinism.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/test/ads-strip-browser.mjs'
+      - 'backend/src/ads.ts'
+      - 'backend/src/index.ts'
+      - '.github/workflows/ads-strip-browser.yml'
+permissions:
+  contents: read
+jobs:
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - run: node backend/test/ads-strip-browser.mjs
