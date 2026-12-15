@@ -1,0 +1,24 @@
+name: Anime candidate numbers probe
+
+on:
+  push:
+    paths:
+      - backend/test/anime-candidate-probe.mjs
+      - .github/workflows/anime-candidate-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: candidates vs Source 5 bar
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Resolve 14 identities through both candidate protocols
+        run: node backend/test/anime-candidate-probe.mjs
