@@ -427,28 +427,37 @@ export function createAnimeSaltIdentityResolver(fetchImpl: typeof fetch = global
     const normalizedTmdbId = positiveId(tmdbId);
     if (!normalizedTmdbId) return null;
 
-    const candidates: string[] = [];
-    const push = (value: string | null | undefined) => {
+    const normalize = (value: string | null | undefined): string | null => {
       const id = value ? String(value).trim() : '';
-      if (/^\d{1,12}$/.test(id) && !candidates.includes(id)) candidates.push(id);
+      return /^\d{1,12}$/.test(id) ? id : null;
     };
+    const routable = (id: string | null): string | null =>
+      id && inAniListSaltMap(id) ? id : null;
 
-    push(bundledTmdbMap[normalizedTmdbId]);
+    // First success wins; each layer only runs when the previous one missed
+    // or produced an id the bundled AnimeSalt route table cannot route.
+    const viaTsv = normalize(await tsvResolver(normalizedTmdbId, tmdbSeasonId, signal));
+    const tsvRoutable = routable(viaTsv);
+    if (tsvRoutable) return tsvRoutable;
     if (signal?.aborted) return null;
-    push(await tsvResolver(normalizedTmdbId, tmdbSeasonId, signal));
+
+    const viaBundled = routable(normalize(bundledTmdbMap[normalizedTmdbId]));
+    if (viaBundled) return viaBundled;
     if (signal?.aborted) return null;
 
     const cached = anizipCache.get(normalizedTmdbId);
+    let viaAniZip: string | null;
     if (cached && Date.now() < cached.expiresAt) {
-      push(cached.id);
+      viaAniZip = cached.id;
     } else {
-      const id = await aniZipAniListId(fetchImpl, normalizedTmdbId, signal);
-      anizipCache.set(normalizedTmdbId, { expiresAt: Date.now() + ANIZIP_CACHE_TTL_MS, id });
-      push(id);
+      viaAniZip = normalize(await aniZipAniListId(fetchImpl, normalizedTmdbId, signal));
+      anizipCache.set(normalizedTmdbId, { expiresAt: Date.now() + ANIZIP_CACHE_TTL_MS, id: viaAniZip });
     }
+    const anizipRoutable = routable(viaAniZip);
+    if (anizipRoutable) return anizipRoutable;
 
-    if (!candidates.length) return null;
-    const routable = candidates.find(inAniListSaltMap);
-    return routable ?? candidates[0];
+    // Nothing routed: hand back the best raw identity so the caller reports an
+    // honest unmapped-route reason instead of a false identity failure.
+    return viaTsv ?? normalize(bundledTmdbMap[normalizedTmdbId]) ?? viaAniZip;
   };
 }
