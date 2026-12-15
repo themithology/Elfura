@@ -4,12 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 /**
- * Pop-under ad policy.
+ * Pop-under ad policy (operator directive: panel-only, ads everywhere).
  *
- * Ads belong in the embed player and nowhere else. These tests pin the rules the
- * operator asked for: per-site ad-free switches, no ads on localhost, and the
- * two brand domains always exempt. They also pin the negative: no referrer means
- * no ad, because unattributed pop-unders get ad accounts banned.
+ * The admin panel is the single authority: master switch + ad-free site list.
+ * There are NO hardcoded exemptions — no brand list, no localhost carve-out,
+ * no referrer requirement. Ads are served on every page (landing + embed) and
+ * the server strips the static llvpn snippet only for panel-exempt requests.
+ * The old 4xfreedom tag must be gone everywhere.
  */
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'elfura-ads-'));
 process.env.ROXY_DATA_DIR = dir;
@@ -21,41 +22,54 @@ process.env.TMDB_API_BASE = 'https://tmdb.fake';
 process.env.TMDB_API_KEY = 'x';
 delete process.env.ELFURA_POPUNDER_SRC;
 
-const { AdSettingsStore, decideAds, isLocalHostname, normalizeHost, siteMatches, ALWAYS_AD_FREE } =
+const { AdSettingsStore, decideAds, normalizeHost, siteMatches, staticAdsAllowed, stripPopunderTag } =
   await import('../../dist/backend/ads.js');
+
+const LLVPN = 'llvpn.com/tag.min.js';
+const ZONE = '12496619';
 
 // ── helpers ────────────────────────────────────────────────────────────────
 assert.equal(normalizeHost('https://WWW.Example.COM:8443/watch?x=1'), 'example.com');
 assert.equal(normalizeHost(' example.com. '), 'example.com');
 assert.equal(normalizeHost('http://user:pw@player.example.com/a'), 'player.example.com');
-
-for (const local of ['localhost', '127.0.0.1', '::1', '10.0.0.5', '192.168.1.9', '172.16.4.2', 'box.local', 'app.internal']) {
-  assert.ok(isLocalHostname(local), `${local} must count as local`);
-}
-for (const publicHost of ['theogpiratebot.online', 'example.com', '8.8.8.8']) {
-  assert.ok(!isLocalHostname(publicHost), `${publicHost} must not count as local`);
-}
 assert.ok(siteMatches('player.example.com', ['example.com']));
+assert.ok(siteMatches('example.com', ['example.com']));
 
-// ── policy ─────────────────────────────────────────────────────────────────
+// ── policy: the panel is the only authority ────────────────────────────────
+process.env.ELFURA_POPUNDER_SRC = 'https://network.test/tag.js';
 const on = { enabled: true, adFreeSites: [] };
 
 assert.equal(decideAds({ parentSite: 'https://partner.example.com', requestHost: 'player.elfura.app' }, on).serve, true);
 assert.equal(
   decideAds({ parentSite: 'https://theogpiratebot.online', requestHost: 'player.x' }, on).serve,
-  false,
-  'brand domain is always ad-free',
+  true,
+  'brand domains are NOT hardcoded anymore — the panel decides',
 );
-assert.equal(decideAds({ parentSite: 'https://www.theogpiratebot.to/watch', requestHost: 'player.x' }, on).serve, false);
-assert.equal(decideAds({ parentSite: 'http://localhost:5173', requestHost: 'player.x' }, on).serve, false);
-assert.equal(decideAds({ parentSite: 'https://partner.example.com', requestHost: 'localhost:8787' }, on).serve, false);
-assert.equal(decideAds({ parentSite: '', requestHost: 'player.x' }, on).serve, false, 'no referrer, no ad');
-assert.equal(decideAds({ parentSite: 'https://partner.example.com', requestHost: 'player.x' }, { enabled: false, adFreeSites: [] }).serve, false);
+assert.equal(decideAds({ parentSite: 'https://www.theogpiratebot.to/watch', requestHost: 'player.x' }, on).serve, true);
+assert.equal(decideAds({ parentSite: 'http://localhost:5173', requestHost: 'player.x' }, on).serve, true, 'localhost parent gets ads — no carve-out');
+assert.equal(decideAds({ parentSite: '', requestHost: 'player.x' }, on).serve, true, 'no referrer still gets ads — everywhere');
+assert.equal(decideAds({ parentSite: 'https://partner.example.com', requestHost: 'player.x' }, { enabled: false, adFreeSites: [] }).serve, false, 'master switch off');
 assert.equal(
   decideAds({ parentSite: 'https://partner.example.com', requestHost: 'player.x' }, { enabled: true, adFreeSites: ['partner.example.com'] }).serve,
   false,
   'site marked ad-free in the panel',
 );
+delete process.env.ELFURA_POPUNDER_SRC;
+assert.equal(decideAds({ parentSite: 'https://partner.example.com', requestHost: 'player.x' }, on).serve, false, 'injectable src defaults off');
+
+// ── static snippet policy + strip ──────────────────────────────────────────
+assert.equal(staticAdsAllowed({ enabled: true, adFreeSites: [] }, ''), true, 'direct visits see the static tag');
+assert.equal(staticAdsAllowed({ enabled: true, adFreeSites: [] }, 'https://theogpiratebot.online/x'), true, 'brand sites are panel decisions, not code');
+assert.equal(staticAdsAllowed({ enabled: false, adFreeSites: [] }, 'https://partner.example.com'), false, 'master switch strips everywhere');
+assert.equal(staticAdsAllowed({ enabled: true, adFreeSites: ['partner.example.com'] }, 'https://partner.example.com/watch'), false, 'panel ad-free site gets stripped');
+assert.equal(staticAdsAllowed({ enabled: true, adFreeSites: ['partner.example.com'] }, 'https://other.example.com'), true, 'other sites unaffected');
+
+const marked = `<html><head>\n<!-- elfura-popunder --><script src="https://${LLVPN}"></script>\n<!-- /elfura-popunder -->\n<title>x</title></head></html>`;
+const stripped = stripPopunderTag(marked);
+assert.ok(!stripped.includes('elfura-popunder'), 'markers removed');
+assert.ok(!stripped.includes(LLVPN), 'tag removed');
+assert.ok(stripped.includes('<title>x</title>'), 'rest of the document survives');
+assert.equal(stripPopunderTag('<html><head></head></html>'), '<html><head></head></html>', 'unmarked html untouched');
 
 // ── persistence (admin panel writes) ───────────────────────────────────────
 const store = new AdSettingsStore(dir);
@@ -69,9 +83,7 @@ assert.deepEqual(new AdSettingsStore(dir).get().adFreeSites, []);
 reopened.setEnabled(false);
 assert.equal(new AdSettingsStore(dir).get().enabled, false);
 
-// ── injection: the tag lands in the embed document only ────────────────────
-// Start from a clean, ads-on state, then drive every switch through the admin
-// API the panel itself uses — that is the path an operator actually clicks.
+// ── serving: static tag everywhere, stripped only by the panel ─────────────
 new AdSettingsStore(dir).setEnabled(true);
 const { createBackendServer } = await import('../../dist/backend/index.js');
 const realFetch = globalThis.fetch;
@@ -79,9 +91,6 @@ const { server } = createBackendServer({ port: 0, host: '127.0.0.1' });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 
-// Behind a proxy the public host arrives as X-Forwarded-Host. Without it the
-// request host is 127.0.0.1 — which is exactly the "no ads while developing"
-// case, covered separately below.
 const get = (p, referer, publicHost = 'player.elfura.app') =>
   realFetch(`http://127.0.0.1:${port}${p}`, {
     headers: {
@@ -108,53 +117,64 @@ try {
 
   const initial = await (await admin('GET')).json();
   assert.equal(initial.enabled, true);
-  assert.deepEqual(initial.alwaysAdFree, ['theogpiratebot.online', 'theogpiratebot.to']);
-  assert.equal(initial.localhostExempt, true);
+  assert.ok(!('alwaysAdFree' in initial), 'no hardcoded always-free list in the API');
+  assert.ok(!('localhostExempt' in initial), 'no localhost exemption in the API');
+  assert.equal(initial.src, '', 'injectable tag defaults off');
 
+  const hasTag = (body) => body.includes(LLVPN) && body.includes(ZONE);
+  const countTag = (body) => body.split(LLVPN).length - 1;
+
+  // The static snippet ships with every page — embed AND landing.
   const partner = await (await get('/embed/movie/550', 'https://partner.example.com/watch')).text();
-  assert.ok(partner.includes('4xfreedom.com'), 'partner embed carries the pop-under tag');
-  assert.equal(partner.split('4xfreedom.com').length - 1, 1, 'exactly one ad tag');
-  assert.ok(/<script data-cfasync="false" src="https:\/\/4xfreedom\.com\/1\/[a-f0-9]+" async><\/script>/.test(partner));
+  assert.ok(hasTag(partner), 'partner embed carries the static pop-under');
+  assert.equal(countTag(partner), 1, 'exactly one ad tag');
+  assert.ok(!partner.includes('4xfreedom.com'), 'old provider is gone');
 
-  const brand = await (await get('/embed/movie/550', 'https://theogpiratebot.online/movie/550')).text();
-  assert.ok(!brand.includes('4xfreedom.com'), 'brand domain never carries ads');
-  const brandTo = await (await get('/embed/movie/550', 'https://www.theogpiratebot.to/watch')).text();
-  assert.ok(!brandTo.includes('4xfreedom.com'), 'second brand domain never carries ads');
-
-  const localReferer = await (await get('/embed/movie/550', 'http://localhost:3000/movie/550')).text();
-  assert.ok(!localReferer.includes('4xfreedom.com'), 'localhost referer is exempt');
+  const landing = await (await get('/', 'https://partner.example.com/watch')).text();
+  assert.ok(hasTag(landing), 'landing pages carry the tag too — ads everywhere');
 
   const noReferer = await (await get('/embed/movie/550')).text();
-  assert.ok(!noReferer.includes('4xfreedom.com'), 'unattributed embed carries no ads');
+  assert.ok(hasTag(noReferer), 'no referrer still gets ads');
 
-  // Panel switch: mark the partner site ad-free, next load is clean.
+  const brand = await (await get('/embed/movie/550', 'https://theogpiratebot.online/movie/550')).text();
+  assert.ok(hasTag(brand), 'brand domain gets ads until the operator marks it ad-free');
+
+  const localReferer = await (await get('/embed/movie/550', 'http://localhost:3000/movie/550')).text();
+  assert.ok(hasTag(localReferer), 'localhost referer gets ads — no carve-out');
+
+  const devBox = await (await get('/embed/movie/550', 'https://partner.example.com/watch', '')).text();
+  assert.ok(hasTag(devBox), 'loopback request host gets ads — no carve-out');
+
+  // Panel: mark the partner site ad-free → embed and landing both stripped.
   assert.equal((await admin('POST', { site: 'https://partner.example.com/watch', adFree: true })).status, 200);
   const afterSwitch = await (await get('/embed/movie/550', 'https://partner.example.com/watch')).text();
-  assert.ok(!afterSwitch.includes('4xfreedom.com'), 'site marked ad-free gets no tag');
+  assert.ok(!hasTag(afterSwitch), 'panel ad-free site gets no tag');
+  const landingAfter = await (await get('/', 'https://partner.example.com/watch')).text();
+  assert.ok(!hasTag(landingAfter), 'panel ad-free site gets no tag on landing either');
 
   // And back on again.
   await admin('POST', { site: 'partner.example.com', adFree: false });
   const backOn = await (await get('/embed/movie/550', 'https://partner.example.com/watch')).text();
-  assert.ok(backOn.includes('4xfreedom.com'), 'removing the exemption restores ads');
+  assert.ok(hasTag(backOn), 'removing the exemption restores ads');
 
   // Global switch wins over everything.
   await admin('POST', { enabled: false });
   const globallyOff = await (await get('/embed/movie/550', 'https://partner.example.com/watch')).text();
-  assert.ok(!globallyOff.includes('4xfreedom.com'), 'global switch off means no ads anywhere');
+  assert.ok(!hasTag(globallyOff), 'global switch off means no ads anywhere');
+  const landingOff = await (await get('/', 'https://partner.example.com/watch')).text();
+  assert.ok(!hasTag(landingOff), 'global switch off strips landing too');
   await admin('POST', { enabled: true });
 
-  // Other surfaces stay clean: the website is not the player.
-  const landing = await (await get('/', 'https://partner.example.com/watch')).text();
-  assert.ok(!landing.includes('4xfreedom.com'), 'the website itself never carries the ad script');
+  // The optional injectable path still works when the operator sets a URL.
+  process.env.ELFURA_POPUNDER_SRC = 'https://network.test/tag.js';
+  const injected = await (await get('/embed/movie/550', 'https://partner.example.com/watch')).text();
+  assert.ok(injected.includes('network.test/tag.js'), 'env-configured tag injects into embeds');
+  assert.ok(injected.includes(LLVPN), 'static tag coexists');
+  delete process.env.ELFURA_POPUNDER_SRC;
 
-  // Same embed, no proxy header: the request host is 127.0.0.1, so no ads.
-  const devBox = await (await get('/embed/movie/550', 'https://partner.example.com/watch', '')).text();
-  assert.ok(!devBox.includes('4xfreedom.com'), 'a loopback request host is always exempt');
-
-  console.log('✓ pop-under ads: embed only, per-site ad-free switch, localhost and brand domains exempt');
+  console.log('✓ pop-under ads: panel-only policy, static tag everywhere, no hardcoded exemptions');
 } finally {
   globalThis.fetch = realFetch;
   server.close();
   fs.rmSync(dir, { recursive: true, force: true });
-  assert.ok(ALWAYS_AD_FREE.length === 2);
 }

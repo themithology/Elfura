@@ -24,7 +24,7 @@ import {
 } from './config.js';
 import { RoxyStore, siteOrigin } from './roxy-store.js';
 import { createClusterStateClient } from './cluster-state.js';
-import { ALWAYS_AD_FREE, AdSettingsStore, decideAds, popunderSrc, popunderTag } from './ads.js';
+import { AdSettingsStore, decideAds, popunderSrc, popunderTag, staticAdsAllowed, stripPopunderTag } from './ads.js';
 import { ROXY_PAGE } from './roxy-page.js';
 import { roxySourceWebsites, requestSourceWebsite } from './roxy-source-requests.js';
 import { collectDiagnostics, readBuildInfo } from './diagnostics.js';
@@ -439,8 +439,6 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         reply(200, {
           ...(await ads.get()),
           src: popunderSrc(),
-          alwaysAdFree: ALWAYS_AD_FREE,
-          localhostExempt: true,
           sitesSeen: (await roxy.snapshot()).sites.map((row) => row.key).filter((key) => key && key !== '(direct / unknown)'),
         });
         return;
@@ -1173,11 +1171,16 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
     if (method === 'GET' || method === 'HEAD') {
       const cleanPath = pathname.replace(/\/+$/, '') || '/';
       if (['/', '/demo', '/docs', '/status', '/landing.html'].includes(cleanPath)) {
-        const html = await getLandingTemplate();
-        if (!html) {
+        const template = await getLandingTemplate();
+        if (!template) {
           sendJson(res, 503, { ok: false, error: 'landing dist not built yet — run `npm run build` first' });
           return;
         }
+        // The static pop-under ships in the document; the panel decides whose
+        // requests get it stripped (master switch + ad-free site list).
+        const html = staticAdsAllowed(await ads.get(), siteOrigin(req.headers.referer))
+          ? template
+          : stripPopunderTag(template);
         const buf = Buffer.from(html, 'utf8');
         setCloudflareCache(res, 'no-store');
         res.writeHead(200, {
@@ -1195,14 +1198,16 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       if (embedMatch) {
         const parentSite = siteOrigin(req.headers.referer);
         if (await roxy.isBanned(parentSite)) { sendJson(res, 403, {ok:false,error:'Embedding site is banned'}); return; }
-        const tpl = await getEmbedTemplate();
-        if (!tpl) {
+        const tplRaw = await getEmbedTemplate();
+        if (!tplRaw) {
           sendJson(res, 503, {
             ok: false,
             error: 'player dist not built yet — run `npm run build` first',
           });
           return;
         }
+        // Static pop-under: the panel decides whose embed gets it stripped.
+        const tpl = staticAdsAllowed(await ads.get(), parentSite) ? tplRaw : stripPopunderTag(tplRaw);
 
         const qAnilistRaw = url.searchParams.get('anilist')?.trim() || url.searchParams.get('anilistId')?.trim() || '';
         if (qAnilistRaw && (!/^\d{1,10}$/.test(qAnilistRaw) || Number(qAnilistRaw) < 1)) {
@@ -1249,8 +1254,8 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
 
         // Escape `<` inside JSON to prevent script breakout
         const safeJson = JSON.stringify(bootData).replace(/</g, '\\u003c');
-        // Ads: embed player only. The decision uses the referring site, the
-        // request host, the admin switches and the always-free brand domains.
+        // Optional injectable tag for embeds (ELFURA_POPUNDER_SRC, default
+        // off). The live static snippet is governed by the panel strip above.
         const adDecision = decideAds(
           { parentSite, requestHost: String(req.headers['x-forwarded-host'] || req.headers.host || '') },
           await ads.get(),
