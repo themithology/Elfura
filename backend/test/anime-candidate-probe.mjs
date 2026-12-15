@@ -55,6 +55,43 @@ const timeoutFetch = (url, ms = 12000, opts = {}) => {
   return fetch(url, { ...opts, signal: c.signal }).finally(() => clearTimeout(t));
 };
 
+function contextsAround(text, keys, max = 4, span = 200) {
+  const out = [];
+  const lower = text.toLowerCase();
+  for (const k of keys) {
+    if (out.length >= max) break;
+    const i = lower.indexOf(k.toLowerCase());
+    if (i < 0) continue;
+    out.push(text.slice(Math.max(0, i - span), i + span).replace(/\s+/g, ' ').trim());
+  }
+  return out;
+}
+
+// Where does the player JS get its sources? Pull first-party player scripts
+// and report API paths + m3u8/token construction context from them.
+async function scriptRecon(pageUrl, html) {
+  const origin = new URL(pageUrl).origin;
+  const srcs = [...html.matchAll(/<script[^>]+src=["'](\/[^"']{2,120}\.js)["']/gi)]
+    .map((m) => new URL(m[1], origin).href)
+    .filter((u) => /player|engine|source|config|embed|video/i.test(u));
+  const findings = { paths: [], contexts: [], scripts: [] };
+  for (const url of [...new Set(srcs)].slice(0, 2)) {
+    try {
+      const r = await timeoutFetch(url, 9000, { headers: { 'User-Agent': UA, Referer: pageUrl } });
+      if (!r.ok) continue;
+      const js = await r.text();
+      if (!js || js.length > 400000) continue;
+      findings.scripts.push(new URL(url).pathname);
+      for (const m of js.matchAll(/["'`](\/api\/[a-z0-9/_-]{2,80})["'`]/gi)) findings.paths.push(m[1]);
+      findings.contexts.push(...contextsAround(js, ['m3u8', 'token', 'getSources', 'playlistUrl'], 3, 190));
+      if (findings.paths.length >= 4 && findings.contexts.length >= 3) break;
+    } catch { /* next */ }
+  }
+  findings.paths = [...new Set(findings.paths)].slice(0, 5);
+  findings.contexts = [...new Set(findings.contexts)].slice(0, 5);
+  return findings;
+}
+
 async function mapToAnilist(tmdbId) {
   try {
     const r = await timeoutFetch(`${ANIZIP}?themoviedb_id=${encodeURIComponent(tmdbId)}`, 8000, {
@@ -175,6 +212,8 @@ async function loadLane(pageUrl) {
       `sora:${(text.match(/sora/gi) || []).length}`,
     ];
     anatomy.scripts = [...text.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map(m => m[1]).slice(0, 6);
+    anatomy.contexts = contextsAround(text, ['m3u8', 'token', 'sources:', 'playlist'], 4);
+    try { anatomy.js = await scriptRecon(pageUrl, text); } catch { anatomy.js = null; }
   }
   if (!media.length) return { ok: false, status, reason: text ? 'no-media' : 'empty', mediaCount: 0, anatomy };
   // Decode one base64 stream payload for diagnostics and as an extra route.
