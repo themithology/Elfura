@@ -156,21 +156,27 @@ const main = async () => {
     }
   }
 
-  const text = JSON.stringify(report);
-  console.log('::notice title=RiveStreamSurface::' + (text.length > 70000 ? text.slice(0, 70000) + '…TRUNC' : text));
-
-  // compact human summary
-  const lines = ['## RiveStream surface probe', '', `**Discovered providers:** ${report.providers.list.join(', ')}`, ''];
-  lines.push('| backend | movie rows (kept/total) | TV rows (kept/total) | hosts | languages | drops |');
-  lines.push('|---|---|---|---|---|---|');
+  // Annotations are capped ~4KB each: emit one per provider + a table + meta,
+  // so the annotations API (the only readable channel here — logs are on a
+  // blocked Azure host) carries the full dataset.
+  const clip = (s, n = 3600) => (s.length > n ? s.slice(0, n) + '…TRUNC' : s);
+  for (const [p, e] of Object.entries(report.perProvider)) {
+    console.log(`::notice title=Rive/${p}::` + clip(JSON.stringify(e)));
+  }
+  const lines = [`Discovered providers (${report.providers.list.length}): ${report.providers.list.join(', ')}`, ''];
+  lines.push('| backend | movie kept/total | TV kept/total | drops(movie) | hosts | langs | sources |');
+  lines.push('|---|---|---|---|---|---|---|');
   for (const [p, e] of Object.entries(report.perProvider)) {
     const m = e.movie, t = e.tv;
     const fmt = (x) => (x.rows ? `${x.kept}/${x.rows}` : `–(${x.error || x.status})`);
-    lines.push(`| ${p} | ${fmt(m)} | ${fmt(t)} | ${(m.hosts || []).slice(0, 4).join(' ') || '-'} | ${(m.langs || []).slice(0, 5).join(' ') || '-'} | ${JSON.stringify(m.dropWhy || {})} |`);
+    lines.push(`| ${p} | ${fmt(m)} | ${fmt(t)} | ${JSON.stringify(m.dropWhy || {})} | ${(m.hosts || []).slice(0, 3).join(' ') || '-'} | ${(m.langs || []).slice(0, 4).join(' ') || '-'} | ${(m.sources || []).slice(0, 2).join(' ') || '-'} |`);
   }
-  lines.push('', '### Sniffs of dropped-but-playable HLS rows');
-  for (const s of report.sniffs) lines.push(`- ${s.provider} @ ${s.host} (${s.why}) → **${s.kind}** status=${s.status}`);
-  const sum = lines.join('\n');
+  lines.push('', 'Sniffs (dropped-but-playable HLS):');
+  for (const s of report.sniffs) lines.push(`- ${s.provider} @ ${s.host} (${s.why}) -> ${s.kind} status=${s.status}`);
+  console.log('::notice title=RiveTable::' + clip(lines.join('\n'), 6500));
+  console.log('::notice title=RiveMeta::' + clip(JSON.stringify({ providers: report.providers, sniffs: report.sniffs, fetchedAt: report.fetchedAt }), 3000));
+
+  const sum = '## RiveStream surface probe\n\n' + lines.join('\n');
   console.log('--- summary ---');
   console.log(sum);
   const sm = process.env.GITHUB_STEP_SUMMARY;
