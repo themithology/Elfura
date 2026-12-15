@@ -48,6 +48,10 @@ try {
     const file=path.basename(new URL(route.request().url()).pathname);
     return route.fulfill({status:200,contentType:file.endsWith('.m3u8')?'application/vnd.apple.mpegurl':'video/mp2t',body:file.endsWith('.m3u8')?playlist:readFileSync(path.join(tmp,file))});
   });
+  // The embed page carries the static llvpn popunder snippet; CI runners have
+  // real internet and would execute it (breaking navigation/fullscreen flows),
+  // while sandboxes block it instantly — stub it so both environments match.
+  await page.route('https://llvpn.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
   await page.goto(base+'/host-episode-test',{waitUntil:'domcontentloaded'});
   frame=page.frames().find(f=>f!==page.mainFrame());assert(frame,'iframe did not attach');
   step='initial playback';
