@@ -72,8 +72,9 @@ function makePlayer() {
   const { player } = makePlayer();
   player.shell.dataset.buffering = 'true';
   player.attemptPulseAt = 0; // no recent bytes
+  player.stallWatchdogMs = 600; // test seam
   player.armStallWatchdog();
-  await sleep(10_800); // playbackTimeouts().startup = 10 s
+  await sleep(750);
   assert.equal(player.failoverCalls, 1, 'a stalled, byte-silent player failovers instead of spinning forever');
   assert.equal(player.stallWatchdogTimer, null, 'timer consumed');
 }
@@ -86,7 +87,8 @@ function makePlayer() {
   player.shell.dataset.buffering = 'false';
   player.clearStallWatchdog();
   player.stallWatchdogDeadline = 0;
-  await sleep(10_800);
+  player.stallWatchdogMs = 600;
+  await sleep(750);
   assert.equal(player.failoverCalls, 0, 'a recovered stall never failovers');
 }
 
@@ -96,16 +98,17 @@ function makePlayer() {
   player.shell.dataset.buffering = 'true';
   // Simulate a genuinely trickling lane: bytes keep arriving (fragment loads
   // refresh attemptPulseAt in the real player).
-  const trickle = setInterval(() => { player.attemptPulseAt = Date.now(); }, 2_000);
+  const trickle = setInterval(() => { player.attemptPulseAt = Date.now(); }, 100);
   player.attemptPulseAt = Date.now();
+  player.stallWatchdogMs = 600;
   player.armStallWatchdog();
-  await sleep(10_800);
+  await sleep(750);
   assert.equal(player.failoverCalls, 0, 'a trickling lane is not condemned while bytes keep moving');
   // The lane goes fully silent: stale pulse, deadline spent.
   clearInterval(trickle);
   player.attemptPulseAt = Date.now() - 9_000;
   player.stallWatchdogDeadline = Date.now() - 1;
-  await sleep(10_800);
+  await sleep(750);
   assert.equal(player.failoverCalls, 1, 'once the pulse goes silent, failover takes over');
 }
 
@@ -115,8 +118,9 @@ function makePlayer() {
   video.paused = true;
   player.shell.dataset.buffering = 'true';
   player.attemptPulseAt = 0;
+  player.stallWatchdogMs = 600;
   player.armStallWatchdog();
-  await sleep(10_800);
+  await sleep(750);
   assert.equal(player.failoverCalls, 0, 'pause mid-stall keeps the budget, never switches under the viewer');
   player.clearStallWatchdog();
   player.stallWatchdogDeadline = 0;

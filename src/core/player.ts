@@ -715,6 +715,8 @@ export class ElfuraPlayer {
   private startupWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private stallWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private stallWatchdogDeadline = 0;
+  /** Test seam: 0 = derive from playbackTimeouts (25 s floor, 2× startup). */
+  private stallWatchdogMs = 0;
   private resolveGeneration = 0;
   /** Invalidates stale seek restores, probes and prewarms across episodes. */
   private episodeGeneration = 0;
@@ -5027,12 +5029,22 @@ export class ElfuraPlayer {
    * condemned, but only inside a hard 45 s deadline per buffering episode:
    * slow is not dead, stuck is not forever.
    */
+  private stallWatchdogInterval(): number {
+    // Recovery, not a join race: deliberately MORE patient than the startup
+    // watchdog so a slow-but-healthy post-loadeddata join (cold CI runners,
+    // slow relays) is never condemned — only a genuinely wedged lane, silent
+    // for 25 s+ (30 s on slow-manifest traits), reaches failover. Infinite
+    // buffering becomes bounded (one interval + the 45 s episode cap).
+    return this.stallWatchdogMs ||
+      Math.max(25_000, playbackTimeouts(this.currentSource?.traits).startup * 2);
+  }
+
   private armStallWatchdog(): void {
     this.clearStallWatchdog();
     if (this.destroyed) return;
     if (!this.stallWatchdogDeadline) this.stallWatchdogDeadline = Date.now() + 45_000;
     const seq = this.engineLoadSeq;
-    const timeout = playbackTimeouts(this.currentSource?.traits).startup;
+    const timeout = this.stallWatchdogInterval();
     this.stallWatchdogTimer = setTimeout(() => {
       this.stallWatchdogTimer = null;
       // A newer engine load owns recovery; its own `waiting` arms a fresh one.
