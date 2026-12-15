@@ -51,15 +51,15 @@ jobs:
           echo "== verdicts =="
           FAIL=0
           if tr -d '\r' < /tmp/a.hdr | grep -qi 'x-elfura-guard: no-sec-fetch'; then
-            echo "A: gate ACTIVE on app-like requests (expected for the new build)"
+            echo "::notice::A: gate ACTIVE on app-like requests (build >= 0ead7f0)"
           else
-            echo "A: no guard header — old build deployed, or gate disabled via env"
+            echo "::notice::A: no guard header — build predates the meme gate, or gate disabled via env"
           fi
           if tr -d '\r' < /tmp/b.hdr | grep -qi 'x-elfura-guard'; then
-            echo "B: BLOCKED despite real-browser headers -> a proxy in front strips Sec-Fetch-*, or wrong build. THIS breaks the player."
+            echo "::error::B: BLOCKED despite real-browser headers -> proxy strips Sec-Fetch-* or wrong build. THIS breaks the player."
             FAIL=1
           else
-            echo "B: browser-shaped request PASSED the gate (reached ticket logic) — the player path is intact server-side"
+            echo "::notice::B: browser-shaped request PASSED the gate (reached ticket logic) — player path intact server-side"
           fi
           if tr -d '\r' < /tmp/c.hdr | grep -qi 'x-elfura-guard: cross-site'; then
             echo "C: cross-site blocked (expected)"
