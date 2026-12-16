@@ -31,7 +31,7 @@ assert.match(landingScript, /isQualifiedSource2 = id === 'source-2'/,
 for (const auditPath of ['../../backend/test/live-sources.mjs', '../../backend/test/live-site-probe.mjs']) {
   const auditSource = fs.readFileSync(new URL(auditPath, import.meta.url), 'utf8');
   assert.match(auditSource,
-    /const QUALIFIED_SOURCE_IDS = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'\]/,
+    /const QUALIFIED_SOURCE_IDS = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'\]/,
     `${auditPath} must include every qualified source in its default coverage`);
 }
 

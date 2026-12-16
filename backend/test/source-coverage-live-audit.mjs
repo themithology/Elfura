@@ -26,7 +26,7 @@ import {
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
-const SOURCE_IDS = ['source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const SOURCE_IDS = ['source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'];
 const BROWSER_TIMEOUT_MS = 30_000;
 const RESOLVE_TIMEOUT_MS = 45_000;
 const MAX_MAPPING_BYTES = 12 * 1024 * 1024;
