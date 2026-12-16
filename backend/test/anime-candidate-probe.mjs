@@ -328,15 +328,18 @@ async function loadLane(pageUrl) {
     if (measured?.real) break;
   }
   const reallyOk = Boolean(measured?.real);
+  // Keep diagnostics on the anatomy object so anatomyMisses spreads them.
+  if (tokenCtx) anatomy.tokenCtx = tokenCtx;
+  if (anatomyExtra) anatomy.anatomyExtra = anatomyExtra;
+  if (embedCookie) anatomy.embedCookie = embedCookie.slice(0, 200);
   return {
     ok: reallyOk,
     status,
     via,
     mediaCount: media.length,
+    ...(Object.keys(anatomy).length ? { anatomy } : {}),
     ...(payloadInfo ? { payload: payloadInfo } : {}),
     ...(payloadInfoNote ? { extractedVia: payloadInfoNote } : {}),
-    ...(anatomyExtra ? { anatomyExtra } : {}),
-    ...(tokenCtx ? { tokenCtx } : {}),
     bytes: measured?.bytes ?? 0,
     httpStatus: measured?.status ?? 0,
     kind: measured?.kind ?? 'none',
