@@ -1163,8 +1163,8 @@ async function runFocusedCase(sourceId, sample) {
         type: 'browser-playback-not-relayed',
         sample: sample.key,
         sourceId,
-        primarySourceId: row.browser.option?.sourceId ?? null,
-        primaryOptionId: row.browser.option?.id ?? null,
+        primarySourceId: row.browser.primarySourceId ?? row.browser.option?.sourceId ?? null,
+        primaryOptionId: row.browser.primaryOptionId ?? null,
         initialOptionId: row.browser.optionId ?? null,
         selectedOptionLoaded: row.browser.selectedOptionLoaded === true,
         currentSourceRelayed: row.browser.currentSourceRelayed === true,
@@ -1357,6 +1357,8 @@ async function playOptions(sample, result, options, combined, selectedOption = n
       playbackThroughRelay,
       targetRelayResponseStatus: targetRelayStatus,
       relayMediaResponses,
+      primarySourceId: primary?.sourceId ?? null,
+      primaryOptionId: primary?.id ?? null,
       elapsedMs: Date.now() - startedAt,
       ...(safeInitial || {}),
       stage: /TimeoutError|audit-deadline/.test(error?.name || error?.message || '') ? 'timeout' : 'browser-error',
@@ -1475,7 +1477,7 @@ async function resolveCombined(sample) {
     const optionLabel = String(targetOptions.find(option => option.sourceId === id)?.label || '').split('·')[0].trim();
     return optionLabel || `Source ${id.split('-')[1]}`;
   });
-  const browserResult = await playOptions(sample, result, targetOptions, true, targetOptions[0]);
+  const browserResult = await playOptions(sample, result, targetOptions, true, result?.primary ?? targetOptions[0]);
   const groupButtons = browserResult.sourceButtons || [];
   const buttonsApplicable = distinctIds.length > 1;
   const visibleGroups = buttonsApplicable ? expectedLabels.filter(label => groupButtons.includes(label)) : [];
@@ -1505,8 +1507,8 @@ async function resolveCombined(sample) {
       type: 'browser-playback-not-relayed',
       sample: sample.key,
       sourceId: browserResult.sourceId || null,
-      primarySourceId: browserResult.option?.sourceId ?? null,
-      primaryOptionId: browserResult.option?.id ?? null,
+      primarySourceId: browserResult.primarySourceId ?? browserResult.option?.sourceId ?? null,
+      primaryOptionId: browserResult.primaryOptionId ?? null,
       initialOptionId: browserResult.optionId ?? null,
       selectedOptionLoaded: browserResult.selectedOptionLoaded === true,
       currentSourceRelayed: browserResult.currentSourceRelayed === true,
