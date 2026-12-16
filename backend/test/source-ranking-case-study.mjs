@@ -77,6 +77,7 @@ try {
     args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
   });
   page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   const media = type === 'tv' ? `tv/${id}/1/1` : `movie/${id}`;
   await page.goto(`${base}/embed/${media}?autoplay=1&muted=1`, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForFunction(() => window.__elfura?.player, null, { timeout: 15000 });

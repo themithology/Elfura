@@ -1434,6 +1434,7 @@ async function runBrowserPlayback({ browser, base, option, meta, sample, caseKey
   let page;
   try {
     page = await browser.newPage({
+    await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
       viewport: { width: 1280, height: 720 },
       userAgent: USER_AGENT,
       acceptDownloads: false,

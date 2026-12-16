@@ -6,6 +6,7 @@ const bundle=readdirSync('dist/assets').find(f=>/^embed-.*\.js$/.test(f));if(!bu
 const body=readFileSync(`dist/assets/${bundle}`);
 const browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
 const page=await browser.newPage({viewport:{width:393,height:873},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});
+await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
 const started=Date.now(),events=[],pending=new Map();
 page.on('request',r=>{try{const u=new URL(r.url());if(u.pathname.includes('/api/v1/stream')||['media','xhr','fetch'].includes(r.resourceType())&&u.hostname!=='embed.theogpiratebot.online')pending.set(r,{stage:u.pathname.includes('/api/v1/stream')?'relay':'external',start:Date.now()-started});}catch{}});
 page.on('response',r=>{const p=pending.get(r.request());if(p)events.push({...p,done:Date.now()-started,status:r.status(),ct:(r.headers()['content-type']||'').split(';')[0]});});

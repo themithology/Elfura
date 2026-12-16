@@ -11,9 +11,11 @@ const {server}=createBackendServer();await new Promise(r=>server.listen(0,'127.0
 let browser; let step='launch'; const debug=[];
 try {
  browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:chromiumBinary.args.filter(x=>x!=='--disable-web-security')});const page=await browser.newPage();page.on('pageerror',e=>debug.push('pageerror:'+e.message));page.on('request',r=>{if(r.url().includes('/roxy/api/login'))debug.push('origin:'+(r.headers().origin||'missing'))});page.on('response',r=>{if(r.url().includes('/roxy/api/'))debug.push(new URL(r.url()).pathname+':'+r.status())});
+ await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
  step='login'; await page.goto(base+'/roxy');await page.fill('#password','roxy-browser-test');await page.click('#loginForm button');await page.waitForSelector('#dashboard:not(.hidden)');
  assert.equal(await page.locator('#watching').textContent(),'0');assert.equal(await page.locator('#chart .bar').count(),72);
  step='telemetry'; const embed=await browser.newPage();await embed.goto(base+'/embed/movie/872585',{referer:'https://example.com/'});await embed.waitForFunction(()=>!!window.__elfura?.player?.video);await embed.evaluate(()=>window.__elfura.player.video.dispatchEvent(new Event('playing')));
+ await embed.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
  await page.click('#refresh');await page.waitForFunction(()=>document.querySelector('#plays')?.textContent==='1');assert.equal(await page.locator('#watching').textContent(),'1');assert.match(await page.locator('#sites').innerText(),/example.com/);
  step='ban'; page.on('dialog',d=>d.accept());await page.locator('#sites button').click();await page.waitForFunction(()=>document.querySelector('#sites button')?.textContent==='Unban');
  step='clear'; await page.click('#clear');await page.waitForFunction(()=>document.querySelector('#plays')?.textContent==='0');assert.match(await page.locator('#banned').innerText(),/example.com/);

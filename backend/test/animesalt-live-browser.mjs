@@ -141,6 +141,7 @@ try {
     args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
   });
   page = await browser.newPage();
+  await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   page.setDefaultTimeout(30_000);
 
   for (const sample of samples) {

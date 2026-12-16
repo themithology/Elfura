@@ -42,6 +42,7 @@ try {
  // Reuse one page: closing a page/context can terminate the single-process
  // Chromium binary on Actions and invalidate the remaining samples.
  const page=await browser.newPage();
+ await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
  // Capture only structural playlist properties; never print body, URLs, or tickets.
  let playlists=[];
  page.on('response', async response=>{try{

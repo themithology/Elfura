@@ -94,6 +94,7 @@ try {
     args: [...chromiumArgs, '--autoplay-policy=no-user-gesture-required'],
   });
   page = await browser.newPage();
+  await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   await page.goto(`${base}/embed/tv/93405/1/1?source=source-3`, {
     waitUntil: 'domcontentloaded',
     timeout: 30_000,
