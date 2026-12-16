@@ -1,5 +1,9 @@
 name: Zip differential vs production
 on:
+  push:
+    paths:
+      - 'backend/test/zip-differential.mjs'
+      - '.github/workflows/zip-differential.yml'
   workflow_dispatch:
     inputs:
       zip_ref:
@@ -18,6 +22,16 @@ jobs:
   diff:
     runs-on: ubuntu-latest
     timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {zip_ref: '7994e05', ad_mode: stub}   # control: known-good era
+          - {zip_ref: '1ac9e0b', ad_mode: stub}   # av/sub-sync + storm fix
+          - {zip_ref: '8759c46', ad_mode: stub}   # Hindi storm fix
+          - {zip_ref: 'c9fdfc5', ad_mode: stub}   # progress-aware notice
+          - {zip_ref: 'b6ce6dc', ad_mode: stub}   # ad swap
+          - {zip_ref: 'b6ce6dc', ad_mode: real}   # ad swap with the REAL tag
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,5 +41,5 @@ jobs:
       - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
       - run: node backend/test/zip-differential.mjs
         env:
-          ZIP_REF: ${{ inputs.zip_ref }}
-          AD_MODE: ${{ inputs.ad_mode }}
+          ZIP_REF: ${{ matrix.zip_ref }}
+          AD_MODE: ${{ matrix.ad_mode }}
