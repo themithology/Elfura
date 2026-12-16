@@ -462,6 +462,8 @@ async function loadLane(pageUrl) {
     // The player config block around initialSources holds this family's nonce field.
     anatomy.cfg = contextsAround(text, ['initialSources'], 1, 900);
     anatomy.decCtx = contextsAround(text, ['ciphertext', 'subtle', 'importKey', 'parseSourcePayload'], 3, 420);
+    const pspIdx = text.indexOf('function parseSourcePayload');
+    if (pspIdx >= 0) anatomy.psp = text.slice(pspIdx, pspIdx + 2800).replace(/\s+/g, ' ').trim();
     anatomy.metas = [...new Set([...text.matchAll(/<meta[^>]+name=["']([^"']+)["']/gi)].map((m) => m[1]))].slice(0, 14);
     anatomy.globals = [...new Set([...text.matchAll(/(?:window\.|var\s+)([A-Za-z_$][\w$]{2,24})\s*=/g)].map((m) => m[1]))].slice(0, 18);
     try { anatomy.js = await scriptRecon(pageUrl, text); } catch { anatomy.js = null; }
@@ -608,7 +610,10 @@ const main = async () => {
   }
   const cut = (v, n) => (typeof v === 'string' ? v.slice(0, n) : v);
   const cutArr = (v, n, m) => (Array.isArray(v) ? v.slice(0, n).map((t) => cut(t, m)) : v);
-  const trimA = (a) => ({
+  const trimA = (a) => a.psp ? ({
+    title: a.title, lane: a.lane, lang: a.lang, psp: cut(a.psp, 3550),
+    ...(a.anatomyExtra ? { anatomyExtra: a.anatomyExtra } : {}),
+  }) : ({
     title: a.title, lane: a.lane, lang: a.lang, pageUrl: cut(a.pageUrl, 130), pageLen: a.pageLen,
     ...(a.body ? { body: cut(a.body, 140) } : {}), ...(a.sample ? { sample: cut(a.sample, 140) } : {}),
     ...(a.pageStatus ? { pageStatus: a.pageStatus } : {}),
