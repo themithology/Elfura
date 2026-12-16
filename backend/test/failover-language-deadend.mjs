@@ -331,6 +331,98 @@ try {
     console.log('✓ T4 measured adaptive failover outranks a fixed Hindi lane without a language gauntlet');
   }
 
+  // T5: after a dead-end, an AUTOMATIC re-application of the preference
+  // (boot re-apply, track discovery, late evidence) must not re-enter the
+  // gauntlet or resurrect failed lanes — that restart loop was the
+  // "switching through sources for minutes at 00:00" storm on Hindi.
+  {
+    const { player, env, video, restore } = makePlayer();
+    try {
+      player.failover(); // gauntlet dead-ends once, English fallback restored
+      await settle();
+      assert.equal(player.languageSearchDeadended, true, 'precondition: breaker armed');
+      const failedBefore = player.failedSourceIds.size;
+      const srcBefore = video._src;
+      const currentBefore = player.currentSource?.id;
+
+      const applied = await player.setInitialAudioPreference('hi');
+      await settle();
+
+      assert.equal(applied, false, 'the automatic application finds nothing new to switch to');
+      assert.equal(player.languageSearchDeadended, true,
+        'automatic dispatch never re-arms the dead-end breaker');
+      assert.equal(player.failedSourceIds.size, failedBefore,
+        'automatic dispatch never resurrects failed lanes');
+      assert.equal(video._src, srcBefore, 'no background source switch happened');
+      assert.equal(player.currentSource?.id, currentBefore, 'the fallback keeps playing');
+      assert.ok(!env.events.some((e) => e.event === 'audio:searching'),
+        'no new language search was announced');
+    } finally {
+      try { player.destroy(); } catch { /* best effort */ }
+      restore();
+    }
+    console.log('✓ T5 automatic preference re-application cannot restart the gauntlet after a dead-end');
+  }
+
+  // T6: the viewer's explicit request after a dead-end is still a fresh
+  // attempt — it re-probes (clearing failure marks) and dead-ends cleanly.
+  {
+    const { player, env, restore } = makePlayer();
+    try {
+      player.failover();
+      await settle();
+      assert.equal(player.languageSearchDeadended, true, 'precondition: breaker armed');
+
+      const failedBefore = player.failedSourceIds.size;
+      await player.setAudio('hi'); // viewer taps Hindi again
+      await settle();
+
+      assert.ok(env.events.some((e) => e.event === 'audio:searching'),
+        'an explicit request re-runs the language search despite the dead-end breaker');
+      assert.ok(player.failedSourceIds.size <= failedBefore,
+        'the explicit request starts from a clean failure set (fresh attempt)');
+    } finally {
+      try { player.destroy(); } catch { /* best effort */ }
+      restore();
+    }
+    console.log('✓ T6 an explicit Hindi request after a dead-end re-probes as a fresh attempt and dead-ends cleanly');
+  }
+
+  // T7: four consecutive failovers without a single started stream take the
+  // recovery/terminal path instead of walking the whole padded source list
+  // (the minute-scale hopping at 00:00).
+  {
+    const { player, env, searches, restore } = makePlayer(false);
+    try {
+      // Pad the list so the plain chain would happily keep walking past four.
+      for (let i = 0; i < 4; i++) {
+        player.sources.push({ ...enLane, id: `pad-en-${i}`, fingerprint: `fp-pad-${i}` });
+      }
+      player.languageSearchDeadended = true; // gauntlet already spent
+      player.hasStartedPlayback = false;
+      let recovered = 0;
+      player.recoverExhaustedSources = () => { recovered += 1; };
+
+      for (let i = 0; i < 3; i++) {
+        player.failover();
+        await settle();
+      }
+      assert.equal(recovered, 0, 'three dead joins stay inside the plain chain');
+      const switches = env.events.filter((e) => e.event === 'server:switch').length;
+      assert.ok(switches >= 3, `the chain was actually walking lanes (switches=${switches})`);
+
+      player.failover();
+      await settle();
+      assert.equal(recovered, 1,
+        'four consecutive never-started failovers take the recovery/terminal path');
+      assert.equal(searches(), 0, 'the cap never re-runs the language gauntlet');
+    } finally {
+      try { player.destroy(); } catch { /* best effort */ }
+      restore();
+    }
+    console.log('✓ T7 a never-started storm is bounded: four dead joins, then recovery instead of endless hopping');
+  }
+
   console.log('Failover language dead-end: all regressions pass.');
 } finally {
   /* globals restored in each block */

@@ -729,6 +729,8 @@ export class ElfuraPlayer {
   private subSyncStorage: SubSyncStorage | null = null;
   /** Test seam: 0 = derive from playbackTimeouts (25 s floor, 2× startup). */
   private stallWatchdogMs = 0;
+  /** Test seam: 0 = derive from playbackTimeouts(...).startup. */
+  private startupWatchdogMs = 0;
   /** Epoch ms of the last `playing` — 0 until this player has ever played. */
   private lastPlayingAt = 0;
   private resolveGeneration = 0;
@@ -737,6 +739,8 @@ export class ElfuraPlayer {
   private resolveAbort: AbortController | null = null;
   private exhaustedRecoveryAttempted = false;
   private exhaustedRecoveryInFlight = false;
+  /** Consecutive failovers since a stream last started — bounds dead-title storms. */
+  private noStartFailoverStreak = 0;
   private codecSupportCache = new Map<string, boolean>();
   private nativeVideoFullscreen = false;
   private destroyed = false;
@@ -956,6 +960,7 @@ export class ElfuraPlayer {
     this.cancelStartup(true);
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
+    this.noStartFailoverStreak = 0;
     if (this.input.config.tmdb) {
       await this.resolveFromBackend();
     } else if (this.input.config.src) {
@@ -997,6 +1002,7 @@ export class ElfuraPlayer {
     this.manualSourceGroup = opt.sourceId;
     this.manualSourceAutoUpgradeBlocked = true;
     this.languageSearchDeadended = false;
+    this.noStartFailoverStreak = 0;
     const optionAudioLang = sourceSingleAudioLang(opt);
     if (canonLang(optionAudioLang) !== 'und') {
       this.desiredAudioLang = canonLang(optionAudioLang);
@@ -2002,6 +2008,9 @@ export class ElfuraPlayer {
                 // A multi-audio lane is always a language carrier candidate; the
                 // engine probe verifies it before the switch is announced.
                 s.multiAudio)) {
+              // New measured/sidecar evidence is exactly the case the dead-end
+              // comment allows to retry: re-arm the breaker for this call only.
+              this.languageSearchDeadended = false;
               void this.setInitialAudioPreference(wanted);
             }
           }
@@ -2851,6 +2860,7 @@ export class ElfuraPlayer {
     const controller = new AbortController();
     this.resolveAbort = controller;
     this.languageSearchDeadended = false;
+    this.noStartFailoverStreak = 0;
     const generation = ++this.resolveGeneration;
     const fetchForRecovery = globalThis.fetch.bind(globalThis);
     const isCurrent = () => !this.destroyed && this.resolveGeneration === generation && !controller.signal.aborted;
@@ -3180,6 +3190,9 @@ export class ElfuraPlayer {
                     (source.audioTracks ?? []).some((track) => matchScore(wanted, track.lang) >= 0) ||
                     source.multiAudio
                   ))) {
+                // A recovery group that actually reports the language is new
+                // evidence — re-arm the dead-end breaker for this retry.
+                this.languageSearchDeadended = false;
                 void this.setInitialAudioPreference(wanted);
               }
               // Group recovery is a separate late-arrival path from wave
@@ -3643,9 +3656,15 @@ export class ElfuraPlayer {
     // A user-requested language switch is a fresh attempt. Startup/failover
     // probes may have marked a usable dub as failed after a transient timeout;
     // setSource already clears these flags for manual server picks, so do the
-    // same here before searching language-compatible candidates.
-    this.failedSourceIds.clear();
-    this.failedFingerprints.clear();
+    // same here before searching language-compatible candidates. Automatic
+    // re-applications (boot preference, track discovery, late evidence) must
+    // NOT clear: every metadata event was resurrecting failed Hindi lanes and
+    // restarting the probe chain — the "switching through sources forever at
+    // 00:00" storm.
+    if (manualRequest) {
+      this.failedSourceIds.clear();
+      this.failedFingerprints.clear();
+    }
 
     const currentHealthy = !!this.currentSource && !this.isCandidateFailed(this.currentSource);
     const higherCapabilityLanguageMatchAvailable = targetLang !== 'und' && !!this.currentSource &&
@@ -3802,6 +3821,11 @@ export class ElfuraPlayer {
     allowReportedSourceChoice = false,
     manualRequest = false,
   ): Promise<boolean> {
+    // A dead-end gauntlet is sticky for automatic requests: track-discovery
+    // and late-evidence re-applications used to re-enter it (the impl resets
+    // the breaker on entry), restarting the whole probe chain on every lane
+    // death. The viewer's explicit request still re-probes.
+    if (this.languageSearchDeadended && !manualRequest) return Promise.resolve(false);
     const inflight = this.audioSearchInflight ??= new Map();
     const inflightKey = `${targetLang}\n${allowReportedSourceChoice ? 'reported' : 'measured'}\n${manualRequest ? 'manual' : 'automatic'}`;
     const running = inflight.get(inflightKey);
@@ -5185,13 +5209,12 @@ export class ElfuraPlayer {
           this.armStartupWatchdog(expectedSourceId, true);
           return;
         }
-        if (Date.now() - this.attemptPulseAt <= 8_000) {
-          // Bytes still moved recently — a slow lane is not a dead lane.
-          this.armStartupWatchdog(expectedSourceId, true);
-          return;
-        }
         if (!gaveProgressGrace) {
-          // One extra window so a healthy-but-slow first frame is never condemned.
+          // One extra window so a healthy-but-slow first frame is never
+          // condemned. Byte pulses deliberately do NOT extend this branch
+          // further: a lane that keeps fetching while the media clock never
+          // moves is a decoder wedge, and the pulse-driven re-arm pinned it
+          // at 00:00 forever.
           this.armStartupWatchdog(expectedSourceId, true);
           return;
         }
@@ -5214,7 +5237,7 @@ export class ElfuraPlayer {
         return;
       }
       this.failover();
-    }, playbackTimeouts(this.currentSource?.traits).startup);
+    }, this.startupWatchdogMs || playbackTimeouts(this.currentSource?.traits).startup);
   }
 
   /**
@@ -6156,8 +6179,18 @@ export class ElfuraPlayer {
    */
   private failover(): void {
     this.clearLateSourceUpgradeInFlight();
+    this.noStartFailoverStreak = this.hasStartedPlayback ? 0 : (this.noStartFailoverStreak ?? 0) + 1;
     if (this.sources.length > 1) {
       if (this.currentSource) this.markCandidateFailed(this.currentSource);
+
+      // Four consecutive failovers without a single started stream is a dead
+      // title (or a dead language set), not a ranking problem: skip the rest
+      // of the chain and take the one-shot recovery/terminal path instead of
+      // hopping sources for minutes at 00:00.
+      if (!this.activeProbe && !this.hasStartedPlayback && (this.noStartFailoverStreak ?? 0) >= 4) {
+        this.recoverExhaustedSources();
+        return;
+      }
 
       // A URL audio hint only ranks the initial choice; it must not start a
       // language gauntlet or bias later failover. Explicit/stored preferences
@@ -6640,6 +6673,7 @@ export class ElfuraPlayer {
       this.stallWatchdogDeadline = 0;
       this.lastPlayingAt = Date.now();
       this.hasStartedPlayback = true;
+      this.noStartFailoverStreak = 0;
       this.startAvSyncWatchdog();
       this.emit('buffered', {});
       // A better source must prove it can play before we consider another

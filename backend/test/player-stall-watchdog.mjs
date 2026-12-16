@@ -139,4 +139,44 @@ function makePlayer() {
   assert.equal(player.failoverCalls, 0, 'first joins keep the pre-existing startup-watchdog semantics untouched');
 }
 
+// ── 6. Startup watchdog: byte pulses cannot pin a wedged join at 00:00 ───
+// The Hindi-storm report: every source sits at 00:00 while the lane keeps
+// fetching. The readyState>=2 wedge branch used to re-arm on every byte
+// pulse forever; bytes may now earn only ONE grace window.
+{
+  const { player, video } = makePlayer();
+  player.lastPlayingAt = 0;
+  player.hasStartedPlayback = false;
+  player.startupWatchdogMs = 600; // test seam
+  player.attemptPulseAt = Date.now(); // bytes still "moving" — the old infinite re-arm
+  video.currentTime = 10;
+  video.readyState = 4;
+  video.paused = false;
+  player.armStartupWatchdog('a:1');
+  await sleep(700);
+  assert.equal(player.failoverCalls, 0, 'the first window grants one grace period');
+  await sleep(700);
+  assert.equal(player.failoverCalls, 1,
+    'a clock that never moves fails over even while bytes keep pulsing');
+  player.clearStartupWatchdog();
+}
+
+// ── 7. A join whose clock advances is never condemned ─────────────────────
+{
+  const { player, video } = makePlayer();
+  player.lastPlayingAt = 0;
+  player.hasStartedPlayback = false;
+  player.startupWatchdogMs = 600; // test seam
+  player.attemptPulseAt = Date.now();
+  video.currentTime = 10;
+  video.readyState = 4;
+  video.paused = false;
+  player.armStartupWatchdog('a:1');
+  const bump = setInterval(() => { video.currentTime += 1; }, 250);
+  await sleep(1500);
+  clearInterval(bump);
+  assert.equal(player.failoverCalls, 0, 'an advancing clock keeps re-arming the join watchdog');
+  player.clearStartupWatchdog();
+}
+
 console.log('✓ stall watchdog: wedged switches recover, resumed/paused/trickling states never spuriously failover');
