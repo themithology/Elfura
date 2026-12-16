@@ -184,6 +184,11 @@ async function loadLane(pageUrl) {
   let media = collectMedia(text, pageUrl);
   let via = 'page';
   const anatomy = { pageLen: text.length, iframes: [], scripts: [], urls: [], markers: [] };
+  let payloadInfo = null;
+  let payloadInfoNote = null;
+  let anatomyExtra = null;
+  let embedCookie = '';
+  let tokenCtx = null;
   // ── FAST PATH 1: megacloud-family embeds carry an `initialSources` blob in the
   // page config. Decode it (base64 JSON with sources[]) without any player JS.
   const init = text.match(/initialSources:\s*"([A-Za-z0-9_\-+/=]{40,})"/);
@@ -299,11 +304,6 @@ async function loadLane(pageUrl) {
   } catch { /* not url */ }
 
   // Decode one base64 stream payload for diagnostics and as an extra route.
-  let payloadInfo = null;
-  let payloadInfoNote = null;
-  let anatomyExtra = null;
-  let embedCookie = '';
-  let tokenCtx = null;
   for (const u of media) {
     const b64 = (u.match(/api\/stream\/hls\/([A-Za-z0-9+/=_-]{40,})/) || [])[1];
     if (!b64) continue;
