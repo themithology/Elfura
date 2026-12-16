@@ -596,7 +596,53 @@ async function loadLane(pageUrl) {
     } catch (e) {
       segMatrix = { error: String(e?.message || e).slice(0, 80) };
     }
-    console.log(`::notice title=AniXoMatrix::${JSON.stringify(segMatrix)}`);
+    // Canvas playlists hide the real segment URLs: probe extension alternatives
+    // and pull the embed engine's segment-resolution logic for analysis.
+    try {
+      const segBase = String(segMatrix.segUrl || '').split('?')[0];
+      if (segBase) {
+        segMatrix.alts = {};
+        for (const ext of ['ts', 'm4s', 'mp4']) {
+          const alt = segBase.replace(/\.[a-z0-9]+$/i, '.' + ext) + '?mod=1';
+          const r = await timeoutFetch(alt, 9000, {
+            headers: { 'User-Agent': UA, Accept: '*/*', Referer: pageUrl, Origin: new URL(pageUrl).origin, Range: 'bytes=0-2047' },
+            redirect: 'follow',
+          });
+          const buf = Buffer.from(await r.arrayBuffer());
+          segMatrix.alts[ext] = { status: r.status, bytes: buf.length, ts: buf[0] === 0x47, ftyp: buf.slice(4, 8).toString() === 'ftyp' };
+        }
+      }
+      const eu3 = new URL(pageUrl);
+      const ej = await timeoutFetch(new URL('/player/engine.js', eu3.origin).href, 9000, {
+        headers: { 'User-Agent': UA, Referer: pageUrl, Accept: '*/*' },
+        redirect: 'follow',
+      });
+      if (ej.ok) {
+        const js = await ej.text();
+        const pats = [
+          /seg-[A-Za-z0-9._-]{0,50}/g,
+          /mod=\d/g,
+          /\.(?:webp|ico|html|css)[A-Za-z0-9._?=&-]{0,60}/g,
+          /replace\([^\n]{0,90}\)/g,
+          /(?:m3u8|playlist|fragment|segment)[A-Za-z0-9._'"(){}, :*/-]{0,70}/gi,
+        ];
+        const hits = [];
+        for (const re of pats) {
+          for (const m of (js.match(re) || [])) {
+            const v = String(m).slice(0, 110);
+            if (!hits.includes(v)) hits.push(v);
+            if (hits.length >= 24) break;
+          }
+          if (hits.length >= 24) break;
+        }
+        segMatrix.engine = { len: js.length, hits };
+      } else {
+        segMatrix.engine = { status: ej.status };
+      }
+    } catch (e) {
+      segMatrix.engine = { error: String(e?.message || e).slice(0, 80) };
+    }
+    console.log(`::notice title=AniXoMatrix::${JSON.stringify(segMatrix).slice(0, 3700)}`);
   }
 
   // Vidcloud family exposes upstream choices as `server` in the getSources id
