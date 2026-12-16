@@ -17,8 +17,7 @@ const out=[];
 try {
  for(const mode of ['slow-media','retry-late-api']) {
   browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
-  const page=await browser.newPage();const start=Date.now();let combined=0;let lateResponseScheduledAt=0;let resolveRetryCombined;
-  await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+  const page=await browser.newPage();await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));const start=Date.now();let combined=0;let lateResponseScheduledAt=0;let resolveRetryCombined;
   const retryCombinedSeen=new Promise(resolve=>{resolveRetryCombined=resolve;});
   await page.route('**/api/v1/playback**',async route=>{
    const group=new URL(route.request().url()).searchParams.get('source');if(!group){combined++;if(mode==='retry-late-api'&&combined>=2)resolveRetryCombined();}

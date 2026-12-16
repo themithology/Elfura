@@ -208,7 +208,7 @@ async function runViewer({ source, sample, profile, viewer, concurrentClients })
       deviceScaleFactor: 2,
       userAgent: mobileUserAgent,
     });
-    page = await context.newPage();
+    page = await context.newPage();await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
     page.on('response', (response) => {
       try {
         const url = new URL(response.url());

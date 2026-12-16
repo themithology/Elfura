@@ -178,8 +178,7 @@ try {
     executablePath: await chromiumBinary.executablePath(),
     args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
   });
-  page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
-  await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+  page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   page.setDefaultTimeout(25_000);
   page.on('request', request => {
     try {

@@ -74,8 +74,7 @@ try {
     execFileSync(ffmpeg.path,['-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x90:r=5','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','15','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',video]);
     const browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
     try {
-      const page=await browser.newPage();const playbackRequests=[];
-      await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+      const page=await browser.newPage();await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));const playbackRequests=[];
       page.on('request',req=>{if(req.url().includes('/api/v1/playback?')) playbackRequests.push(req.url());});
       await page.route('**/api/v1/stream?**',route=>route.fulfill({status:200,contentType:'video/mp4',body:readFileSync(video)}));
       await page.goto(`${base}/embed/movie/12346?autoplay=1&muted=1`,{waitUntil:'domcontentloaded'});

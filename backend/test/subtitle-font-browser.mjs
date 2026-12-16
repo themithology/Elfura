@@ -17,7 +17,7 @@ const built = await build({
 });
 const browser = await chromium.launch({executablePath: await chromiumBinary.executablePath(), args: chromiumBinary.args});
 try {
-  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   await page.setContent('<div id="host" style="position:relative;width:1280px;height:720px"></div>');
   await page.addStyleTag({content: `@font-face{font-family:Fredoka;font-style:normal;font-weight:500;font-display:swap;src:url(data:font/woff2;base64,${fredokaWoff2.toString('base64')}) format('woff2')}`});
   await page.addStyleTag({content: await readFile('src/ui/styles.css', 'utf8')});

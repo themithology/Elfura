@@ -1998,7 +1998,7 @@ try {
     executablePath: await chromiumBinary.executablePath(),
     args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
   });
-  auditPage = await browser.newPage();
+  auditPage = await browser.newPage();await auditPage.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
 
   if (mode === 'all' || mode === 'focused') {
     await runFocused(mode === 'focused' ? [requestedSource] : SOURCE_IDS);
