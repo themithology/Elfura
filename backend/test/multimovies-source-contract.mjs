@@ -11,14 +11,14 @@ import {
   mergeMissingKnownExtractors,
 } from '../../dist/backend/sources/multimovies-provider.js';
 
-const expectedIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const expectedIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'];
 assert.deepEqual(approvedSourceIds(), expectedIds);
 assert.deepEqual(APPROVED_SOURCES.map(source => source.id), expectedIds);
 assert.equal(MULTIMOVIES_SOURCE_ID, 'source-2');
 assert.equal(APPROVED_SOURCES[1].envFlag, 'ELFURA_MULTIMOVIES_ENABLED');
 assert.equal(APPROVED_SOURCES[1].website.name, 'MultiMovies (NAMA)');
 assert.equal(APPROVED_SOURCES[1].website.url, 'https://multimovies.wtf');
-assert.deepEqual(APPROVED_SOURCES.slice(2).map(source => source.id), ['source-3', 'source-4', 'source-5', 'source-6']);
+assert.deepEqual(APPROVED_SOURCES.slice(2).map(source => source.id), ['source-3', 'source-4', 'source-5', 'source-6', 'source-7']);
 
 const partialExactServerList = [
   { name: 'Nexus', url: 'https://www.moviesnexus.fun/movie/27205' },

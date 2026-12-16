@@ -6,19 +6,20 @@ import { citadelCandidates } from '../../dist/backend/sources/citadel.js';
 import { advertisedLanes, createNxshaAdapter, nxCandidates, openAny, seal } from '../../dist/backend/sources/nxsha.js';
 import { vidlyCandidates, createVidlyAdapter } from '../../dist/backend/sources/vidly.js';
 import { vidsyncProCandidates } from '../../dist/backend/sources/vidsyncpro.js';
+import { anixoXorDecode, createAnixoAdapter } from '../../dist/backend/sources/anixo.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
 import { isAnonymousSegmentUrl, rewriteHlsManifest } from '../../dist/backend/relay.js';
 
-const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'];
 assert.deepEqual(approvedSourceIds(), ACTIVE_SOURCE_IDS);
-assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt', 'VidSync']);
+assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt', 'VidSync', 'AniXo']);
 assert.equal(APPROVED_SOURCES.find(source => source.id === 'source-2')?.healthVersion, 'multimovies-nama-v1',
   'a provider replacement behind a stable source ID must have a health-state migration identity');
-assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 6);
+assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 7);
 const playerSource = fs.readFileSync(new URL('../../src/core/player.ts', import.meta.url), 'utf8');
-assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'\]/);
-assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'\]/);
+assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'\]/);
+assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'\]/);
 const landingPage = fs.readFileSync(new URL('../../landing.html', import.meta.url), 'utf8');
 assert.match(landingPage, /data-service="source-5"/);
 assert.match(landingPage, /data-service="source-2"/);
@@ -364,6 +365,74 @@ assert.deepEqual(ptCandidate.qualityLadder, [480, 360]);
 assert.equal(vidsyncProCandidates({ schema: 'something-else' }).candidates.length, 0);
 assert.equal(vidsyncProCandidates({ schema: 'something-else' }).rejected.unsupportedSchema, 1);
 assert.equal(vidsyncProCandidates(null).candidates.length, 0);
+
+// ── Source 7 (AniXo): XOR payload parser + anime-only gating + multi-server fan-out ──
+{
+  const plaintext = JSON.stringify([
+    { file: 'https://vidcloud.sbs/hls/anime/naruto/s1/ep1/sub/master.m3u8', type: 'hls' },
+    { file: 'https://vidcloud.sbs/hls/anime/naruto/s1/ep1/sub/720.m3u8', type: 'hls' },
+  ]);
+  const bytes = Buffer.from(plaintext, 'utf8');
+  const xored = Buffer.from(bytes.map((b, i) => b ^ ((0x4d + (i % 23)) & 0xff)));
+  const ciphertext = xored.toString('base64url');
+  const decoded = anixoXorDecode({ encrypted: true, data: ciphertext });
+  assert.equal(decoded.length, 2, 'source-7 decodes the page parseSourcePayload XOR envelope');
+  assert.equal(decoded[0].file, 'https://vidcloud.sbs/hls/anime/naruto/s1/ep1/sub/master.m3u8');
+  assert.deepEqual(anixoXorDecode({ encrypted: true, data: 'not-even-close!!' }), [], 'garbage decrypts to no candidates, never a throw');
+  assert.deepEqual(anixoXorDecode(null), [], 'null payload is empty, not a crash');
+
+  const encrypt = (text) => Buffer.from(Buffer.from(text, 'utf8').map((b, i) => b ^ ((0x4d + (i % 23)) & 0xff))).toString('base64url');
+  const seen = [];
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    seen.push(href);
+    if (href.startsWith('https://api.ani.zip/mappings')) {
+      return new Response(JSON.stringify({ mappings: { anilist_id: 20 } }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    const id = new URL(href).searchParams.get('id') || '';
+    const [al, ep, srv, track] = id.split('-');
+    const payload = JSON.stringify([{ file: `https://vidcloud.sbs/hls/al${al}/ep${ep}/${track}/s${srv}/master.m3u8`, type: 'hls' }]);
+    return new Response(JSON.stringify({ encrypted: true, data: encrypt(payload) }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const adapter = createAnixoAdapter({ fetchImpl });
+  assert.equal(adapter.id, 'source-7');
+  assert.equal(adapter.label, 'Source 7');
+  assert.deepEqual(adapter.traits, ['animeEpisode']);
+  assert.equal(adapter.enabled(), true);
+
+  const resolved = await adapter.resolve({ type: 'tv', tmdbId: '46260', season: 1, episode: 1 });
+  assert.equal(resolved.candidates.length, 6, '3 servers x 2 tracks all resolve to candidates');
+  assert.equal(new Set(resolved.candidates.map((c) => c.url)).size, 6, 'each server/track yields its own stream');
+  assert.deepEqual([...new Set(resolved.candidates.map((c) => c.claimedAudioLang))].sort(), ['en', 'ja'], 'sub/dub tracks carry their claimed audio languages');
+  for (const candidate of resolved.candidates) {
+    assert.equal(candidate.type, 'hls');
+    assert.equal(candidate.restrictedOrigin, 'https://vidcloud.sbs', 'media stays on the measured origin');
+    assert.match(candidate.headers.Referer, /^https:\/\/vidcloud\.sbs\/embed\/ani\/20\/1\/(sub|dub)$/);
+    assert.equal(candidate.headers.Origin, 'https://vidcloud.sbs');
+  }
+  assert.ok(seen.some((u) => u.startsWith('https://api.ani.zip/mappings?themoviedb_id=46260')), 'identity comes from the deterministic TMDB mapping');
+
+  // Non-anime TMDB id: mapping misses, the upstream is never touched.
+  seen.length = 0;
+  const animeFree = createAnixoAdapter({
+    fetchImpl: async (url) => {
+      seen.push(String(url));
+      return new Response(JSON.stringify({ mappings: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  const notAnime = await animeFree.resolve({ type: 'movie', tmdbId: '550' });
+  assert.equal(notAnime.candidates.length, 0, 'a TMDB id with no AniList mapping is not anime and resolves nothing');
+  assert.equal(seen.length, 1, 'only the mapping was consulted; no upstream call for non-anime');
+
+  // Later seasons without an explicit AniList episode never guess numbering.
+  const seasonTwo = await adapter.resolve({ type: 'tv', tmdbId: '46260', season: 2, episode: 3 });
+  assert.equal(seasonTwo.candidates.length, 0, 'S2 without anilistEpisode refuses instead of mis-numbering');
+
+  // Explicit AniList episode route is honored.
+  const viaAnilist = await adapter.resolve({ type: 'tv', tmdbId: '46260', season: 1, episode: 1, anilistId: '20', anilistEpisode: 5 });
+  assert.equal(viaAnilist.candidates.length, 6, 'anilistEpisode routes straight to the AniList numbering');
+  assert.ok(viaAnilist.candidates.every((c) => c.url.includes('/ep5/')), 'the episode number reaches the upstream id');
+}
 assert.equal(vidsyncProCandidates({ schema: 'vidsync-r2-v5', sources: 'nonsense' }).rejected.missingSources, 1);
 assert.deepEqual(r2.candidates.map(c => c.rank), [0, 1, 2], 'ranks are assigned after deterministic ordering');
 

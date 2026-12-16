@@ -44,6 +44,7 @@ import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
 import { createAnimesaltAdapter } from './animesalt.js';
 import { createVidsyncProAdapter } from './vidsyncpro.js';
+import { createAnixoAdapter } from './anixo.js';
 /**
  * What a source may read: `process.env`, already carrying the `.env` overlay.
  * `hydrateProcessEnvFromDotEnv()` runs before any adapter is constructed
@@ -152,6 +153,20 @@ export const APPROVED_SOURCES = [
         probes: [
             { type: 'movie', tmdbId: '693134' },
             { type: 'tv', tmdbId: '119051', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-7',
+        envFlag: 'ELFURA_ANIXO_ENABLED',
+        create: (fetchImpl?: typeof fetch) => createAnixoAdapter({ fetchImpl }),
+        website: { name: 'AniXo', url: 'https://anixo.buzz' },
+        // Anime-only sub/dub lane: TMDB -> api.ani.zip -> AniList (no title
+        // search), then the megacloud getSources API for servers 1-3 on both
+        // tracks. Qualified on GitHub runners 2026-12-16: 14/14 titles sub+dub,
+        // 3/3 servers verified as real HLS per track, 0 x 403.
+        probes: [
+            { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
+            { type: 'tv', tmdbId: '95479', season: 1, episode: 1 },
         ],
     },
 ];
