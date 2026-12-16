@@ -1,0 +1,31 @@
+name: Zip differential vs production
+on:
+  workflow_dispatch:
+    inputs:
+      zip_ref:
+        description: 'Git ref whose committed elfura-pterodactyl.zip frontend to test'
+        required: true
+        default: 'b6ce6dc'
+      ad_mode:
+        description: '4xfreedom tag handling'
+        required: false
+        default: 'stub'
+        type: choice
+        options: [stub, real]
+permissions:
+  contents: read
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git show needs the full history for old zip refs
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - run: node backend/test/zip-differential.mjs
+        env:
+          ZIP_REF: ${{ inputs.zip_ref }}
+          AD_MODE: ${{ inputs.ad_mode }}
