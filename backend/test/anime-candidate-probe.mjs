@@ -285,6 +285,58 @@ async function sniff(url, referer, origin, cookie) {
   }
 }
 
+let segMatrixDone = false;
+let segMatrix = null;
+
+// Follow master -> variant -> first segment and probe the segment with the
+// header combos the relay may use: the getSources-level 403 counter cannot see
+// segment-level refusals, which is exactly the failure mode the user banned.
+async function segmentMatrix(masterUrl, referer, origin) {
+  const H = (withOrigin, ref) => ({
+    'User-Agent': UA,
+    Accept: '*/*',
+    Referer: ref,
+    ...(withOrigin ? { Origin: origin, 'X-Requested-With': 'XMLHttpRequest' } : {}),
+    Range: 'bytes=0-2047',
+  });
+  const out = { master: null, variant: null, segUrl: null, combos: {} };
+  try {
+    const m = await timeoutFetch(masterUrl, 9000, { headers: H(true, referer), redirect: 'follow' });
+    out.master = m.status;
+    const mText = m.ok ? await m.text() : '';
+    const varLine = mText.split('\n').find((l) => l.trim() && !l.startsWith('#'));
+    if (!varLine) { out.note = 'no-variant-line'; return out; }
+    const vUrl = new URL(varLine.trim(), masterUrl).href;
+    const v = await timeoutFetch(vUrl, 9000, { headers: H(true, referer), redirect: 'follow' });
+    out.variant = v.status;
+    const vText = v.ok ? await v.text() : '';
+    const segLine = vText.split('\n').find((l) => l.trim() && !l.startsWith('#'));
+    if (!segLine) { out.note = 'no-segment-line'; return out; }
+    const segUrl = new URL(segLine.trim(), vUrl).href;
+    out.segUrl = segUrl.slice(0, 160);
+    const combos = {
+      refOrigin: H(true, referer),
+      refOnly: H(false, referer),
+      uaOnly: { 'User-Agent': UA, Range: 'bytes=0-2047' },
+      refRoot: H(false, new URL(referer).origin + '/'),
+    };
+    for (const [k, headers] of Object.entries(combos)) {
+      const r = await timeoutFetch(segUrl, 9000, { headers, redirect: 'follow' });
+      const buf = Buffer.from(await r.arrayBuffer());
+      out.combos[k] = {
+        status: r.status,
+        bytes: buf.length,
+        ts: buf[0] === 0x47,
+        ftyp: buf.slice(4, 8).toString() === 'ftyp',
+      };
+      try { r.body?.cancel?.(); } catch { /* ignore */ }
+    }
+  } catch (e) {
+    out.error = String(e?.message || e).slice(0, 80);
+  }
+  return out;
+}
+
 async function loadLane(pageUrl) {
   let status = 0;
   let text = '';
@@ -520,16 +572,26 @@ async function loadLane(pageUrl) {
   }
 
   let measured = null;
+  let sniffedUrl = null;
   for (const url of [...media].slice(0, 4)) {
     const sameOrigin = new URL(url, pageUrl).origin === new URL(pageUrl).origin;
     const m = await sniff(url, pageUrl, sameOrigin ? new URL(pageUrl).origin : undefined, embedCookie || undefined);
     const realMedia = m.kind === 'HLS' || m.kind === 'MP4' || (m.kind === 'TS' && m.bytes >= 1024);
     if (!measured || (realMedia && !measured.real) || (realMedia === measured.real && m.bytes > measured.bytes)) {
       measured = { ...m, real: realMedia };
+      sniffedUrl = url;
     }
     if (measured?.real) break;
   }
   const reallyOk = Boolean(measured?.real);
+  if (reallyOk && !segMatrixDone && measured?.kind === 'HLS' && sniffedUrl) {
+    segMatrixDone = true;
+    try {
+      segMatrix = await segmentMatrix(sniffedUrl, pageUrl, new URL(pageUrl).origin);
+    } catch (e) {
+      segMatrix = { error: String(e?.message || e).slice(0, 80) };
+    }
+  }
 
   // Vidcloud family exposes upstream choices as `server` in the getSources id
   // (id = anilist-ep-server-track). Verify servers 2/3 the same way as server 1.
@@ -653,6 +715,8 @@ const main = async () => {
   const table = lines.join('\n');
 
   const clip = (s, n = 3500) => s.trim().slice(0, n);
+
+  if (segMatrix) console.log(`::notice title=AniXoMatrix::${JSON.stringify(segMatrix)}`);
 
   // GitHub persists only ~10 workflow-command annotations per step, so order
   // matters: deep anatomy FIRST (diversified across lanes), then meta, then rows.
