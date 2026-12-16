@@ -32,6 +32,10 @@ jobs:
           - {zip_ref: 'c9fdfc5', ad_mode: stub}   # progress-aware notice
           - {zip_ref: 'b6ce6dc', ad_mode: stub}   # ad swap
           - {zip_ref: 'b6ce6dc', ad_mode: real}   # ad swap with the REAL tag
+          # Anime during the live nxsha outage — the reported content class:
+          # does the absence of one source wedge the whole player?
+          - {zip_ref: '7994e05', ad_mode: stub, trace_type: 'tv', trace_id: '46260'}
+          - {zip_ref: 'b6ce6dc', ad_mode: stub, trace_type: 'tv', trace_id: '46260'}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,3 +47,5 @@ jobs:
         env:
           ZIP_REF: ${{ matrix.zip_ref }}
           AD_MODE: ${{ matrix.ad_mode }}
+          TRACE_TYPE: ${{ matrix.trace_type || 'movie' }}
+          TRACE_ID: ${{ matrix.trace_id || '693134' }}
