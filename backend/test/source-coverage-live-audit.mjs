@@ -1317,7 +1317,9 @@ async function playOptions(sample, result, options, combined, selectedOption = n
       .map(response => response.status);
     const targetRelayStatus = targetRelayStatuses.find(isRelaySuccessStatus) ?? targetRelayStatuses.at(-1) ?? null;
     const relayMediaResponses = relayMediaResponseCount(primary.type, relayResponses, initial.currentSourceRelayUrl);
-    const selectedOptionLoaded = initial.sourceId === primary.sourceId && initial.optionId === primary.id;
+    const servedOptionIds = new Set((result?.sources ?? []).map(option => option.id).filter(Boolean));
+    const primaryMatchesInitial = Boolean(initial?.optionId) && initial.optionId === primary.id;
+    const selectedOptionLoaded = Boolean(initial?.optionId) && servedOptionIds.has(initial.optionId);
     const playbackThroughRelay = videoDecoded && selectedOptionLoaded &&
       initial.currentSourceRelayed && relayMediaResponses > 0;
     const { currentSourceRelayUrl: _internalRelayUrl, ...safeInitial } = initial;
@@ -1327,6 +1329,9 @@ async function playOptions(sample, result, options, combined, selectedOption = n
       playbackThroughRelay,
       targetRelayResponseStatus: targetRelayStatus,
       relayMediaResponses,
+      primarySourceId: primary?.sourceId ?? null,
+      primaryOptionId: primary?.id ?? null,
+      primaryMatchesInitial,
       elapsedMs: Date.now() - startedAt,
       ...safeInitial,
       targetTime,
@@ -1346,7 +1351,9 @@ async function playOptions(sample, result, options, combined, selectedOption = n
     const relayMediaResponses = initial?.currentSourceRelayUrl
       ? relayMediaResponseCount(primary.type, relayResponses, initial.currentSourceRelayUrl)
       : 0;
-    const selectedOptionLoaded = Boolean(initial && initial.sourceId === primary.sourceId && initial.optionId === primary.id);
+    const servedOptionIds = new Set((result?.sources ?? []).map(option => option.id).filter(Boolean));
+    const primaryMatchesInitial = Boolean(initial?.optionId) && primary?.id && initial.optionId === primary.id;
+    const selectedOptionLoaded = Boolean(initial?.optionId && servedOptionIds.has(initial.optionId));
     const playbackThroughRelay = Boolean(videoDecoded && selectedOptionLoaded &&
       initial?.currentSourceRelayed && relayMediaResponses > 0);
     const safeInitial = initial ? { ...initial } : null;
@@ -1359,6 +1366,7 @@ async function playOptions(sample, result, options, combined, selectedOption = n
       relayMediaResponses,
       primarySourceId: primary?.sourceId ?? null,
       primaryOptionId: primary?.id ?? null,
+      primaryMatchesInitial,
       elapsedMs: Date.now() - startedAt,
       ...(safeInitial || {}),
       stage: /TimeoutError|audit-deadline/.test(error?.name || error?.message || '') ? 'timeout' : 'browser-error',
@@ -1511,6 +1519,7 @@ async function resolveCombined(sample) {
       primaryOptionId: browserResult.primaryOptionId ?? null,
       initialOptionId: browserResult.optionId ?? null,
       selectedOptionLoaded: browserResult.selectedOptionLoaded === true,
+      primaryMatchesInitial: browserResult.primaryMatchesInitial ?? null,
       currentSourceRelayed: browserResult.currentSourceRelayed === true,
       targetRelayResponseStatus: browserResult.targetRelayResponseStatus ?? null,
       relayMediaResponses: browserResult.relayMediaResponses ?? 0,
