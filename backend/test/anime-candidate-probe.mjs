@@ -183,7 +183,7 @@ async function loadLane(pageUrl) {
   }
   let media = collectMedia(text, pageUrl);
   let via = 'page';
-  const anatomy = { pageLen: text.length, iframes: [], scripts: [], urls: [], markers: [] };
+  const anatomy = { pageUrl: pageUrl.slice(0, 160), pageLen: text.length, iframes: [], scripts: [], urls: [], markers: [] };
   let payloadInfo = null;
   let payloadInfoNote = null;
   let anatomyExtra = null;
@@ -196,21 +196,24 @@ async function loadLane(pageUrl) {
     for (const attempt of [init[1], init[1].replace(/-/g, '+').replace(/_/g, '/')]) {
       try {
         const j = JSON.parse(Buffer.from(attempt, 'base64').toString('utf8'));
-        const srcs = j?.sources || j?.data?.sources || [];
-        for (const sc of srcs) if (sc?.file) media.push(sc.file);
-        if (srcs.length) { via = 'initialSources'; break; }
-      } catch { /* next decode */ }
+        const srcs = j?.sources || j?.data?.sources || j?.data || [];
+        for (const sc of srcs) if (sc && (sc.file || sc.src || sc.url)) media.push(sc.file || sc.src || sc.url);
+        if (srcs.length && media.length) { via = 'initialSources'; break; }
+        anatomyExtra = { initKeys: j && typeof j === 'object' ? Object.keys(j).slice(0, 8) : typeof j, initLen: media.length };
+      } catch (e) {
+        anatomyExtra = { initDecode: String(e?.message || e).slice(0, 80) };
+      }
     }
   }
 
   // ── FAST PATH 2: same family answers a plain JSON API:
   // GET /embed-2/v3/e-1/getSources?id=<anilistId>-<ep>-<server>-<track>
-  const embM = pageUrl.match(/embed\/(\d+)/) || pageUrl.match(/(?:^|\/)(\d+)\?/);
+  const embM = pageUrl.match(/\/(?:embed|stream)\/ani\/(\d+)\/(\d+)\/(sub|dub)/);
   if (embM && !media.length) {
     try {
       const eu = new URL(pageUrl);
-      const ep = eu.searchParams.get('ep') || eu.searchParams.get('episode') || '1';
-      const track = eu.searchParams.get('type') || eu.searchParams.get('track') || 'sub';
+      const ep = embM[2];
+      const track = embM[3];
       const server = eu.searchParams.get('server') || '1';
       const gsUrl = new URL(`/embed-2/v3/e-1/getSources?id=${encodeURIComponent(`${embM[1]}-${ep}-${server}-${track}`)}`, eu.origin);
       const g = await timeoutFetch(gsUrl.href, 9000, {
@@ -233,9 +236,13 @@ async function loadLane(pageUrl) {
           }
         }
       }
-      if (got) { via = `getSources:${got}`; }
+      if (got) { via = `getSources:${got}`; anatomyExtra = { getSourcesStatus: g.status, got }; }
       else anatomyExtra = { getSourcesStatus: g.status, body: txt.slice(0, 300) };
-    } catch { /* api failed */ }
+    } catch (e) {
+      anatomyExtra = { getSourcesError: String(e?.message || e).slice(0, 120) };
+    }
+  } else if (!media.length) {
+    anatomyExtra = { embMatched: Boolean(embM), pageUrl: pageUrl.slice(0, 160) };
   }
 
   // ── FAST PATH 3 (megaup family): the master path is predictable
@@ -427,7 +434,7 @@ const main = async () => {
   // GitHub persists only ~10 workflow-command annotations per step, so order
   // matters: deep anatomy FIRST (diversified across lanes), then meta, then rows.
   const allMisses = rows.flatMap(r => (r.anatomyMisses || []).map(a => ({ title: r.title, ...a })));
-  const perLane = {};
+  const perLane = { megaplay: [], megaup: [], vidcloud: [], 'anixo-buzz': [] };
   for (const a of allMisses) {
     perLane[a.lane] ??= [];
     if (perLane[a.lane].length < 2) perLane[a.lane].push(a);
