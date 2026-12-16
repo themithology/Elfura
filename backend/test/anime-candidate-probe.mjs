@@ -20,6 +20,7 @@
  * Bar for this candidate: resolved 14/14, sub 14/14, dub 14/14, 403 = 0.
  */
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 
 const ANIZIP = 'https://api.ani.zip/mappings';
 const UA =
@@ -349,6 +350,38 @@ async function loadLane(pageUrl) {
         const enc = parsed.data ?? parsed.sources;
         const { nonce, via: nonceVia } = mcNonce(text);
         anatomyExtra = { getSourcesStatus: g.status, encrypted: true, nonce: nonce ? String(nonce).slice(0, 64) : null, nonceVia };
+
+        // Inline-AES attempt: this family's page embeds key material next to
+        // `ciphertext` (WebCrypto AES-CBC style). Try page-derived keys/ivs.
+        const normB64 = String(enc).replace(/-/g, '+').replace(/_/g, '/');
+        const raw = Buffer.from(normB64, 'base64');
+        const hexKeys = [...new Set([...text.matchAll(/["']([0-9a-fA-F]{32}|[0-9a-fA-F]{64})["']/g)].map((m) => m[1]))].slice(0, 6);
+        const tryAes = (keyBuf, ivBuf, tag) => {
+          try {
+            const d = crypto.createDecipheriv(tag.includes('256') ? 'aes-256-cbc' : 'aes-128-cbc', keyBuf, ivBuf);
+            const outp = Buffer.concat([d.update(raw), d.final()]);
+            const st = outp.toString('utf8');
+            const len = parseInt(st.slice(0, 4), 10);
+            const js = !isNaN(len) && len > 0 && len < st.length ? st.slice(4, 4 + len) : st;
+            const j = JSON.parse(js);
+            const arr = Array.isArray(j) ? j : (j.sources || []);
+            let n = 0;
+            for (const sc of arr) if (sc && sc.file) { media.push(sc.file); n++; }
+            if (n) { via = `aes:${n}`; anatomyExtra.decrypted = n; anatomyExtra.aesVia = tag; return true; }
+          } catch { /* next */ }
+          return false;
+        };
+        for (const hk of hexKeys) {
+          const kb = Buffer.from(hk, 'hex');
+          if (kb.length !== 16 && kb.length !== 32) continue;
+          const ivs = [Buffer.alloc(16), raw.subarray(0, 16)];
+          const ivHex = (text.match(/["']([0-9a-fA-F]{32})["']/) || [])[1];
+          if (ivHex) ivs.push(Buffer.from(ivHex, 'hex').subarray(0, 16));
+          for (const ivb of ivs) {
+            if (tryAes(kb, ivb, kb.length === 32 ? 'aes-256-cbc' : 'aes-128-cbc')) break;
+          }
+          if (via && via.startsWith('aes:')) break;
+        }
         if (nonce) {
           const keys = await mcKeys();
           anatomyExtra.keyNames = Object.keys(keys).slice(0, 4);
@@ -428,6 +461,7 @@ async function loadLane(pageUrl) {
     anatomy.nonceCtx = contextsAround(text, ['nonce', '_gg_fb', 'xy_ws', 'is_th', 'data-dpi'], 3, 160);
     // The player config block around initialSources holds this family's nonce field.
     anatomy.cfg = contextsAround(text, ['initialSources'], 1, 900);
+    anatomy.decCtx = contextsAround(text, ['ciphertext', 'subtle', 'importKey', 'parseSourcePayload'], 3, 420);
     anatomy.metas = [...new Set([...text.matchAll(/<meta[^>]+name=["']([^"']+)["']/gi)].map((m) => m[1]))].slice(0, 14);
     anatomy.globals = [...new Set([...text.matchAll(/(?:window\.|var\s+)([A-Za-z_$][\w$]{2,24})\s*=/g)].map((m) => m[1]))].slice(0, 18);
     try { anatomy.js = await scriptRecon(pageUrl, text); } catch { anatomy.js = null; }
