@@ -318,6 +318,16 @@ async function segmentMatrix(masterUrl, referer, origin) {
     if (!segLine) { out.note = 'no-segment-line'; return out; }
     out.variantLineCount = lines.length;
     out.skipped = lines.filter((l) => l !== segLine && !isMedia(l)).slice(0, 3).map((l) => l.split('?')[0].slice(-60));
+    // Extension inventory: distinguish real segment lines from canvas decoys.
+    const inv = {};
+    for (const l of lines) {
+      const path = l.split('?')[0];
+      const m = path.match(/\.([A-Za-z0-9]{1,6})$/);
+      const ext = m ? m[1].toLowerCase() : '(none)';
+      inv[ext] = inv[ext] || { n: 0, sample: path.slice(-70) };
+      inv[ext].n++;
+    }
+    out.lineInventory = inv;
     const segUrl = new URL(segLine, vUrl).href;
     out.segUrl = segUrl.slice(0, 160);
     const combos = {
