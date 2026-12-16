@@ -136,6 +136,9 @@ const rewindIcon = (direction: 'back' | 'forward', step: number): string => {
   return skipBarSvg(direction === 'back' ? 'back' : 'fwd', step);
 };
 
+export const fmtSubtitleOffset = (sec: number): string =>
+  sec === 0 ? '0.0s' : `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
+
 export function fmtTime(s: number): string {
   if (!Number.isFinite(s) || s < 0) s = 0;
   const h = Math.floor(s / 3600);
@@ -1463,7 +1466,16 @@ export class PlayerUI {
         this.closeEpisodeWheel();
       }
     };
-    this.epWheelList.addEventListener('scroll', () => this.syncWheelCurve(), { passive: true });
+    let wheelCurveFrame = 0;
+    this.epWheelList.addEventListener('scroll', () => {
+      // Coalesce layout reads to one rAF per frame — raw scroll handlers that
+      // read getBoundingClientRect() cause visible jank on long episode lists.
+      if (wheelCurveFrame) return;
+      wheelCurveFrame = requestAnimationFrame(() => {
+        wheelCurveFrame = 0;
+        this.syncWheelCurve();
+      });
+    }, { passive: true });
 
     // Hold on the `1x` speed pill ALSO triggers temporary 2x boost!
     let speedBtnHoldTimer = 0;
@@ -1642,6 +1654,9 @@ export class PlayerUI {
     bus.on('subtitleChange', () => {
       this.syncCapabilities();
       this.rebuildPanelIfOpen();
+    });
+    bus.on('subtitleOffsetChange', (d) => {
+      this.syncSubSyncBars((d as { offsetSec?: number })?.offsetSec ?? this.player.getSubtitleOffset());
     });
     bus.on('subtitleError', (d) => {
       const message = (d as { message?: string })?.message ?? 'Subtitle track could not be loaded';
@@ -2971,6 +2986,56 @@ export class PlayerUI {
     this.panelBody.appendChild(section);
   }
 
+  /**
+   * Quick sync controls pinned to the top of the subtitles sources list so
+   * viewers can nudge timing while watching the actual video — the settings
+   * drawer syncs against a static preview, which is exactly the complaint.
+   */
+  private subtitleSyncBar(offsetSec: number): HTMLElement {
+    const bar = el('div', 'elf-sub-sync-bar');
+    bar.dataset.subSyncBar = '';
+    bar.appendChild(el('span', 'elf-sub-sync-title', 'Sync subtitles'));
+    const value = el('span', 'elf-sub-sync-value', fmtSubtitleOffset(offsetSec));
+    value.dataset.subSyncValue = '';
+    value.setAttribute('aria-live', 'polite');
+    bar.appendChild(value);
+    const buttons = el('div', 'elf-sub-sync-buttons');
+    const steps: Array<[number, string]> = [
+      [-0.5, '\u22120.5'], [-0.1, '\u22120.1'], [0.1, '+0.1'], [0.5, '+0.5'],
+    ];
+    for (const [delta, label] of steps) {
+      const chip = el('button', 'elf-qol-chip elf-sub-sync-step', label) as HTMLButtonElement;
+      chip.type = 'button';
+      chip.dataset.step = String(delta);
+      chip.setAttribute(
+        'aria-label',
+        `Shift subtitles ${delta > 0 ? 'later' : 'earlier'} by ${Math.abs(delta)} seconds`,
+      );
+      chip.onclick = () => this.player.nudgeSubtitleOffset(delta);
+      buttons.appendChild(chip);
+    }
+    const reset = el('button', 'elf-qol-chip elf-sub-sync-reset', 'Reset') as HTMLButtonElement;
+    reset.type = 'button';
+    reset.dataset.subSyncReset = '';
+    reset.disabled = offsetSec === 0;
+    reset.setAttribute('aria-label', 'Reset subtitle sync offset to zero');
+    reset.onclick = () => this.player.setSubtitleOffset(0);
+    buttons.appendChild(reset);
+    bar.appendChild(buttons);
+    return bar;
+  }
+
+  private syncSubSyncBars(offsetSec: number): void {
+    if (!this.panelBody?.isConnected && !this.panelBody) return;
+    const label = fmtSubtitleOffset(offsetSec);
+    for (const node of this.panelBody.querySelectorAll('[data-sub-sync-value]')) {
+      node.textContent = label;
+    }
+    for (const node of this.panelBody.querySelectorAll('[data-sub-sync-reset]')) {
+      (node as HTMLButtonElement).disabled = offsetSec === 0;
+    }
+  }
+
   private renderTracks(): void {
     const st = this.player.getState();
     const subtitleActive = st.subtitlesOn && Boolean(st.subtitleId || st.subtitleLang);
@@ -3003,6 +3068,7 @@ export class PlayerUI {
     const subtitleSection = el('section', 'elf-as-col elf-track-column');
     subtitleSection.dataset.settingsSection = 'subtitle-tracks';
     subtitleSection.appendChild(this.drawerHeading('Subtitles', I.subtitlesDuotone));
+    subtitleSection.appendChild(this.subtitleSyncBar(st.subtitleOffsetSec ?? this.player.getSubtitleOffset()));
     const subtitleList = el('div', 'elf-col-list');
     subtitleList.appendChild(this.row('Off', '', !subtitleActive, () => {
       void this.player.setSubtitle(null);
@@ -3103,7 +3169,7 @@ export class PlayerUI {
     appearance.appendChild(styleBtn);
     this.panelBody.appendChild(appearance);
 
-    const fmtOffset = (sec: number) => sec === 0 ? '0.0s' : `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
+    const fmtOffset = fmtSubtitleOffset;
     const curOffset = this.player.getSubtitleOffset();
     const syncSection = el('section', 'elf-settings-section elf-subtitle-sync');
     syncSection.dataset.settingsSection = 'subtitle-sync';

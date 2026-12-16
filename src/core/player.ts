@@ -24,6 +24,8 @@ import type { MediaPlayerClass, MediaInfo } from 'dashjs';
 import { dashHevcDefinitelyUnsupported } from './dash-codecs';
 import { hlsCodecSetIsHevcOnly, hlsHevcCodecMimeTypes, hlsHevcDefinitelyUnsupported } from './hls-codecs';
 import { playbackTimeouts } from './playback-timing';
+import { evaluateAvResync, type AvResyncState } from './av-sync';
+import { learnSubtitleOffset, recallSubtitleOffset, subSyncKey, type SubSyncStorage } from './sub-sync';
 
 type HlsCtor = typeof Hls;
 
@@ -715,6 +717,16 @@ export class ElfuraPlayer {
   private startupWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private stallWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
   private stallWatchdogDeadline = 0;
+  /** First `playing` ever seen on the current engine: startup errors count until then. */
+  private hasStartedPlayback = false;
+  private avSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private avFrameHandle: number | null = null;
+  private avLastFrameMediaTime: number | null = null;
+  private avLastFrameAtMs: number | null = null;
+  private avLastResyncAtMs = 0;
+  private avLastSeekAtMs = 0;
+  /** Test seam: an injected storage wins over globalThis.localStorage. */
+  private subSyncStorage: SubSyncStorage | null = null;
   /** Test seam: 0 = derive from playbackTimeouts (25 s floor, 2× startup). */
   private stallWatchdogMs = 0;
   /** Epoch ms of the last `playing` — 0 until this player has ever played. */
@@ -4259,6 +4271,7 @@ export class ElfuraPlayer {
       this.currentSubtitle = track;
       this.renderer?.setEnabled(true);
       this.renderer?.setCues(this.cues);
+      this.applyLearnedSubtitleOffset();
       this.emit('subtitleChange', { id: track.id, lang: track.lang, label: track.label });
       return true;
     } catch (err) {
@@ -4516,6 +4529,37 @@ export class ElfuraPlayer {
     this.renderer?.refresh();
     this.assRenderer?.setTimeOffset(-this.subtitleOffsetSec);
     this.emit('subtitleOffsetChange', { offsetSec: this.subtitleOffsetSec });
+    // Remember the dial-in for this provider + language so the next episode
+    // opens already synced instead of asking the viewer to redo it.
+    const key = this.currentSubtitleSyncKey();
+    if (key) learnSubtitleOffset(this.resolveSubSyncStorage(), key, this.subtitleOffsetSec);
+  }
+
+  private resolveSubSyncStorage(): SubSyncStorage | null {
+    if (this.subSyncStorage) return this.subSyncStorage;
+    try {
+      return (globalThis as { localStorage?: SubSyncStorage }).localStorage ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private currentSubtitleSyncKey(): string | null {
+    const track = this.currentSubtitle;
+    if (!track) return null;
+    const sourceId = this.currentSource?.sourceId ?? this.subtitleSourceKey;
+    if (!sourceId) return null;
+    return subSyncKey(sourceId, track);
+  }
+
+  /** Re-apply a previously learned offset when the same provider track loads. */
+  private applyLearnedSubtitleOffset(): void {
+    const key = this.currentSubtitleSyncKey();
+    if (!key) return;
+    const learned = recallSubtitleOffset(this.resolveSubSyncStorage(), key);
+    if (learned !== null && learned !== this.subtitleOffsetSec) {
+      this.setSubtitleOffset(learned);
+    }
   }
 
   nudgeSubtitleOffset(deltaSec: number): number {
@@ -5121,14 +5165,37 @@ export class ElfuraPlayer {
   private armStartupWatchdog(expectedSourceId: string | undefined, gaveProgressGrace = false): void {
     this.clearStartupWatchdog();
     if (!expectedSourceId || this.activeProbe) return;
+    const armedTime = this.video.currentTime;
     this.startupWatchdogTimer = setTimeout(() => {
       this.startupWatchdogTimer = null;
       if (
         this.destroyed ||
         this.activeProbe ||
-        this.currentSource?.id !== expectedSourceId ||
-        this.video.readyState >= 2
+        this.currentSource?.id !== expectedSourceId
       ) {
+        return;
+      }
+      if (this.video.readyState >= 2) {
+        // Data is present but the stream may still be wedged (a dead level that
+        // never delivers a first frame, or a decoder that never starts) — the
+        // old early-return here left those hung forever at e.g. "480p".
+        if (this.video.paused || this.video.ended) return;
+        if (this.video.currentTime > armedTime + 0.05) {
+          // Media time advanced: alive, keep watching the join.
+          this.armStartupWatchdog(expectedSourceId, true);
+          return;
+        }
+        if (Date.now() - this.attemptPulseAt <= 8_000) {
+          // Bytes still moved recently — a slow lane is not a dead lane.
+          this.armStartupWatchdog(expectedSourceId, true);
+          return;
+        }
+        if (!gaveProgressGrace) {
+          // One extra window so a healthy-but-slow first frame is never condemned.
+          this.armStartupWatchdog(expectedSourceId, true);
+          return;
+        }
+        this.failover();
         return;
       }
       // A parsed manifest proves the stream made progress; let playlists and
@@ -5150,8 +5217,82 @@ export class ElfuraPlayer {
     }, playbackTimeouts(this.currentSource?.traits).startup);
   }
 
+  /**
+   * Decoder-wedge recovery: video frames can freeze while the media clock
+   * (and the audio) keeps running, leaving A/V mismatched until the viewer
+   * seeks by hand. While playing, watch presented-frame time against the
+   * clock and issue a tiny back-seek to flush the decoder queue when they
+   * drift past tolerance. Uses requestVideoFrameCallback (frame callbacks
+   * stop firing outright when the decoder wedges) plus a 1s tick for the
+   * frozen-frame case; entirely inert when the API is missing or the tab
+   * is hidden.
+   */
+  private startAvSyncWatchdog(): void {
+    this.stopAvSyncWatchdog();
+    if (this.destroyed) return;
+    const v = this.video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number;
+      cancelVideoFrameCallback?: (handle: number) => void;
+    };
+    if (typeof v.requestVideoFrameCallback !== 'function') return;
+    const step = (_now: number, meta: { mediaTime: number }) => {
+      if (this.destroyed || v.paused || v.ended) {
+        this.avFrameHandle = null;
+        return;
+      }
+      this.avLastFrameMediaTime = Number.isFinite(meta?.mediaTime) ? meta.mediaTime : null;
+      this.avLastFrameAtMs = Date.now();
+      this.avFrameHandle = v.requestVideoFrameCallback!(step);
+    };
+    this.avFrameHandle = v.requestVideoFrameCallback(step);
+    this.avSyncTimer = setInterval(() => this.avResyncTick(), 1_000);
+  }
+
+  private stopAvSyncWatchdog(): void {
+    if (this.avSyncTimer) {
+      clearInterval(this.avSyncTimer);
+      this.avSyncTimer = null;
+    }
+    if (this.avFrameHandle !== null) {
+      const v = this.video as HTMLVideoElement & { cancelVideoFrameCallback?: (handle: number) => void };
+      if (typeof v.cancelVideoFrameCallback === 'function') {
+        try { v.cancelVideoFrameCallback(this.avFrameHandle); } catch { /* already fired */ }
+      }
+      this.avFrameHandle = null;
+    }
+    this.avLastFrameMediaTime = null;
+    this.avLastFrameAtMs = null;
+  }
+
+  private avResyncTick(): void {
+    if (this.destroyed) return;
+    const v = this.video;
+    const state: AvResyncState = {
+      currentTime: v.currentTime,
+      lastFrameMediaTime: this.avLastFrameMediaTime,
+      lastFrameAtMs: this.avLastFrameAtMs,
+      nowMs: Date.now(),
+      paused: v.paused,
+      ended: v.ended,
+      buffering: this.shell.dataset.buffering === 'true',
+      seeking: v.seeking,
+      hidden: typeof document !== 'undefined' ? document.hidden : false,
+      lastResyncAtMs: this.avLastResyncAtMs,
+      lastSeekAtMs: this.avLastSeekAtMs,
+    };
+    if (!evaluateAvResync(state)) return;
+    this.avLastResyncAtMs = Date.now();
+    // A tiny back-seek re-positions the media pipeline at the clock, flushing
+    // the stalled decoder queue — the same recovery a viewer performs by hand.
+    try {
+      v.currentTime = Math.max(0, v.currentTime - 0.05);
+    } catch { /* detached or seeking already */ }
+  }
+
   private teardownEngine(): void {
     this.subtitleRequestSeq++;
+    this.hasStartedPlayback = false;
+    this.stopAvSyncWatchdog();
     this.clearStartupWatchdog();
     this.clearNativeAudioTrackListeners();
     // Native media uses a property handler (rather than an engine instance), so
@@ -5485,7 +5626,7 @@ export class ElfuraPlayer {
 
       if (
         !data.fatal &&
-        this.video.readyState === 0 &&
+        !this.hasStartedPlayback &&
         /^(?:fragLoadError|fragLoadTimeOut|keyLoadError|keyLoadTimeOut|levelLoadError|levelLoadTimeOut|audioTrackLoadError|audioTrackLoadTimeOut)$/i.test(details)
       ) {
         startupFragErrors++;
@@ -6465,30 +6606,41 @@ export class ElfuraPlayer {
     v.addEventListener('play', () => this.emit('play', {}));
     v.addEventListener('pause', () => {
       this.clearSourceBufferingObservation();
+      this.stopAvSyncWatchdog();
       this.emit('pause', {});
     });
-    v.addEventListener('seeking', () => this.clearSourceBufferingObservation());
+    v.addEventListener('seeking', () => {
+      this.clearSourceBufferingObservation();
+      this.avLastSeekAtMs = Date.now();
+    });
     const retryPendingLateSourceUpgrade = () => {
       if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
     };
     v.addEventListener('canplay', retryPendingLateSourceUpgrade);
     v.addEventListener('seeked', retryPendingLateSourceUpgrade);
     v.addEventListener('ended', () => {
+      this.stopAvSyncWatchdog();
       this.emit('ended', {});
       if (this.input.config.autoplayNextEp || this.input.config.next) this.emit('episode:next', {});
     });
     v.addEventListener('waiting', () => {
       this.beginSourceBufferingObservation();
       this.armStallWatchdog();
+      // Before the first `playing` the stall watchdog is inert; keep the
+      // startup watchdog watching joins that stall between data and frames.
+      if (!this.lastPlayingAt && !this.startupWatchdogTimer && this.currentSource) {
+        this.armStartupWatchdog(this.currentSource.id);
+      }
       this.emit('buffering', {});
     });
-    v.addEventListener('loadeddata', () => this.clearStartupWatchdog());
     v.addEventListener('playing', () => {
       this.finishSourceBufferingObservation();
       this.clearStartupWatchdog();
       this.clearStallWatchdog();
       this.stallWatchdogDeadline = 0;
       this.lastPlayingAt = Date.now();
+      this.hasStartedPlayback = true;
+      this.startAvSyncWatchdog();
       this.emit('buffered', {});
       // A better source must prove it can play before we consider another
       // promotion. The engine sequence prevents a stale event from the previous
