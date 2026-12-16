@@ -346,10 +346,27 @@ async function loadLane(pageUrl) {
       }
       if (got) { via = `getSources:${got}`; anatomyExtra = { getSourcesStatus: g.status, got }; }
       else if (parsed && (parsed.encrypted || parsed.data) && typeof (parsed.data ?? parsed.sources) === 'string') {
-        // Encrypted payload: nonce from the embed page + rotating public keys.
+        // Encrypted payload. Primary: the page's own parseSourcePayload —
+        // base64url then XOR byte[i] ^ ((0x4D + (i % 23)) & 0xff), JSON inside.
         const enc = parsed.data ?? parsed.sources;
+        anatomyExtra = { getSourcesStatus: g.status, encrypted: true };
+        try {
+          let b64 = String(enc).replace(/-/g, '+').replace(/_/g, '/');
+          while (b64.length % 4) b64 += '=';
+          const bin = Buffer.from(b64, 'base64');
+          const outBuf = Buffer.from(bin.map((b, i) => b ^ ((0x4d + (i % 23)) & 0xff)));
+          const j = JSON.parse(outBuf.toString('utf8'));
+          const arr = Array.isArray(j) ? j : (Array.isArray(j.sources) ? j.sources : []);
+          let n = 0;
+          for (const sc of arr) if (sc && sc.file) { media.push(sc.file); n++; }
+          anatomyExtra.xorDecode = n ? n : `json-fail:${outBuf.toString('utf8').slice(0, 60)}`;
+          if (n) { via = `xor-decrypt:${n}`; anatomyExtra.decrypted = n; }
+        } catch (e) {
+          anatomyExtra.xorError = String(e?.message || e).slice(0, 90);
+        }
         const { nonce, via: nonceVia } = mcNonce(text);
-        anatomyExtra = { getSourcesStatus: g.status, encrypted: true, nonce: nonce ? String(nonce).slice(0, 64) : null, nonceVia };
+        anatomyExtra.nonce = nonce ? String(nonce).slice(0, 64) : null;
+        anatomyExtra.nonceVia = nonceVia;
 
         // Inline-AES attempt: this family's page embeds key material next to
         // `ciphertext` (WebCrypto AES-CBC style). Try page-derived keys/ivs.
@@ -382,7 +399,7 @@ async function loadLane(pageUrl) {
           }
           if (via && via.startsWith('aes:')) break;
         }
-        if (nonce) {
+        if (nonce && !media.length) {
           const keys = await mcKeys();
           anatomyExtra.keyNames = Object.keys(keys).slice(0, 4);
           for (const [kn, kv] of Object.entries(keys)) {
