@@ -17,10 +17,11 @@ const OWN_MEDIA_HOST = /^(?:img|gzip|api)\.rousav\.tech$/i;
 const MAX_PAGE_BYTES = 2_000_000;
 /**
  * MEASURED on runners 2026-11-25: page fetch for movie/550 answered in roughly
- * 1–2s including TLS. This is one HTML request per resolve, not an aggregation,
- * so the lane does not need an extended discovery budget and does not declare one.
+ * 1–2s including TLS. Re-measured 2026-12-16 after the api.rousav.tech
+ * rotation: watch pages answer in 6.5–7.5s and burst 502s under parallel
+ * probes, so the fetch bound below was raised to cover the slow class.
  */
-const PAGE_TIMEOUT_MS = 9000;
+const PAGE_TIMEOUT_MS = 12_000;
 /** Bounded output cap; retain all measured-host manifests without a low 8-row cutoff. */
 const MAX_MANIFEST_CANDIDATES = 32;
 /** Manifest URLs already in the page markup. No decryption is involved. */
@@ -97,6 +98,11 @@ export function createVidlyAdapter(options = {}) {
         id: 'source-4',
         label: 'Source 4',
         enabled: () => (env.ELFURA_VIDLY_ENABLED ?? '1') !== '0',
+        // The page is now the slow part (6.5–7.5s measured2026-12-16). Without
+        // a declared discovery budget the registry's short resolve window kills
+        // the fetch before it answers, which reads as "no candidates" — the
+        // exact 404 class live-source-verify reported after the host rotation.
+        discoveryTimeoutMs: 15_000,
         async resolve(query) {
             if (!/^\d{1,12}$/.test(query.tmdbId))
                 return { candidates: [] };
@@ -111,34 +117,45 @@ export function createVidlyAdapter(options = {}) {
                 ? `/watch/tv/${query.tmdbId}/${season}/${episode}`
                 : `/watch/movie/${query.tmdbId}`;
             const pageUrl = `${origin}${path}`;
-            const local = new AbortController();
-            const timer = setTimeout(() => local.abort(), PAGE_TIMEOUT_MS);
-            let html;
-            try {
-                const response = await fetchImpl(pageUrl, {
-                    headers: { 'User-Agent': UA, Accept: 'text/html', Referer: `${origin}/` },
-                    redirect: 'follow',
-                    signal: query.signal ?? local.signal,
-                });
-                if (!response.ok) {
-                    await response.body?.cancel().catch(() => { });
-                    return { candidates: [] };
+            // The origin bursts 502s under parallel probes (measured 2026-12-16).
+            // One bounded retry rides out a single bad response; each attempt is
+            // capped by PAGE_TIMEOUT_MS and the whole loop stays inside the
+            // declared discovery budget.
+            let html = null;
+            for (let attempt = 0; attempt < 2 && html === null; attempt += 1) {
+                if (attempt > 0)
+                    await new Promise((resolve) => setTimeout(resolve, 350));
+                const local = new AbortController();
+                const timer = setTimeout(() => local.abort(), PAGE_TIMEOUT_MS);
+                try {
+                    const response = await fetchImpl(pageUrl, {
+                        headers: { 'User-Agent': UA, Accept: 'text/html', Referer: `${origin}/` },
+                        redirect: 'follow',
+                        signal: query.signal ? AbortSignal.any([query.signal, local.signal]) : local.signal,
+                    });
+                    if (!response.ok) {
+                        await response.body?.cancel().catch(() => { });
+                        continue;
+                    }
+                    const declared = Number(response.headers.get('content-length') || 0);
+                    if (declared > MAX_PAGE_BYTES) {
+                        await response.body?.cancel().catch(() => { });
+                        continue;
+                    }
+                    const text = await response.text();
+                    if (text.length > MAX_PAGE_BYTES)
+                        continue;
+                    html = text;
                 }
-                const declared = Number(response.headers.get('content-length') || 0);
-                if (declared > MAX_PAGE_BYTES) {
-                    await response.body?.cancel().catch(() => { });
-                    return { candidates: [] };
+                catch {
+                    // aborted or network error — the retry decides whether this is fatal
                 }
-                html = await response.text();
-                if (html.length > MAX_PAGE_BYTES)
-                    return { candidates: [] };
+                finally {
+                    clearTimeout(timer);
+                }
             }
-            catch {
+            if (html === null)
                 return { candidates: [] };
-            }
-            finally {
-                clearTimeout(timer);
-            }
             return { candidates: vidlyCandidates(html, pageUrl) };
         },
     };

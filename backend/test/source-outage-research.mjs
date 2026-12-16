@@ -121,7 +121,10 @@ async function source1ManifestMatrix(name, tmdbId, type) {
     let rows = null;
     try {
       const json = JSON.parse(body);
-      rows = Array.isArray(json) ? json : (json && Array.isArray(json.data) ? json.data : null);
+      // Measured shape: { data: { sources: [ { quality, url }, … ] } }
+      if (Array.isArray(json)) rows = json;
+      else if (json && Array.isArray(json.data)) rows = json.data;
+      else if (json && json.data && Array.isArray(json.data.sources)) rows = json.data.sources;
       if (!rows) out.shape = { keys: Object.keys(json || {}).slice(0, 8), head: body.slice(0, 160) };
     } catch {
       out.shape = { parse: 'not-json', head: body.slice(0, 160) };
