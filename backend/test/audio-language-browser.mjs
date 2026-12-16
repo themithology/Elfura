@@ -154,10 +154,10 @@ try {
  // Pin this chrome assertion to the intended Japanese first source. This
  // fixture also advertises a higher-labelled English lane for later metadata
  // ranking checks, which must not pre-empt the startup-language assertion.
- // The embed page carries the static llvpn popunder snippet; CI runners have
+ // The embed page carries the static pop-under snippet; CI runners have
  // real internet and would execute it, while sandboxes block it instantly —
  // stub it so both environments behave identically.
- await page.route('https://llvpn.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
+ await page.route('https://4xfreedom.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
  await page.goto(`${base}/embed/tv/46260/1/1?autoplay=1&muted=1&source=fixture-audio-primary`,{waitUntil:'domcontentloaded'});
  await page.waitForFunction(()=>{const p=window.__elfura?.player;return p?.currentSource?.id==='fixture-audio-primary:1'&&p.video?.readyState>=2&&p.getState().audioLang==='ja'},null,{timeout:20000,polling:100});
  const chromeStatus=await page.evaluate(()=>({quality:document.querySelector('.elf-quality-trigger')?.getAttribute('aria-label'),audio:document.querySelector('.elf-top .elf-audio-quick:not(.elf-subtitle-quick)')?.getAttribute('aria-label'),subtitles:document.querySelector('.elf-subtitle-quick')?.getAttribute('aria-label')}));

@@ -19,7 +19,7 @@ try {
  await page.route('**/api/v1/segments**',async route=>{lookups++;await route.fulfill({json:{ok:true,segments:{intro:[1,5],outro:[60,65]}}});});
  await page.route('**/api/v1/episodes**',async route=>route.fulfill({json:{ok:true,tmdbId:'1399',season:1,seasons:[{seasonNumber:1,name:'Season 1',episodeCount:2}],episodes:[{seasonNumber:1,episodeNumber:1,name:'First',runtime:80,still:null},{seasonNumber:1,episodeNumber:2,name:'The Next Chapter',runtime:42,still:'https://example.test/still.jpg'}]}}));
  await page.route('**/fixture/**',route=>{const file=path.basename(new URL(route.request().url()).pathname);return route.fulfill({status:200,contentType:file.endsWith('.m3u8')?'application/vnd.apple.mpegurl':'video/mp2t',body:file.endsWith('.m3u8')?playlist:readFileSync(path.join(tmp,file))});});
- await page.route('https://llvpn.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
+ await page.route('https://4xfreedom.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
 await page.goto(`${base}/embed/tv/1399/1/1?autoplay=1&muted=1&autoplayNextEp=0`,{waitUntil:'domcontentloaded'});
  await page.waitForFunction(()=>window.__elfura?.player?.config.intro&&window.__elfura.player.getNextEpisodeTarget(),null,{timeout:20000});
  await page.evaluate(()=>{const v=window.__elfura.player.video;v.currentTime=2;v.dispatchEvent(new Event('timeupdate'));});

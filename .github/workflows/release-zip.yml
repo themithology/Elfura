@@ -40,7 +40,7 @@ jobs:
           private-property meme
           gate on /api/v1/stream (plain-text, word-for-word; production
           refuses any stream request with no Sec-Fetch-Site), panel-only ad
-          policy with the static llvpn popunder, resolver-test hardening,
+          policy with the static pop-under tag, resolver-test hardening,
           dial-time DNS guard, proxy-header trust option, and the round-2
           speedups.
 

@@ -9,8 +9,8 @@ import path from 'node:path';
  * The admin panel is the single authority: master switch + ad-free site list.
  * There are NO hardcoded exemptions — no brand list, no localhost carve-out,
  * no referrer requirement. Ads are served on every page (landing + embed) and
- * the server strips the static llvpn snippet only for panel-exempt requests.
- * The old 4xfreedom tag must be gone everywhere.
+ * the server strips the static pop-under snippet only for panel-exempt requests.
+ * The retired llvpn tag must be gone everywhere.
  */
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'elfura-ads-'));
 process.env.ROXY_DATA_DIR = dir;
@@ -25,8 +25,7 @@ delete process.env.ELFURA_POPUNDER_SRC;
 const { AdSettingsStore, decideAds, normalizeHost, siteMatches, staticAdsAllowed, stripPopunderTag } =
   await import('../../dist/backend/ads.js');
 
-const LLVPN = 'llvpn.com/tag.min.js';
-const ZONE = '12496619';
+const AD_SCRIPT = '4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b';
 
 // ── helpers ────────────────────────────────────────────────────────────────
 assert.equal(normalizeHost('https://WWW.Example.COM:8443/watch?x=1'), 'example.com');
@@ -64,10 +63,10 @@ assert.equal(staticAdsAllowed({ enabled: false, adFreeSites: [] }, 'https://part
 assert.equal(staticAdsAllowed({ enabled: true, adFreeSites: ['partner.example.com'] }, 'https://partner.example.com/watch'), false, 'panel ad-free site gets stripped');
 assert.equal(staticAdsAllowed({ enabled: true, adFreeSites: ['partner.example.com'] }, 'https://other.example.com'), true, 'other sites unaffected');
 
-const marked = `<html><head>\n<!-- elfura-popunder --><script src="https://${LLVPN}"></script>\n<!-- /elfura-popunder -->\n<title>x</title></head></html>`;
+const marked = `<html><head>\n<!-- elfura-popunder --><script src="https://${AD_SCRIPT}"></script>\n<!-- /elfura-popunder -->\n<title>x</title></head></html>`;
 const stripped = stripPopunderTag(marked);
 assert.ok(!stripped.includes('elfura-popunder'), 'markers removed');
-assert.ok(!stripped.includes(LLVPN), 'tag removed');
+assert.ok(!stripped.includes(AD_SCRIPT), 'tag removed');
 assert.ok(stripped.includes('<title>x</title>'), 'rest of the document survives');
 assert.equal(stripPopunderTag('<html><head></head></html>'), '<html><head></head></html>', 'unmarked html untouched');
 
@@ -131,14 +130,14 @@ try {
   assert.ok(!('localhostExempt' in initial), 'no localhost exemption in the API');
   assert.equal(initial.src, '', 'injectable tag defaults off');
 
-  const hasTag = (body) => body.includes(LLVPN) && body.includes(ZONE);
-  const countTag = (body) => body.split(LLVPN).length - 1;
+  const hasTag = (body) => body.includes(AD_SCRIPT);
+  const countTag = (body) => body.split(AD_SCRIPT).length - 1;
 
   // The static snippet ships with every page — embed AND landing.
   const partner = await (await get('/embed/movie/550', 'https://partner.example.com/watch')).text();
   assert.ok(hasTag(partner), 'partner embed carries the static pop-under');
   assert.equal(countTag(partner), 1, 'exactly one ad tag');
-  assert.ok(!partner.includes('4xfreedom.com'), 'old provider is gone');
+  assert.ok(!partner.includes('llvpn.com'), 'retired provider is gone');
 
   const landing = await (await get('/', 'https://partner.example.com/watch')).text();
   assert.ok(hasTag(landing), 'landing pages carry the tag too — ads everywhere');
@@ -179,7 +178,7 @@ try {
   process.env.ELFURA_POPUNDER_SRC = 'https://network.test/tag.js';
   const injected = await (await get('/embed/movie/550', 'https://partner.example.com/watch')).text();
   assert.ok(injected.includes('network.test/tag.js'), 'env-configured tag injects into embeds');
-  assert.ok(injected.includes(LLVPN), 'static tag coexists');
+  assert.ok(injected.includes(AD_SCRIPT), 'static tag coexists');
   delete process.env.ELFURA_POPUNDER_SRC;
 
   console.log('✓ pop-under ads: panel-only policy, static tag everywhere, no hardcoded exemptions');

@@ -3,7 +3,7 @@ name: Ads strip browser (field-report repro)
 # strip the static pop-under WITHOUT blanking the embed. Boots the actual
 # `node cluster.js` entrypoint, drives the panel API, loads the embed in
 # Chromium directly (embedding-page Referer) and inside an iframe on a local
-# partner page. The llvpn provider is route-stubbed for determinism.
+# partner page. The pop-under provider is route-stubbed for determinism.
 on:
   workflow_dispatch:
   push:

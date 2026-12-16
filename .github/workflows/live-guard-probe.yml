@@ -71,18 +71,18 @@ jobs:
             -H 'Referer: https://partner.example.com/watch' \
             "$TARGET/"
           tr -d '\r' < /tmp/d.hdr | grep -iE '^HTTP' || true
-          if grep -q 'llvpn.com/tag.min.js' /tmp/d.body; then
-            echo "::notice::D: LIVE BUILD HAS the llvpn static tag (0e32742+ ads system)"
+          if grep -q '4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b' /tmp/d.body; then
+            echo "::notice::D: LIVE BUILD HAS the static pop-under tag (ads system)"
           elif grep -q 'monetag' /tmp/d.body; then
             echo "::notice::D: live build has the monetag meta only (c90bb64-era zip)"
           else
-            echo "::notice::D: no llvpn, no monetag — pre-ads-system build is live"
+            echo "::notice::D: no pop-under tag — pre-ads-system build is live"
           fi
           ECODE=$(curl -sS -o /tmp/e.body -w '%{http_code}' --max-time 15 \
             -H 'Referer: https://partner.example.com/watch' \
             "$TARGET/embed/movie/550")
           echo "::notice::E: embed response status = $ECODE (403 here = site banned -> blank iframe)"
-          if grep -q 'llvpn.com/tag.min.js' /tmp/e.body; then
+          if grep -q '4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b' /tmp/e.body; then
             echo "::notice::D: embed carries the static tag (ads-on state for this referer)"
           else
             echo "::notice::D: embed has NO static tag — either ad-free marked, stripped, or old build"

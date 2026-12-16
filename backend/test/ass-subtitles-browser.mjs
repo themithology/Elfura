@@ -87,7 +87,7 @@ try {
   await page.route('https://fonts.gstatic.com/**', (route) => route.abort());
   // The static pop-under ships in embed.html; keep tests offline-deterministic
   // by stubbing the provider instead of letting the real network answer.
-  await page.route('https://llvpn.com/**', (route) => route.fulfill({
+  await page.route('https://4xfreedom.com/**', (route) => route.fulfill({
     status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */',
   }));
   await page.goto(`http://127.0.0.1:${address.port}/embed.html`, { waitUntil: 'domcontentloaded' });
