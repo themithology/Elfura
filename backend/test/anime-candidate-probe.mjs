@@ -426,6 +426,10 @@ async function loadLane(pageUrl) {
     if (modeA >= 0) anatomy.flow = text.slice(modeA, modeA + 1600).replace(/\s+/g, ' ').trim();
     anatomy.params = [...new Set([...text.matchAll(/params\.get\(["']([A-Za-z0-9_]+)["']\)/g)].map((m) => m[1]))].slice(0, 12);
     anatomy.nonceCtx = contextsAround(text, ['nonce', '_gg_fb', 'xy_ws', 'is_th', 'data-dpi'], 3, 160);
+    // The player config block around initialSources holds this family's nonce field.
+    anatomy.cfg = contextsAround(text, ['initialSources'], 1, 900);
+    anatomy.metas = [...new Set([...text.matchAll(/<meta[^>]+name=["']([^"']+)["']/gi)].map((m) => m[1]))].slice(0, 14);
+    anatomy.globals = [...new Set([...text.matchAll(/(?:window\.|var\s+)([A-Za-z_$][\w$]{2,24})\s*=/g)].map((m) => m[1]))].slice(0, 18);
     try { anatomy.js = await scriptRecon(pageUrl, text); } catch { anatomy.js = null; }
   }
   if (tokenCtx) anatomy.tokenCtx = tokenCtx;
