@@ -304,13 +304,30 @@ async function segmentMatrix(masterUrl, referer, origin) {
     const m = await timeoutFetch(masterUrl, 9000, { headers: H(true, referer), redirect: 'follow' });
     out.master = m.status;
     const mText = m.ok ? await m.text() : '';
-    const varLine = mText.split('\n').find((l) => l.trim() && !l.startsWith('#'));
-    if (!varLine) { out.note = 'no-variant-line'; return out; }
-    const vUrl = new URL(varLine.trim(), masterUrl).href;
-    const v = await timeoutFetch(vUrl, 9000, { headers: H(true, referer), redirect: 'follow' });
-    out.variant = v.status;
-    const vText = v.ok ? await v.text() : '';
-    const lines = vText.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    const mLines = mText.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    out.masterVariants = mLines.length;
+    if (!mLines.length) { out.note = 'no-variant-line'; return out; }
+    // Scan up to five variants: the first line can be a decoy playlist while a
+    // later level carries the real segments the player actually decodes.
+    out.variants = [];
+    let vUrl = null;
+    let lines = [];
+    for (const candidate of mLines.slice(0, 5)) {
+      const abs = new URL(candidate, masterUrl).href;
+      const v = await timeoutFetch(abs, 9000, { headers: H(true, referer), redirect: 'follow' });
+      const vText = v.ok ? await v.text() : '';
+      const vLines = vText.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+      const hist = {};
+      for (const l of vLines) {
+        const path = l.split('?')[0];
+        const mm = path.match(/\.([A-Za-z0-9]{1,6})$/);
+        const ext = mm ? mm[1].toLowerCase() : '(none)';
+        hist[ext] = (hist[ext] || 0) + 1;
+      }
+      out.variants.push({ status: v.status, lines: vLines.length, hist, url: abs.slice(-70) });
+      if (!vUrl && vLines.length) { vUrl = abs; lines = vLines; out.variant = v.status; }
+    }
+    if (!vUrl) { out.note = 'no-variant-content'; return out; }
     // Playlists can lead with sprite/preview lines (e.g. .webp): target a real
     // media segment first, and record what we skipped.
     const isMedia = (l) => /\.(ts|m4s|mp4|cmfv|cmfa|aac|mov|webm|m4a)(\?|$)/i.test(l);
