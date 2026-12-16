@@ -310,9 +310,15 @@ async function segmentMatrix(masterUrl, referer, origin) {
     const v = await timeoutFetch(vUrl, 9000, { headers: H(true, referer), redirect: 'follow' });
     out.variant = v.status;
     const vText = v.ok ? await v.text() : '';
-    const segLine = vText.split('\n').find((l) => l.trim() && !l.startsWith('#'));
+    const lines = vText.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    // Playlists can lead with sprite/preview lines (e.g. .webp): target a real
+    // media segment first, and record what we skipped.
+    const isMedia = (l) => /\.(ts|m4s|mp4|cmfv|cmfa|aac|mov|webm|m4a)(\?|$)/i.test(l);
+    const segLine = lines.find(isMedia) || lines[0];
     if (!segLine) { out.note = 'no-segment-line'; return out; }
-    const segUrl = new URL(segLine.trim(), vUrl).href;
+    out.variantLineCount = lines.length;
+    out.skipped = lines.filter((l) => l !== segLine && !isMedia(l)).slice(0, 3).map((l) => l.split('?')[0].slice(-60));
+    const segUrl = new URL(segLine, vUrl).href;
     out.segUrl = segUrl.slice(0, 160);
     const combos = {
       refOrigin: H(true, referer),
