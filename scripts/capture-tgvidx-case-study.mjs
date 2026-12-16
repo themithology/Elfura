@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 export const TARGET_URL = 'https://tgvidx.lovable.app/embed/movie/550';
 const MAX_REQUESTS = 500;
 const MAX_CAPTURE_MS = 20_000;
-const ELFURA_RELAY_HOSTS = new Set(['embed.theogpiratebot.online', 'embed.theogpiratebot.to']);
+const ELFURA_RELAY_HOSTS = new Set(['embed.theogpiratebot.to', 'embed.theogpiratebot.to']);
 const SECRET_SEGMENT = /^(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{48,})$/;
 const SENSITIVE_PATH_KEY = /^(?:access[-_]?token|api[-_]?key|auth(?:orization)?|auth[-_]?token|client[-_]?secret|credential|key|nonce|password|pltoken|secret|session|sig(?:nature)?|ticket|token)$/i;
 const SENSITIVE_TEXT = /\b(?:Bearer|Basic)\s+[^\s,;]+|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:access[-_]?token|api[-_]?key|authorization|client[-_]?secret|password|pltoken|refresh[-_]?token|secret|session[-_]?token|ticket|x-api-key)\s*[:=]\s*["']?[^\s"'&,;]+/gi;

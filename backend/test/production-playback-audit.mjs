@@ -3,7 +3,7 @@
 import { appendFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
-const base = (process.env.AUDIT_BASE || 'https://embed.theogpiratebot.online').replace(/\/+$/, '');
+const base = (process.env.AUDIT_BASE || 'https://embed.theogpiratebot.to').replace(/\/+$/, '');
 const clean = (v) => String(v).replace(/[\r\n]+/g, ' ');
 const notice = (title, msg) => console.log(`::notice title=${clean(title)}::${clean(msg).slice(0, 900)}`);
 const errNote = (step, err) => console.log(`::error title=Probe::step=${clean(step)} ${clean(String(err?.name ?? 'Error'))}`);

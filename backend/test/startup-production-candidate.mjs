@@ -7,13 +7,13 @@ const body=readFileSync(`dist/assets/${bundle}`);
 const browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
 const page=await browser.newPage({viewport:{width:393,height:873},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
 const started=Date.now(),events=[],pending=new Map();
-page.on('request',r=>{try{const u=new URL(r.url());if(u.pathname.includes('/api/v1/stream')||['media','xhr','fetch'].includes(r.resourceType())&&u.hostname!=='embed.theogpiratebot.online')pending.set(r,{stage:u.pathname.includes('/api/v1/stream')?'relay':'external',start:Date.now()-started});}catch{}});
+page.on('request',r=>{try{const u=new URL(r.url());if(u.pathname.includes('/api/v1/stream')||['media','xhr','fetch'].includes(r.resourceType())&&u.hostname!=='embed.theogpiratebot.to')pending.set(r,{stage:u.pathname.includes('/api/v1/stream')?'relay':'external',start:Date.now()-started});}catch{}});
 page.on('response',r=>{const p=pending.get(r.request());if(p)events.push({...p,done:Date.now()-started,status:r.status(),ct:(r.headers()['content-type']||'').split(';')[0]});});
 page.on('requestfailed',r=>{const p=pending.get(r);if(p)events.push({...p,done:Date.now()-started,error:r.failure()?.errorText});});
 let injected=false;await page.route('**/assets/embed-*.js',route=>{injected=true;return route.fulfill({status:200,contentType:'application/javascript',body});});
 try {
  const nav=Date.now(),type=process.env.TRACE_TYPE||'movie',id=process.env.TRACE_ID||'693134',route=type==='tv'?`tv/${id}/1/1`:`movie/${id}`;
- await page.goto(`https://embed.theogpiratebot.online/embed/${route}?autoplay=1&muted=1`,{waitUntil:'domcontentloaded',timeout:30000});
+ await page.goto(`https://embed.theogpiratebot.to/embed/${route}?autoplay=1&muted=1`,{waitUntil:'domcontentloaded',timeout:30000});
  await page.waitForFunction(()=>window.__elfura?.player,null,{timeout:15000});const ready=Date.now();
  let states=[];
  for(let i=0;i<24;i++){

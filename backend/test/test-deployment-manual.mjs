@@ -6,7 +6,7 @@ const page=await browser.newPage({viewport:{width:393,height:873},isMobile:true,
 let errors=[];page.on('console',m=>{if(m.type()==='error')errors.push(m.text().replace(/https?:\/\/[^\s"']+/g,'[url]').slice(0,180));});page.on('pageerror',e=>errors.push(e.message.slice(0,180)));page.on('requestfailed',r=>{try{const u=new URL(r.url());if(u.hostname==='opal.coffaie.online')errors.push(`${u.pathname}: ${r.failure()?.errorText}`);}catch{}});
 try{
  if(mode==='iframe'){
-  await page.goto('https://embed.theogpiratebot.online/',{waitUntil:'domcontentloaded',timeout:30000});
+  await page.goto('https://embed.theogpiratebot.to/',{waitUntil:'domcontentloaded',timeout:30000});
   await page.evaluate(()=>{let f=document.createElement('iframe');f.src='http://opal.coffaie.online:4019/embed/movie/940721';document.body.appendChild(f);});
   await page.waitForTimeout(10000);
   const frames=page.frames().map(f=>({origin:(()=>{try{return new URL(f.url()).origin}catch{return ''}})(),player:f.url().includes('/embed/movie/940721')}));

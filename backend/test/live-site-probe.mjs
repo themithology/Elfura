@@ -9,7 +9,7 @@
  * Reports only counts/labels/statuses via GitHub annotations — never URLs,
  * tokens, or provider identifiers.
  */
-const SITE = (process.env.SITE_ORIGIN || 'https://embed.theogpiratebot.online').replace(/\/+$/, '');
+const SITE = (process.env.SITE_ORIGIN || 'https://embed.theogpiratebot.to').replace(/\/+$/, '');
 const TYPE = (process.env.PROBE_TYPE || 'movie') === 'tv' ? 'tv' : 'movie';
 const TMDB = process.env.PROBE_TMDB || '693134';
 const SEASON = process.env.PROBE_SEASON || '1';

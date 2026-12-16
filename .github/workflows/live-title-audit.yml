@@ -200,7 +200,7 @@ jobs:
 
       - name: Production health probe (which build is actually deployed)
         run: |
-          for host in theogpiratebot.online embed.theogpiratebot.online; do
+          for host in theogpiratebot.to embed.theogpiratebot.to; do
             out=$(curl -sS -m 12 "https://$host/api/v1/health" 2>&1 || true)
             echo "[health] $host -> $out"
             echo "::notice title=ProdHealth::$host -> $(printf '%s' "$out" | head -c 500)"

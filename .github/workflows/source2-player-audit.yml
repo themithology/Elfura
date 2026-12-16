@@ -43,7 +43,7 @@ jobs:
         env:
           TEST_PATH: ${{ matrix.path }}
           TEST_QUERY: ${{ matrix.query }}
-          AUDIT_BASE: https://embed.theogpiratebot.online
+          AUDIT_BASE: https://embed.theogpiratebot.to
   local:
     runs-on: ubuntu-latest
     timeout-minutes: 15
