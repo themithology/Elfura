@@ -139,7 +139,7 @@ function collectMedia(text, base) {
   return [...found].sort((a, b) => rank(a) - rank(b));
 }
 
-async function sniff(url, referer, origin) {
+async function sniff(url, referer, origin, cookie) {
   try {
     const r = await timeoutFetch(url, 9000, {
       headers: {
@@ -147,6 +147,7 @@ async function sniff(url, referer, origin) {
         Accept: '*/*',
         Referer: referer,
         ...(origin ? { Origin: origin, 'X-Requested-With': 'XMLHttpRequest' } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
         Range: 'bytes=0-2047',
       },
       redirect: 'follow',
@@ -183,6 +184,71 @@ async function loadLane(pageUrl) {
   let media = collectMedia(text, pageUrl);
   let via = 'page';
   const anatomy = { pageLen: text.length, iframes: [], scripts: [], urls: [], markers: [] };
+  // ── FAST PATH 1: megacloud-family embeds carry an `initialSources` blob in the
+  // page config. Decode it (base64 JSON with sources[]) without any player JS.
+  const init = text.match(/initialSources:\s*"([A-Za-z0-9_\-+/=]{40,})"/);
+  if (init) {
+    for (const attempt of [init[1], init[1].replace(/-/g, '+').replace(/_/g, '/')]) {
+      try {
+        const j = JSON.parse(Buffer.from(attempt, 'base64').toString('utf8'));
+        const srcs = j?.sources || j?.data?.sources || [];
+        for (const sc of srcs) if (sc?.file) media.push(sc.file);
+        if (srcs.length) { via = 'initialSources'; break; }
+      } catch { /* next decode */ }
+    }
+  }
+
+  // ── FAST PATH 2: same family answers a plain JSON API:
+  // GET /embed-2/v3/e-1/getSources?id=<anilistId>-<ep>-<server>-<track>
+  const embM = pageUrl.match(/embed\/(\d+)/) || pageUrl.match(/(?:^|\/)(\d+)\?/);
+  if (embM && !media.length) {
+    try {
+      const eu = new URL(pageUrl);
+      const ep = eu.searchParams.get('ep') || eu.searchParams.get('episode') || '1';
+      const track = eu.searchParams.get('type') || eu.searchParams.get('track') || 'sub';
+      const server = eu.searchParams.get('server') || '1';
+      const gsUrl = new URL(`/embed-2/v3/e-1/getSources?id=${encodeURIComponent(`${embM[1]}-${ep}-${server}-${track}`)}`, eu.origin);
+      const g = await timeoutFetch(gsUrl.href, 9000, {
+        headers: { 'User-Agent': UA, Referer: pageUrl, Accept: 'application/json', Origin: eu.origin },
+      });
+      const txt = g.ok ? await g.text() : '';
+      let parsed = null;
+      try { parsed = JSON.parse(txt); } catch { /* encoded */ }
+      const collect = (obj) => {
+        const srcs = obj?.sources || obj?.data?.sources || [];
+        for (const sc of srcs) if (sc?.file) media.push(sc.file);
+        return srcs.length;
+      };
+      let got = parsed ? collect(parsed) : 0;
+      if (!got && parsed) {
+        for (const v of [parsed, parsed.data, parsed.result].filter(Boolean)) {
+          for (const val of Object.values(v)) {
+            if (typeof val !== 'string' || val.length < 40) continue;
+            try { got += collect(JSON.parse(Buffer.from(val, 'base64').toString('utf8'))); } catch { /* next */ }
+          }
+        }
+      }
+      if (got) { via = `getSources:${got}`; }
+      else anatomyExtra = { getSourcesStatus: g.status, body: txt.slice(0, 300) };
+    } catch { /* api failed */ }
+  }
+
+  // ── FAST PATH 3 (megaup family): the master path is predictable
+  // /hls/anime/<slug>/s<season>/ep<n>/<track>/master.m3u8 but needs the token the
+  // embed page holds. Fetch the embed page first: keep its cookies, grab token JS.
+  if (/megaup/i.test(pageUrl)) {
+    try {
+      const pr = await timeoutFetch(pageUrl, 9000, { headers: { 'User-Agent': UA, Accept: 'text/html' } });
+      if (pr.ok) {
+        const setc = typeof pr.headers.getSetCookie === 'function' ? pr.headers.getSetCookie() : [];
+        embedCookie = setc.map((c) => c.split(';')[0]).join('; ');
+        const ptxt = await pr.text();
+        tokenCtx = contextsAround(ptxt, ['token', 'm3u8', 'sign', 'expire'], 3, 260);
+        anatomy.pageStatus = pr.status;
+      } else anatomy.pageStatus = pr.status;
+    } catch { /* page failed */ }
+  }
+
   if (!media.length) {
     // Follow player iframes one level down (vidcloud/megaplay hydrate there).
     const iframes = [...text.matchAll(/<iframe\b[^>]*\bsrc=["']([^"']+)["']/gi)]
@@ -221,8 +287,9 @@ async function loadLane(pageUrl) {
     anatomy.params = [...new Set([...text.matchAll(/params\.get\(["']([A-Za-z0-9_]+)["']\)/g)].map((m) => m[1]))].slice(0, 12);
     try { anatomy.js = await scriptRecon(pageUrl, text); } catch { anatomy.js = null; }
   }
+  if (tokenCtx) anatomy.tokenCtx = tokenCtx;
+  if (anatomyExtra) anatomy.anatomyExtra = anatomyExtra;
   if (!media.length) return { ok: false, status, reason: text ? 'no-media' : 'empty', mediaCount: 0, anatomy };
-  // MODE A without JS: if the embed URL itself carries a direct stream param, use it.
   try {
     const ep = new URL(pageUrl);
     for (const k of ['url', 'file', 'src', 'playlist', 'stream', 'hls']) {
@@ -233,6 +300,10 @@ async function loadLane(pageUrl) {
 
   // Decode one base64 stream payload for diagnostics and as an extra route.
   let payloadInfo = null;
+  let payloadInfoNote = null;
+  let anatomyExtra = null;
+  let embedCookie = '';
+  let tokenCtx = null;
   for (const u of media) {
     const b64 = (u.match(/api\/stream\/hls\/([A-Za-z0-9+/=_-]{40,})/) || [])[1];
     if (!b64) continue;
@@ -249,7 +320,7 @@ async function loadLane(pageUrl) {
   let measured = null;
   for (const url of [...media].slice(0, 4)) {
     const sameOrigin = new URL(url, pageUrl).origin === new URL(pageUrl).origin;
-    const m = await sniff(url, pageUrl, sameOrigin ? new URL(pageUrl).origin : undefined);
+    const m = await sniff(url, pageUrl, sameOrigin ? new URL(pageUrl).origin : undefined, embedCookie || undefined);
     const realMedia = m.kind === 'HLS' || m.kind === 'MP4' || (m.kind === 'TS' && m.bytes >= 1024);
     if (!measured || (realMedia && !measured.real) || (realMedia === measured.real && m.bytes > measured.bytes)) {
       measured = { ...m, real: realMedia };
@@ -263,6 +334,9 @@ async function loadLane(pageUrl) {
     via,
     mediaCount: media.length,
     ...(payloadInfo ? { payload: payloadInfo } : {}),
+    ...(payloadInfoNote ? { extractedVia: payloadInfoNote } : {}),
+    ...(anatomyExtra ? { anatomyExtra } : {}),
+    ...(tokenCtx ? { tokenCtx } : {}),
     bytes: measured?.bytes ?? 0,
     httpStatus: measured?.status ?? 0,
     kind: measured?.kind ?? 'none',
@@ -355,7 +429,7 @@ const main = async () => {
     perLane[a.lane] ??= [];
     if (perLane[a.lane].length < 2) perLane[a.lane].push(a);
   }
-  const anatomy = Object.values(perLane).flat().slice(0, 6);
+  const anatomy = Object.values(perLane).flat().slice(0, 4);
   anatomy.forEach((a, i) => {
     const body = JSON.stringify(a).replace(/\n/g, '%0A');
     console.log(`::notice title=AniXoAnatomy${i}::${body.length > 3750 ? body.slice(0, 3750) : body}`);
