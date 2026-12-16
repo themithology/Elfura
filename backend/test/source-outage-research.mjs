@@ -206,6 +206,55 @@ async function vidlyResolveSim(name, watchUrl, tries = 3) {
   return out;
 }
 
+/**
+ * End-to-end media chain for source-4: page → first allowlisted master.m3u8 →
+ * first variant leaf → first segment, with the adapter's exact headers.
+ * Shows precisely where the chain dies (page is known good from the census).
+ */
+async function vidlyMediaChain(name, watchUrl) {
+  const UA_V = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
+  const ALLOW = /^(?:img|gzip|api)\.rousav\.tech$/i;
+  const H = { 'User-Agent': UA_V, Referer: watchUrl, Origin: 'https://vidly.pro' };
+  const out = { name, steps: [] };
+  const get = async (label, url, headers) => {
+    const t0 = Date.now();
+    try {
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(9000) });
+      const text = await res.text().catch(() => '');
+      const step = { label, status: res.status, ms: Date.now() - t0, ct: (res.headers.get('content-type') || '').split(';')[0], len: text.length, head: text.slice(0, 110).replace(/\s+/g, ' ') };
+      out.steps.push(step);
+      return { res, text };
+    } catch (e) {
+      out.steps.push({ label, error: String(e?.cause?.code || e?.name || e).slice(0, 40), ms: Date.now() - t0 });
+      return { res: null, text: '' };
+    }
+  };
+  try {
+    const page = await get('page', watchUrl, { 'User-Agent': UA_V, Accept: 'text/html', Referer: 'https://vidly.pro/' });
+    const masters = [...page.text.matchAll(/https?:\/\/[^\s"'<>\\]+?\.m3u8[^\s"'<>\\]*/gi)]
+      .map((m) => m[0].replace(/\\+$/, ''))
+      .filter((u) => { try { return ALLOW.test(new URL(u).hostname); } catch { return false; } });
+    out.masters = masters.length;
+    if (!masters.length) return out;
+    const master = await get('master', masters[0], H);
+    const variantLine = master.text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#') && /\.(m3u8|mp4)(\?|$)/i.test(l));
+    out.variantLine = variantLine ? variantLine.slice(0, 140) : null;
+    if (!variantLine) return out;
+    let variantUrl = variantLine;
+    try { variantUrl = new URL(variantLine, masters[0]).href; } catch {}
+    const variant = await get('variant', variantUrl, H);
+    const segLine = variant.text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#') && !/^https?:\/\//.test(l) === false || (l && !l.startsWith('#') && /\.(ts|m4s|mp4)(\?|$)/i.test(l)));
+    out.segLine = segLine ? segLine.slice(0, 140) : null;
+    if (!segLine) return out;
+    let segUrl = segLine;
+    try { segUrl = new URL(segLine, variantUrl).href; } catch {}
+    await get('segment', segUrl, { ...H, Range: 'bytes=0-256' });
+  } catch (e) {
+    out.error = String(e?.cause?.code || e?.name || e).slice(0, 60);
+  }
+  return out;
+}
+
 for (const p of probes) {
   const started = Date.now();
   try {
@@ -235,5 +284,7 @@ results.push(
   await vidlyExtractCensus('vidly-census-got', 'https://vidly.pro/watch/tv/1399/1/1'),
   await vidlyResolveSim('vidly-resolvesim-fightclub', 'https://vidly.pro/watch/movie/550'),
   await vidlyResolveSim('vidly-resolvesim-got', 'https://vidly.pro/watch/tv/1399/1/1'),
+  await vidlyMediaChain('vidly-chain-fightclub', 'https://vidly.pro/watch/movie/550'),
+  await vidlyMediaChain('vidly-chain-got', 'https://vidly.pro/watch/tv/1399/1/1'),
 );
 console.log('::notice title=SourceOutageResearch::' + JSON.stringify(results));
