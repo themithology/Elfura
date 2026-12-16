@@ -28,7 +28,31 @@ const probes = [
   { name: 'nxsha-web-app', url: 'https://web.nxsha.app/', headers: { 'User-Agent': UA } },
 ];
 
+// Vidly pages load (200) but resolve yields nothing — extract what media hosts
+// the pages actually embed now vs the adapter's OWN_MEDIA_HOST allowlist.
+async function vidlyHostScan(name, url) {
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'text/html' }, signal: AbortSignal.timeout(10000) });
+    const html = await res.text();
+    const hosts = {};
+    for (const m of html.matchAll(/https?:\/\/([a-z0-9.-]+)\/[^\s"'<>\\]*?\.(m3u8|mpd)/gi)) {
+      hosts[m[1]] = (hosts[m[1]] || 0) + 1;
+    }
+    const manifests = (html.match(/https?:\/\/[^\s"'<>\\]+?\.(m3u8|mpd)/gi) || []).length;
+    return { name, status: res.status, manifests, hosts, allowlistHit: Object.keys(hosts).some((h) => /^(img|gzip)\.rousav\.tech$/i.test(h)) };
+  } catch (e) {
+    return { name, error: String(e?.cause?.code || e?.name || e).slice(0, 60) };
+  }
+}
+
+// VidSync domains went NXDOMAIN — cheap rotation guesses while the provider
+// prepares their announcement.
+const vidsyncDomainGuesses = ['vidsync.app', 'vidsync.tv', 'vidsync.net', 'vidsync.to', 'vidsync.io', 'www.vidsync.xyz', 'r2.vidsync.app'];
+
 const results = [];
+for (const d of vidsyncDomainGuesses) {
+  probes.push({ name: `vidsync-guess-${d}`, url: `https://${d}/`, headers: { 'User-Agent': UA } });
+}
 for (const p of probes) {
   const started = Date.now();
   try {
@@ -47,4 +71,10 @@ for (const p of probes) {
     results.push({ name: p.name, error: String(e?.cause?.code || e?.name || e).slice(0, 60), ms: Date.now() - started });
   }
 }
+results.push(
+  await vidlyHostScan('vidly-hostscan-fightclub', 'https://vidly.pro/watch/movie/550'),
+  await vidlyHostScan('vidly-hostscan-got', 'https://vidly.pro/watch/tv/1399/1/1'),
+  await vidlyHostScan('vidly-hostscan-yourname', 'https://vidly.pro/watch/movie/372058'),
+  await vidlyHostScan('vidly-hostscan-dune', 'https://vidly.pro/watch/movie/693134'),
+);
 console.log('::notice title=SourceOutageResearch::' + JSON.stringify(results));
