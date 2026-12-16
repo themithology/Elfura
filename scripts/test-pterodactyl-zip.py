@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
             assert legacy not in names, f'obsolete runtime module remains: {legacy}'
         source_index = archive.read('dist/backend/sources/index.js').decode('utf-8')
         source_ids = re.findall(r"id: 'source-(\d+)'", source_index)
-        assert source_ids == ['1', '2', '3', '4', '5', '6'], f'unexpected active source manifest: {source_ids}'
+        assert source_ids == ['1', '2', '3', '4', '5', '6', '7'], f'unexpected active source manifest: {source_ids}'
         assert 'dist/backend/sources/multimovies.js' in names and 'dist/backend/sources/multimovies-provider.js' in names, 'the production Source 2 adapter and provider must ship in the archive'
         assert 'dist/backend/sources/greybox.js' not in names, 'the retired historical Greybox implementation must not ship in the archive'
         assert 'ELFURA_GREYBOX' not in env_example, 'the retired Source 2 settings must not ship in the environment template'
@@ -151,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix='elfura-deploy-test-') as tmp:
                 time.sleep(.1)
         else: raise RuntimeError('backend did not start')
         assert health['features']['roxy'] is True
-        assert health['sourceCount'] == 6, f'expected six configured sources, got {health.get("sourceCount")}'
+        assert health['sourceCount'] == 7, f'expected seven configured sources, got {health.get("sourceCount")}'
         assert not re.search(r'source-\d+', json.dumps(health)), 'public health must not expose source IDs'
         assert not re.search(r'animesalt|ravok\.buzz|multimovies|nama', json.dumps(health), re.I), 'public health must not expose provider names or upstream hosts'
         resolver_probe = json.load(urllib.request.urlopen(base + '/api/v1/resolver-test'))

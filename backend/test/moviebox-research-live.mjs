@@ -2206,6 +2206,7 @@ try {
     'ELFURA_VIDLY_ENABLED',
     'ELFURA_ANIMESALT_ENABLED',
     'ELFURA_VIDSYNC_R2_ENABLED',
+    'ELFURA_ANIXO_ENABLED',
   ]) process.env[flag] = '0';
   process.env.ELFURA_RESOLVE_BUDGET_MS = '12000';
   process.env.ELFURA_RESOLVER_URL = '';

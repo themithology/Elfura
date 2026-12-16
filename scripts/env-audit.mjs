@@ -22,6 +22,7 @@ const SOURCE_FLAGS = {
   ELFURA_VIDLY_ENABLED: 'source-4 (Vidly)',
   ELFURA_ANIMESALT_ENABLED: 'source-5 (AnimeSalt)',
   ELFURA_VIDSYNC_R2_ENABLED: 'source-6 (R2 manifest lane)',
+  ELFURA_ANIXO_ENABLED: 'source-7 (AniXo anime lane)',
 };
 
 const RECOMMENDED = `# Elfura backend — current six-source runtime
@@ -43,6 +44,7 @@ TMDB_API_KEY=
 # ELFURA_VIDLY_ENABLED=0
 # ELFURA_ANIMESALT_ENABLED=0
 # ELFURA_VIDSYNC_R2_ENABLED=0
+# ELFURA_ANIXO_ENABLED=0
 # The Pterodactyl ZIP bundles wreq-js@3.2.0 and Linux x64 bindings for Source 5.
 # The runtime package remains optional for other platforms; boot never depends on it.
 `;

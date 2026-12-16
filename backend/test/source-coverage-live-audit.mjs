@@ -59,6 +59,10 @@ const focusedCases = {
     { key: 'one-piece-s1e1', title: 'One Piece S1E1', type: 'tv', tmdbId: '37854', season: 1, episode: 1, anilistId: '21', anilistEpisode: 1 },
     { key: 'one-piece-s1e2', title: 'One Piece S1E2', type: 'tv', tmdbId: '37854', season: 1, episode: 2, anilistId: '21', anilistEpisode: 2 },
   ],
+  'source-7': [
+    { key: 'naruto-s1e1', title: 'Naruto S1E1', type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
+    { key: 'naruto-s1e2', title: 'Naruto S1E2', type: 'tv', tmdbId: '46260', season: 1, episode: 2 },
+  ],
 };
 
 const combinedCases = [
@@ -1366,7 +1370,7 @@ async function playOptions(sample, result, options, combined, selectedOption = n
 async function runFocused(sourceIds = SOURCE_IDS) {
   const episodes = new Map();
   for (const sourceId of sourceIds) {
-    for (const sample of focusedCases[sourceId]) {
+    for (const sample of focusedCases[sourceId] || []) {
       const row = await runFocusedCase(sourceId, sample);
       if (sample.episode && /-s1e[12]$/.test(sample.key)) {
         const base = `${sourceId}:${sample.key.replace(/-s1e[12]$/, '')}`;

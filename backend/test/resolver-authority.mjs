@@ -29,6 +29,7 @@ for (const flag of [
   'ELFURA_VIDLY_ENABLED',
   'ELFURA_ANIMESALT_ENABLED',
   'ELFURA_VIDSYNC_R2_ENABLED',
+  'ELFURA_ANIXO_ENABLED',
 ]) process.env[flag] = '0';
 
 const { resolverConfig, resolverFallbackReason, resolverIntended } = await import(
