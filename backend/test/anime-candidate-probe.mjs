@@ -55,6 +55,113 @@ const timeoutFetch = (url, ms = 12000, opts = {}) => {
   return fetch(url, { ...opts, signal: c.signal }).finally(() => clearTimeout(t));
 };
 
+
+// ── MegaCloud V3 decrypt scheme (ported from open-source extractors) ───────────
+const MC_CHARSET = Array.from({ length: 95 }, (_, i) => String.fromCharCode(i + 32));
+
+function mcComputeKey(secret, nonce) {
+  const s = secret + nonce;
+  let h = 0n;
+  for (const ch of s) h = BigInt(ch.charCodeAt(0)) + h * 31n + (h << 7n) - h;
+  const hm = h % 0x7fffffffffffffffn;
+  const xor = [...s].map((c) => String.fromCharCode(c.charCodeAt(0) ^ 247)).join('');
+  const shift = (Number(hm) % xor.length) + 5;
+  const rot = xor.slice(shift) + xor.slice(0, shift);
+  const rev = nonce.split('').reverse().join('');
+  let inter = '';
+  const maxLen = Math.max(rot.length, rev.length);
+  for (let i = 0; i < maxLen; i++) inter += (rot[i] || '') + (rev[i] || '');
+  const part = inter.substring(0, 96 + (Number(hm) % 33));
+  return [...part].map((ch) => String.fromCharCode((ch.charCodeAt(0) % 95) + 32)).join('');
+}
+
+function mcColumnar(text, key) {
+  const cols = key.length;
+  const rows = Math.ceil(text.length / cols);
+  const grid = Array.from({ length: rows }, () => Array(cols).fill(''));
+  const order = [...key].map((c, i) => ({ c, i })).sort((a, b) => a.c.charCodeAt(0) - b.c.charCodeAt(0));
+  let i = 0;
+  for (const { i: idx } of order) for (let r = 0; r < rows; r++) grid[r][idx] = text[i++] || '';
+  return grid.flat().join('');
+}
+
+function mcUnshuffle(chars, phrase) {
+  let seed = [...phrase].reduce((a, c) => (a * 31n + BigInt(c.charCodeAt(0))) & 0xffffffffn, 0n);
+  const rng = (n) => { seed = (seed * 1103515245n + 12345n) & 0x7fffffffn; return Number(seed % BigInt(n)); };
+  const arr = chars.slice();
+  for (let i = arr.length - 1; i > 0; i--) { const j = rng(i + 1); [arr[i], arr[j]] = [arr[j], arr[i]]; }
+  return arr;
+}
+
+function mcDecrypt(secret, nonce, enc, rounds = 3) {
+  const b64 = String(enc).replace(/-/g, '+').replace(/_/g, '/');
+  let text = Buffer.from(b64, 'base64').toString('utf8');
+  const phrase0 = mcComputeKey(secret, nonce);
+  for (let round = rounds; round >= 1; round--) {
+    const pass = phrase0 + round;
+    let seed = [...pass].reduce((a, c) => (a * 31n + BigInt(c.charCodeAt(0))) & 0xffffffffn, 0n);
+    const rng = (n) => { seed = (seed * 1103515245n + 12345n) & 0x7fffffffn; return Number(seed % BigInt(n)); };
+    text = [...text].map((ch) => {
+      const ci = MC_CHARSET.indexOf(ch);
+      if (ci === -1) return ch;
+      return MC_CHARSET[(ci - rng(95) + 95) % 95];
+    }).join('');
+    text = mcColumnar(text, pass);
+    const sh = mcUnshuffle(MC_CHARSET, pass);
+    const map = {};
+    sh.forEach((c, i) => { map[c] = MC_CHARSET[i]; });
+    text = [...text].map((c) => map[c] || c).join('');
+  }
+  const len = parseInt(text.slice(0, 4), 10);
+  if (isNaN(len) || len <= 0 || len > text.length - 4) return null;
+  try { return JSON.parse(text.slice(4, 4 + len)); } catch { return null; }
+}
+
+function mcNonce(html) {
+  const m = (re) => (html.match(re) || [])[1] || null;
+  let n = m(/<meta[\s\S]*?name="_gg_fb"[\s\S]*?content="([\s\S]*?)">/);
+  if (n) return { nonce: n, via: 'gg_fb' };
+  n = m(/_is_th:(\S*?)\s/);
+  if (n) return { nonce: n, via: 'is_th' };
+  n = m(/data-dpi="([\s\S]*?)"/);
+  if (n) return { nonce: n, via: 'dpi' };
+  const lk = html.match(/_lk_db[\s]?=[\s\S]*?x:[\s]"([\S]*?)"[\s\S]*?y:[\s]"([\S]*?)"[\s\S]*?z:[\s]"([\S]*?)"/);
+  if (lk?.[1] && lk[2] && lk[3]) return { nonce: lk[1] + lk[2] + lk[3], via: 'lk_db' };
+  n = m(/nonce="([\s\S]{32,}?)"/);
+  if (n) return { nonce: n, via: 'nonce_attr' };
+  n = m(/_xy_ws = "(\S*?)"/);
+  if (n) return { nonce: n, via: 'xy_ws' };
+  n = m(/[a-zA-Z0-9]{48}/);
+  if (n) return { nonce: n, via: 'alnum48' };
+  n = m(/["'](?:nonce|_k|nOnce)["']\s*:\s*["']([A-Za-z0-9]{16,})["']/);
+  if (n) return { nonce: n, via: 'json_nonce' };
+  return { nonce: null, via: null };
+}
+
+async function mcKeys() {
+  const urls = [
+    'https://ac-api.ofchaos.com/api/key',
+    'https://raw.githubusercontent.com/yogesh-hacker/MegacloudKeys/refs/heads/main/keys.json',
+    'https://raw.githubusercontent.com/carlosesteven/e1-player-deobf/refs/heads/main/output/key.json',
+  ];
+  const keys = {};
+  await Promise.all(urls.map(async (u) => {
+    try {
+      const r = await timeoutFetch(u, 8000, { headers: { 'User-Agent': UA } });
+      if (!r.ok) return;
+      const t = await r.text();
+      let v;
+      try { v = JSON.parse(t); } catch { v = t; }
+      if (typeof v === 'string') { keys[u] = v.trim(); return; }
+      const k = Object.keys(v)[0];
+      let val = v[k];
+      if (typeof val === 'string') { keys[k] = val.trim(); return; }
+      keys[k] = val?.mega || val?.decryptKey || val?.MegaCloud?.Anime?.Key || val?.megacloud?.key || val?.key || val?.megacloud?.anime?.key || val?.megacloud;
+    } catch { /* skip */ }
+  }));
+  return keys;
+}
+
 function contextsAround(text, keys, max = 4, span = 200) {
   const out = [];
   const lower = text.toLowerCase();
@@ -237,7 +344,28 @@ async function loadLane(pageUrl) {
         }
       }
       if (got) { via = `getSources:${got}`; anatomyExtra = { getSourcesStatus: g.status, got }; }
-      else anatomyExtra = { getSourcesStatus: g.status, body: txt.slice(0, 300) };
+      else if (parsed && (parsed.encrypted || parsed.data) && typeof (parsed.data ?? parsed.sources) === 'string') {
+        // Encrypted payload: nonce from the embed page + rotating public keys.
+        const enc = parsed.data ?? parsed.sources;
+        const { nonce, via: nonceVia } = mcNonce(text);
+        anatomyExtra = { getSourcesStatus: g.status, encrypted: true, nonce: nonce ? String(nonce).slice(0, 64) : null, nonceVia };
+        if (nonce) {
+          const keys = await mcKeys();
+          anatomyExtra.keyNames = Object.keys(keys).slice(0, 4);
+          for (const [kn, kv] of Object.entries(keys)) {
+            if (typeof kv !== 'string' || !kv) continue;
+            const dec = mcDecrypt(kv, nonce, enc);
+            const arr = Array.isArray(dec) ? dec : (dec && Array.isArray(dec.sources) ? dec.sources : null);
+            if (arr && arr.length) {
+              let n = 0;
+              for (const sc of arr) if (sc && sc.file) { media.push(sc.file); n++; }
+              if (n) { via = `decrypt:${n}`; anatomyExtra.decrypted = n; anatomyExtra.keyUsed = String(kn).slice(0, 40); break; }
+            }
+          }
+        }
+      } else {
+        anatomyExtra = { getSourcesStatus: g.status, body: txt.slice(0, 300) };
+      }
     } catch (e) {
       anatomyExtra = { getSourcesError: String(e?.message || e).slice(0, 120) };
     }
@@ -297,6 +425,7 @@ async function loadLane(pageUrl) {
     const modeA = text.indexOf('MODE A');
     if (modeA >= 0) anatomy.flow = text.slice(modeA, modeA + 1600).replace(/\s+/g, ' ').trim();
     anatomy.params = [...new Set([...text.matchAll(/params\.get\(["']([A-Za-z0-9_]+)["']\)/g)].map((m) => m[1]))].slice(0, 12);
+    anatomy.nonceCtx = contextsAround(text, ['nonce', '_gg_fb', 'xy_ws', 'is_th', 'data-dpi'], 3, 160);
     try { anatomy.js = await scriptRecon(pageUrl, text); } catch { anatomy.js = null; }
   }
   if (tokenCtx) anatomy.tokenCtx = tokenCtx;
