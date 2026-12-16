@@ -122,7 +122,10 @@ async function source1ManifestMatrix(name, tmdbId, type) {
     try {
       const json = JSON.parse(body);
       rows = Array.isArray(json) ? json : (json && Array.isArray(json.data) ? json.data : null);
-    } catch {}
+      if (!rows) out.shape = { keys: Object.keys(json || {}).slice(0, 8), head: body.slice(0, 160) };
+    } catch {
+      out.shape = { parse: 'not-json', head: body.slice(0, 160) };
+    }
     out.rows = Array.isArray(rows) ? rows.length : -1;
     const urls = [];
     for (const row of Array.isArray(rows) ? rows : []) {
@@ -154,6 +157,55 @@ async function source1ManifestMatrix(name, tmdbId, type) {
   return out;
 }
 
+/**
+ * Exact replay of the source-4 adapter against the live page, three times:
+ * identical fetch headers/timeout, then the verbatim embeddedManifests +
+ * vidlyCandidates logic (regexes and allowlist copied from vidly.ts). Reports
+ * per-try page status and candidate count — separates "adapter code is wrong"
+ * from "the page/rate-limit varies between fetches".
+ */
+async function vidlyResolveSim(name, watchUrl, tries = 3) {
+  const UA_V = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
+  const ALLOW = /^(?:img|gzip|api)\.rousav\.tech$/i;
+  const out = { name, tries: [] };
+  for (let i = 0; i < tries; i += 1) {
+    const t0 = Date.now();
+    try {
+      const res = await fetch(watchUrl, {
+        headers: { 'User-Agent': UA_V, Accept: 'text/html', Referer: 'https://vidly.pro/' },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(9000),
+      });
+      const entry = { status: res.status, ms: Date.now() - t0 };
+      if (res.ok) {
+        const html = await res.text();
+        // verbatim: embeddedManifests
+        const found = new Set();
+        for (const pattern of [/https?:\/\/[^\s"'<>\\]+?\.m3u8[^\s"'<>\\]*/gi, /https?:\/\/[^\s"'<>\\]+?\.mpd[^\s"'<>\\]*/gi]) {
+          for (const m of html.matchAll(pattern)) found.add(m[0].replace(/\\+$/, ''));
+        }
+        // verbatim: vidlyCandidates refusal chain
+        const kept = [];
+        for (const raw of found) {
+          let u; try { u = new URL(raw); } catch { continue; }
+          if (u.protocol !== 'https:' || u.username || u.password) continue;
+          if (!ALLOW.test(u.hostname)) continue;
+          if (kept.includes(u.href)) continue;
+          kept.push(u.href);
+        }
+        entry.embedded = found.size;
+        entry.kept = kept.length;
+        entry.hosts = [...new Set([...found].map((s) => { try { return new URL(s).host; } catch { return '?'; } }))].slice(0, 6);
+        entry.samples = kept.slice(0, 2).map((s) => s.slice(0, 120));
+      }
+      out.tries.push(entry);
+    } catch (e) {
+      out.tries.push({ error: String(e?.cause?.code || e?.name || e).slice(0, 40), ms: Date.now() - t0 });
+    }
+  }
+  return out;
+}
+
 for (const p of probes) {
   const started = Date.now();
   try {
@@ -181,5 +233,7 @@ results.push(
   await source1ManifestMatrix('source1-matrix-got', '1399', 'tv'),
   await vidlyExtractCensus('vidly-census-fightclub', 'https://vidly.pro/watch/movie/550'),
   await vidlyExtractCensus('vidly-census-got', 'https://vidly.pro/watch/tv/1399/1/1'),
+  await vidlyResolveSim('vidly-resolvesim-fightclub', 'https://vidly.pro/watch/movie/550'),
+  await vidlyResolveSim('vidly-resolvesim-got', 'https://vidly.pro/watch/tv/1399/1/1'),
 );
 console.log('::notice title=SourceOutageResearch::' + JSON.stringify(results));
