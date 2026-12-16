@@ -1452,6 +1452,9 @@ async function resolveCombined(sample) {
   report.combined.push(row);
   const compactEvidence = compactCombinedEvidence(row);
   for (const source of compactEvidence.sources) {
+    // Zero-contribution sources (no candidates, no options) repeat per sample and
+    // crowd out focused/switch evidence under GitHub's annotation cap.
+    if (!source.rawCandidates && !source.listedOptions) continue;
     emitAuditNotice('CombinedSourceEvidence', {
       sample: compactEvidence.sample,
       ...(compactEvidence.type ? { type: compactEvidence.type } : {}),
@@ -1986,11 +1989,11 @@ try {
   });
   auditPage = await browser.newPage();
 
-  if (mode === 'all' || mode === 'combined') {
-    for (const sample of combinedCases) await resolveCombined(sample);
-  }
   if (mode === 'all' || mode === 'focused') {
     await runFocused(mode === 'focused' ? [requestedSource] : SOURCE_IDS);
+  }
+  if (mode === 'all' || mode === 'combined') {
+    for (const sample of combinedCases) await resolveCombined(sample);
   }
 
   // A source counts as verified only with decoded video and matching successful
