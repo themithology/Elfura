@@ -294,6 +294,15 @@ export class PlayerUI {
   private loadingProgressTimer = 0;
   private loadingDeadlineTimer = 0;
   private loadingHardStopTimer = 0;
+  private loadingAbsoluteTimer = 0;
+  /**
+   * Absolute ceiling for one loading episode. Progress signals and consumed
+   * notice claims can otherwise keep the progress screen alive indefinitely
+   * (the field-reported "Finding available sources… forever"): at this cap
+   * the attempt is cancelled outright and the normal all-sources-failed
+   * path shows the retryable unavailable screen. Overridable in tests.
+   */
+  private loadingAbsoluteCapMs = 120_000;
   private slowLoadingActive = false;
   private loadingQuoteIndex = 0;
   private loadingQuoteAbort: AbortController | null = null;
@@ -1013,6 +1022,11 @@ export class PlayerUI {
     clearTimeout(this.loadingProgressTimer);
     clearTimeout(this.loadingDeadlineTimer);
     clearTimeout(this.loadingHardStopTimer);
+    clearTimeout(this.loadingAbsoluteTimer);
+    this.loadingAbsoluteTimer = window.setTimeout(() => {
+      if (!this.loadingActive) return;
+      this.player.cancelStartup();
+    }, this.loadingAbsoluteCapMs);
     this.loadingScreen.dataset.progress = 'false';
     this.loadingStatus.textContent = 'Finding available sources…';
     this.loadingProgressTimer = window.setTimeout(() => {
@@ -1143,6 +1157,8 @@ export class PlayerUI {
     clearInterval(this.loadingQuoteTimer);
     clearTimeout(this.loadingProgressTimer);
     clearTimeout(this.loadingDeadlineTimer);
+    clearTimeout(this.loadingAbsoluteTimer);
+    this.loadingAbsoluteTimer = 0;
     if (!keepHardStop) { clearTimeout(this.loadingHardStopTimer); this.loadingHardStopTimer = 0; this.slowLoadingActive = false; }
     this.loadingDeadlineTimer = 0;
     this.loadingQuoteTimer = 0;
