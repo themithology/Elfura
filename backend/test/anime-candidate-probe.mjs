@@ -335,6 +335,9 @@ async function loadLane(pageUrl) {
       const track = embM[3];
       const server = eu.searchParams.get('server') || '1';
       const gsUrl = new URL(`/embed-2/v3/e-1/getSources?id=${encodeURIComponent(`${embM[1]}-${ep}-${server}-${track}`)}`, eu.origin);
+      // MegaPlay's page rewrites every request to force bypass=yes; without it
+      // the API answers with its HTML error page.
+      if (/megaplay/i.test(pageUrl)) gsUrl.searchParams.set('bypass', 'yes');
       const g = await timeoutFetch(gsUrl.href, 9000, {
         headers: { 'User-Agent': UA, Referer: pageUrl, Accept: 'application/json', Origin: eu.origin },
       });
@@ -537,6 +540,7 @@ async function loadLane(pageUrl) {
       const eu = new URL(pageUrl);
       for (const srv of [2, 3]) {
         const gsUrl = new URL(`/embed-2/v3/e-1/getSources?id=${encodeURIComponent(`${embM[1]}-${embM[2]}-${srv}-${embM[3]}`)}`, eu.origin);
+        if (/megaplay/i.test(pageUrl)) gsUrl.searchParams.set('bypass', 'yes');
         const g = await timeoutFetch(gsUrl.href, 9000, {
           headers: { 'User-Agent': UA, Referer: pageUrl, Accept: 'application/json', Origin: eu.origin },
         });
