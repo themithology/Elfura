@@ -606,15 +606,26 @@ const main = async () => {
     perLane[a.lane] ??= [];
     if (perLane[a.lane].length < 2) perLane[a.lane].push(a);
   }
+  const cut = (v, n) => (typeof v === 'string' ? v.slice(0, n) : v);
+  const cutArr = (v, n, m) => (Array.isArray(v) ? v.slice(0, n).map((t) => cut(t, m)) : v);
   const trimA = (a) => ({
-    ...a,
-    ...(a.flow ? { flow: a.flow.slice(0, 700) } : {}),
-    ...(a.tokenCtx ? { tokenCtx: a.tokenCtx.map((t) => t.slice(0, 300)) } : {}),
-    ...(a.contexts ? { contexts: a.contexts.slice(0, 2).map((t) => t.slice(0, 180)) } : {}),
+    title: a.title, lane: a.lane, lang: a.lang, pageUrl: cut(a.pageUrl, 130), pageLen: a.pageLen,
+    ...(a.body ? { body: cut(a.body, 140) } : {}), ...(a.sample ? { sample: cut(a.sample, 140) } : {}),
+    ...(a.pageStatus ? { pageStatus: a.pageStatus } : {}),
+    ...(a.markers ? { markers: a.markers } : {}),
+    ...(a.params ? { params: cutArr(a.params, 8, 20) } : {}),
+    ...(a.metas ? { metas: cutArr(a.metas, 8, 24) } : {}),
+    ...(a.globals ? { globals: cutArr(a.globals, 10, 24) } : {}),
+    ...(a.cfg ? { cfg: cutArr(a.cfg, 1, 480) } : {}),
+    ...(a.decCtx ? { decCtx: cutArr(a.decCtx, 2, 300) } : {}),
+    ...(a.nonceCtx ? { nonceCtx: cutArr(a.nonceCtx, 2, 140) } : {}),
+    ...(a.tokenCtx ? { tokenCtx: cutArr(a.tokenCtx, 2, 240) } : {}),
+    ...(a.contexts ? { contexts: cutArr(a.contexts, 2, 150) } : {}),
+    ...(a.flow ? { flow: cut(a.flow, 550) } : {}),
     ...(a.anatomyExtra ? { anatomyExtra: a.anatomyExtra } : {}),
-    ...(a.js ? { js: { ...a.js, ...(a.js.flow ? { flow: a.js.flow.slice(0, 900) } : {}), contexts: (a.js.contexts || []).slice(0, 2).map((t) => t.slice(0, 180)) } } : {}),
+    ...(a.js ? { js: { scripts: a.js.scripts, paths: cutArr(a.js.paths, 4, 60), ...(a.js.flow ? { flow: cut(a.js.flow, 650) } : {}), contexts: cutArr(a.js.contexts, 2, 150) } } : {}),
   });
-  const anatomy = Object.values(perLane).flat().slice(0, 4);
+  const anatomy = Object.values(perLane).flat().slice(0, 5);
   anatomy.forEach((a, i) => {
     const body = JSON.stringify(trimA(a)).replace(/\n/g, '%0A');
     console.log(`::notice title=AniXoAnatomy${i}::${body.length > 3750 ? body.slice(0, 3750) : body}`);
@@ -627,8 +638,7 @@ const main = async () => {
     perTitle: rows.map((r) => ({ t: r.title, res: r.resolved, sub: r.subOk, dub: r.dubOk, f: r.forbidden, w: r.working || [], ms: r.ms })),
   }).slice(0, 3750)}`);
 
-  const detail = rows.slice(0, 2).map((r) => `${r.title}=${JSON.stringify(r)}`).join('\n');
-  console.log(`::notice title=AniXoRows::${clip(detail, 3750).replace(/\n/g, '%0A')}`);
+
   console.log('--- summary ---');
   console.log('## AniXo family (ID-solid sub/dub multi-server) vs spec\n\n' + table);
   const sm = process.env.GITHUB_STEP_SUMMARY;
