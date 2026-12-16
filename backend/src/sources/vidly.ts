@@ -83,9 +83,13 @@ export function vidlyCandidates(html, pageUrl) {
             // the normal case. Rank by discovery order, and let measured bytes decide.
             rank: out.length,
             headers: { 'User-Agent': UA, Referer: pageUrl, Origin: DEFAULT_ORIGIN },
-            // Scoping the whole relay to the measured media host means an HLS child
-            // pointing anywhere else is refused by the proxy itself, not just here.
-            restrictedOrigin: `https://${url.hostname}`,
+            // Confinement is apex-scoped: the measured rotation splits masters
+            // (api/img/gzip.rousav.tech) from segments (simp.rousav.tech), all
+            // under our own apex. Exact-host confinement stripped every segment
+            // URI from the rewritten leaf ("leaf has no segment URI"); the relay
+            // now keeps this apex's children and still refuses anything outside
+            // it — the third-party bridge class stays blocked.
+            restrictedOrigin: 'https://rousav.tech',
         });
     }
     return out;

@@ -426,7 +426,14 @@ export function matchesRestrictedOrigin(rawUrl: string, origin: string): boolean
     if (!isPublicMediaUrl(url.href)) return false;
     if (origin === '*public*') return true;
     const allowed = new URL(origin);
-    return allowed.protocol === 'https:' && allowed.origin === origin && !allowed.username && !allowed.password && url.origin === origin;
+    if (allowed.protocol !== 'https:' || allowed.origin !== origin || allowed.username || allowed.password) return false;
+    if (url.origin === origin) return true;
+    // Confinement is apex-scoped: a measured origin may serve manifests and
+    // segments from sibling subdomains of one apex (the vidly rotation split
+    // masters on api.* from segments on simp.*). Same host, subdomains of the
+    // allowed host, nothing else — foreign apexes and suffix spoofs
+    // (safe.example.evil.example) stay refused.
+    return url.protocol === 'https:' && url.hostname.endsWith(`.${allowed.hostname}`);
   } catch { return false; }
 }
 

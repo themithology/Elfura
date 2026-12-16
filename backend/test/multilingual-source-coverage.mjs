@@ -29,7 +29,7 @@ const source4Page = Array.from({ length: 32 }, (_, index) =>
 ).join('\n');
 const source4Candidates = vidlyCandidates(source4Page, 'https://vidly.pro/watch/movie/550');
 assert.equal(source4Candidates.length, 32);
-assert.equal(source4Candidates[31].restrictedOrigin, 'https://gzip.rousav.tech');
+assert.equal(source4Candidates[31].restrictedOrigin, 'https://rousav.tech');
 
 const source5Candidate = {
   key: 'https://anime-salt-fixture.example/animesalt/episode/master.m3u8',

@@ -173,10 +173,10 @@ const page = [
 const vidlyRows = vidlyCandidates(page, pageUrl);
 assert.equal(vidlyRows.length, 3, 'Vidly keeps the measured HTTPS media hosts, including the api.* host the pages rotated to');
 assert.deepEqual(vidlyRows.map(row => row.restrictedOrigin), [
-  'https://img.rousav.tech',
-  'https://gzip.rousav.tech',
-  'https://api.rousav.tech',
-]);
+  'https://rousav.tech',
+  'https://rousav.tech',
+  'https://rousav.tech',
+], 'confinement is apex-scoped: masters api/img/gzip, segments simp, one apex');
 
 let requestedPage = '';
 const vidly = createVidlyAdapter({
@@ -211,7 +211,7 @@ assert.equal(nonNxshaMp4Ticket?.rf, undefined, 'only Source 3 direct MP4 tickets
 const sealed = registry.sealCandidate(vidly, fetched.candidates[0], 1, new Map(), '/api/v1/stream');
 const token = new URL(sealed.url, 'https://elfura.test').searchParams.get('t');
 const ticket = openStreamTicket(cfg.secret, token);
-assert.equal(ticket?.ro, 'https://img.rousav.tech', 'Vidly origin scope must survive ticket minting');
+assert.equal(ticket?.ro, 'https://rousav.tech', 'Vidly apex scope must survive ticket minting');
 assert.equal(ticket?.k, 'm');
 
 const restrictedManifest = [
