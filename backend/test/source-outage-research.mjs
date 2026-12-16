@@ -56,6 +56,51 @@ for (const d of vidsyncDomainGuesses) {
 const UA_R = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
 /**
+ * Full URL census of a Vidly watch page — what the adapter's extraction could
+ * possibly see: every absolute URL (raw AND JSON-escaped slash unescaped),
+ * histogrammed by host, marked against the OWN_MEDIA_HOST allowlist, plus any
+ * root-relative media-looking paths. Settles why fight-club/GoT still yield
+ * zero candidates after the api.rousav.tech allowlist addition.
+ */
+async function vidlyExtractCensus(name, watchUrl) {
+  const out = { name, urls: 0, hosts: {}, relative: [], escapedFound: 0 };
+  try {
+    const res = await fetch(watchUrl, {
+      headers: { 'User-Agent': UA_R, Accept: 'text/html' },
+      signal: AbortSignal.timeout(12000),
+    });
+    out.status = res.status;
+    const raw = await res.text();
+    const unescaped = raw.replace(/\\u002F/gi, '/').replace(/\\\//g, '/');
+    const allow = /^(?:img|gzip|api)\.rousav\.tech$/i;
+    const seen = new Set();
+    const scan = (text, tag) => {
+      for (const m of text.matchAll(/https:\/\/[a-z0-9.-]+\.[a-z]{2,}[^"'\\\s<>)]*/gi)) {
+        const url = m[0];
+        if (seen.has(url)) continue;
+        seen.add(url);
+        out.urls += 1;
+        if (tag === 'escaped') out.escapedFound += 1;
+        let host = '';
+        try { host = new URL(url).host; } catch { continue; }
+        const h = out.hosts[host] ??= { n: 0, allow: allow.test(host), sample: null };
+        h.n += 1;
+        if (!h.sample && /\.(m3u8|mp4)(\?|$)/i.test(url)) h.sample = url.slice(0, 140);
+      }
+    };
+    scan(raw, 'raw');
+    scan(unescaped, 'escaped');
+    for (const m of unescaped.matchAll(/["'](\/[^"'\\\s<>)]*(?:m3u8|mp4|manifest|playlist)[^"'\\\s<>)]*)["']/gi)) {
+      if (!out.relative.includes(m[1])) out.relative.push(m[1]);
+      if (out.relative.length >= 6) break;
+    }
+  } catch (e) {
+    out.error = String(e?.cause?.code || e?.name || e).slice(0, 60);
+  }
+  return out;
+}
+
+/**
  * Source-1 (citadel) manifest matrix: fetch the provider list, then probe each
  * distinct manifest URL under the three header sets Elfura could send. This is
  * the bug-bounty question — are the verify-time "upstream manifest HTTP 403"
@@ -134,5 +179,7 @@ results.push(
   await vidlyHostScan('vidly-hostscan-dune', 'https://vidly.pro/watch/movie/693134'),
   await source1ManifestMatrix('source1-matrix-fightclub', '550', 'movie'),
   await source1ManifestMatrix('source1-matrix-got', '1399', 'tv'),
+  await vidlyExtractCensus('vidly-census-fightclub', 'https://vidly.pro/watch/movie/550'),
+  await vidlyExtractCensus('vidly-census-got', 'https://vidly.pro/watch/tv/1399/1/1'),
 );
 console.log('::notice title=SourceOutageResearch::' + JSON.stringify(results));
