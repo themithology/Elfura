@@ -245,8 +245,17 @@ async function vidlyMediaChain(name, watchUrl) {
     if (!variantLine) return out;
     let variantUrl = variantLine;
     try { variantUrl = new URL(variantLine, masters[0]).href; } catch {}
-    const variant = await get('variant', variantUrl, H);
-    const segLine = variant.text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#') && !/^https?:\/\//.test(l) === false || (l && !l.startsWith('#') && /\.(ts|m4s|mp4)(\?|$)/i.test(l)));
+    // Header matrix on the leaf itself: if one set yields segments and another
+    // yields an empty/error body, the "leaf has no segment URI" class is a
+    // header policy we can fix, not dead media.
+    const variantSets = { ours: H, bare: { 'User-Agent': UA_V }, none: {} };
+    let variant = { text: '' };
+    for (const [key, headers] of Object.entries(variantSets)) {
+      const r = await get(`variant-${key}`, variantUrl, headers);
+      variant = r;
+      if (r.res?.ok && /(^|\n)https?:\/\/|(^|\n)[^#\s]/m.test(r.text)) break;
+    }
+    const segLine = variant.text.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('#') && (/^https?:\/\//.test(l) || /\.(ts|m4s|mp4)(\?|$)/i.test(l)));
     out.segLine = segLine ? segLine.slice(0, 140) : null;
     if (!segLine) return out;
     let segUrl = segLine;
@@ -276,6 +285,15 @@ for (const p of probes) {
     results.push({ name: p.name, error: String(e?.cause?.code || e?.name || e).slice(0, 60), ms: Date.now() - started });
   }
 }
+// Sectioned notices: one giant annotation exceeds GitHub's annotation size cap
+// and silently truncates the tail (the chain probes were lost that way).
+const chunked = (label, rows) => {
+  for (let i = 0; i < rows.length; i += 4)
+    console.log(`::notice title=${label}-${i / 4}::` + JSON.stringify(rows.slice(i, i + 4)));
+};
+chunked('SourceOutageCore', results);
+results = [];
+
 results.push(
   await vidlyHostScan('vidly-hostscan-fightclub', 'https://vidly.pro/watch/movie/550'),
   await vidlyHostScan('vidly-hostscan-got', 'https://vidly.pro/watch/tv/1399/1/1'),
@@ -290,4 +308,4 @@ results.push(
   await vidlyMediaChain('vidly-chain-fightclub', 'https://vidly.pro/watch/movie/550'),
   await vidlyMediaChain('vidly-chain-got', 'https://vidly.pro/watch/tv/1399/1/1'),
 );
-console.log('::notice title=SourceOutageResearch::' + JSON.stringify(results));
+chunked('SourceOutageDeep', results);
