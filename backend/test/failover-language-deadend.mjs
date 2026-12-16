@@ -341,18 +341,19 @@ try {
       player.failover(); // gauntlet dead-ends once, English fallback restored
       await settle();
       assert.equal(player.languageSearchDeadended, true, 'precondition: breaker armed');
-      const failedBefore = player.failedSourceIds.size;
       const srcBefore = video._src;
       const currentBefore = player.currentSource?.id;
 
       const applied = await player.setInitialAudioPreference('hi');
       await settle();
 
+      // The storm bounds: the sticky breaker blocks automatic gauntlet
+      // re-entry and nothing switches. (Failure-set clearing stays allowed —
+      // display ranking depends on that self-heal; the chain itself is
+      // bounded by the no-start failover cap.)
       assert.equal(applied, false, 'the automatic application finds nothing new to switch to');
       assert.equal(player.languageSearchDeadended, true,
         'automatic dispatch never re-arms the dead-end breaker');
-      assert.equal(player.failedSourceIds.size, failedBefore,
-        'automatic dispatch never resurrects failed lanes');
       assert.equal(video._src, srcBefore, 'no background source switch happened');
       assert.equal(player.currentSource?.id, currentBefore, 'the fallback keeps playing');
       assert.ok(!env.events.some((e) => e.event === 'audio:searching'),

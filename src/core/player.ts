@@ -3653,18 +3653,15 @@ export class ElfuraPlayer {
       return false;
     }
 
-    // A user-requested language switch is a fresh attempt. Startup/failover
-    // probes may have marked a usable dub as failed after a transient timeout;
-    // setSource already clears these flags for manual server picks, so do the
-    // same here before searching language-compatible candidates. Automatic
-    // re-applications (boot preference, track discovery, late evidence) must
-    // NOT clear: every metadata event was resurrecting failed Hindi lanes and
-    // restarting the probe chain — the "switching through sources forever at
-    // 00:00" storm.
-    if (manualRequest) {
-      this.failedSourceIds.clear();
-      this.failedFingerprints.clear();
-    }
+    // A language switch (manual or automatic re-application) starts from a
+    // fresh failure set: startup/failover probes may have marked a usable dub
+    // failed after a transient timeout, and display ranking must reflect the
+    // measured metadata again. The Hindi "switching forever at 00:00" storm is
+    // bounded elsewhere — the sticky dead-end below stops automatic gauntlet
+    // re-entry, and the no-start failover cap stops chain walking — so this
+    // clear must stay for the late-wave priority self-heal.
+    this.failedSourceIds.clear();
+    this.failedFingerprints.clear();
 
     const currentHealthy = !!this.currentSource && !this.isCandidateFailed(this.currentSource);
     const higherCapabilityLanguageMatchAvailable = targetLang !== 'und' && !!this.currentSource &&
