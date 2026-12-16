@@ -121,16 +121,18 @@ export function createVidlyAdapter(options = {}) {
                 ? `/watch/tv/${query.tmdbId}/${season}/${episode}`
                 : `/watch/movie/${query.tmdbId}`;
             const pageUrl = `${origin}${path}`;
-            // The origin bursts 502s under parallel probes (measured 2026-12-16).
-            // One bounded retry rides out a single bad response; each attempt is
-            // capped by PAGE_TIMEOUT_MS and the whole loop stays inside the
-            // declared discovery budget.
-            let html = null;
-            for (let attempt = 0; attempt < 2 && html === null; attempt += 1) {
+            // The origin bursts 502s under parallel probes and sometimes serves
+            // a media-less page variant (measured 2026-12-16: one in three GoT
+            // fetches carried zero embedded manifests). One bounded retry rides
+            // out BOTH failure classes — each attempt is capped by
+            // PAGE_TIMEOUT_MS and the loop stays inside the discovery budget.
+            let candidates = [];
+            for (let attempt = 0; attempt < 2; attempt += 1) {
                 if (attempt > 0)
                     await new Promise((resolve) => setTimeout(resolve, 350));
                 const local = new AbortController();
                 const timer = setTimeout(() => local.abort(), PAGE_TIMEOUT_MS);
+                let html = null;
                 try {
                     const response = await fetchImpl(pageUrl, {
                         headers: { 'User-Agent': UA, Accept: 'text/html', Referer: `${origin}/` },
@@ -157,10 +159,13 @@ export function createVidlyAdapter(options = {}) {
                 finally {
                     clearTimeout(timer);
                 }
+                if (html === null)
+                    continue;
+                candidates = vidlyCandidates(html, pageUrl);
+                if (candidates.length > 0)
+                    break;
             }
-            if (html === null)
-                return { candidates: [] };
-            return { candidates: vidlyCandidates(html, pageUrl) };
+            return { candidates };
         },
     };
 }
