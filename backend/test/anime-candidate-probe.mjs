@@ -434,14 +434,22 @@ const main = async () => {
   // GitHub persists only ~10 workflow-command annotations per step, so order
   // matters: deep anatomy FIRST (diversified across lanes), then meta, then rows.
   const allMisses = rows.flatMap(r => (r.anatomyMisses || []).map(a => ({ title: r.title, ...a })));
-  const perLane = { megaplay: [], megaup: [], vidcloud: [], 'anixo-buzz': [] };
+  const perLane = { vidcloud: [], megaplay: [], megaup: [], 'anixo-buzz': [] };
   for (const a of allMisses) {
     perLane[a.lane] ??= [];
     if (perLane[a.lane].length < 2) perLane[a.lane].push(a);
   }
+  const trimA = (a) => ({
+    ...a,
+    ...(a.flow ? { flow: a.flow.slice(0, 700) } : {}),
+    ...(a.tokenCtx ? { tokenCtx: a.tokenCtx.map((t) => t.slice(0, 300)) } : {}),
+    ...(a.contexts ? { contexts: a.contexts.slice(0, 2).map((t) => t.slice(0, 180)) } : {}),
+    ...(a.anatomyExtra ? { anatomyExtra: a.anatomyExtra } : {}),
+    ...(a.js ? { js: { ...a.js, ...(a.js.flow ? { flow: a.js.flow.slice(0, 900) } : {}), contexts: (a.js.contexts || []).slice(0, 2).map((t) => t.slice(0, 180)) } } : {}),
+  });
   const anatomy = Object.values(perLane).flat().slice(0, 4);
   anatomy.forEach((a, i) => {
-    const body = JSON.stringify(a).replace(/\n/g, '%0A');
+    const body = JSON.stringify(trimA(a)).replace(/\n/g, '%0A');
     console.log(`::notice title=AniXoAnatomy${i}::${body.length > 3750 ? body.slice(0, 3750) : body}`);
   });
 
