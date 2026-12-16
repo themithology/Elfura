@@ -53,6 +53,62 @@ const results = [];
 for (const d of vidsyncDomainGuesses) {
   probes.push({ name: `vidsync-guess-${d}`, url: `https://${d}/`, headers: { 'User-Agent': UA } });
 }
+const UA_R = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
+
+/**
+ * Source-1 (citadel) manifest matrix: fetch the provider list, then probe each
+ * distinct manifest URL under the three header sets Elfura could send. This is
+ * the bug-bounty question — are the verify-time "upstream manifest HTTP 403"
+ * rows a header policy (fixable here) or upstream signature/IP decay (not ours)?
+ */
+async function source1ManifestMatrix(name, tmdbId, type) {
+  const bucket = String(Math.floor(Date.now() / 3000000));
+  const apiUrl = `https://scrapper.rivestream.app/api/provider?provider=citadel&id=${tmdbId}` +
+    (type === 'tv' ? '&season=1&episode=1' : '') + `&cb=${bucket}`;
+  const out = { name, rows: -1, urlsProbed: 0, matrix: [] };
+  try {
+    const res = await fetch(apiUrl, {
+      headers: { 'User-Agent': UA_R, Referer: 'https://www.rivestream.app/', Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    out.apiStatus = res.status;
+    const body = await res.text();
+    let rows = null;
+    try {
+      const json = JSON.parse(body);
+      rows = Array.isArray(json) ? json : (json && Array.isArray(json.data) ? json.data : null);
+    } catch {}
+    out.rows = Array.isArray(rows) ? rows.length : -1;
+    const urls = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      if (row && typeof row.url === 'string' && row.url.startsWith('https://') && !urls.includes(row.url)) urls.push(row.url);
+      if (urls.length >= 8) break;
+    }
+    out.urlsProbed = urls.length;
+    const variants = {
+      ours: { 'User-Agent': UA_R, Referer: 'https://www.rivestream.app/' },
+      bare: {},
+      uaOnly: { 'User-Agent': UA_R },
+    };
+    for (const url of urls) {
+      const entry = { host: new URL(url).host, statuses: {} };
+      for (const [key, headers] of Object.entries(variants)) {
+        try {
+          const rr = await fetch(url, { headers: { ...headers, Range: 'bytes=0-64' }, signal: AbortSignal.timeout(8000) });
+          entry.statuses[key] = `${rr.status}:${(rr.headers.get('content-type') || '').split(';')[0]}`;
+          await rr.body?.cancel?.().catch(() => {});
+        } catch (e) {
+          entry.statuses[key] = `ERR:${String(e?.cause?.code || e?.name || e).slice(0, 28)}`;
+        }
+      }
+      out.matrix.push(entry);
+    }
+  } catch (e) {
+    out.error = String(e?.cause?.code || e?.name || e).slice(0, 60);
+  }
+  return out;
+}
+
 for (const p of probes) {
   const started = Date.now();
   try {
@@ -76,5 +132,7 @@ results.push(
   await vidlyHostScan('vidly-hostscan-got', 'https://vidly.pro/watch/tv/1399/1/1'),
   await vidlyHostScan('vidly-hostscan-yourname', 'https://vidly.pro/watch/movie/372058'),
   await vidlyHostScan('vidly-hostscan-dune', 'https://vidly.pro/watch/movie/693134'),
+  await source1ManifestMatrix('source1-matrix-fightclub', '550', 'movie'),
+  await source1ManifestMatrix('source1-matrix-got', '1399', 'tv'),
 );
 console.log('::notice title=SourceOutageResearch::' + JSON.stringify(results));

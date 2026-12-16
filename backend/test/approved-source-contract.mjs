@@ -165,15 +165,17 @@ const pageUrl = 'https://vidly.pro/watch/movie/550';
 const page = [
   'https://img.rousav.tech/hls/film/1080p/master.m3u8',
   'https://gzip.rousav.tech/hls/film/720p/master.m3u8',
+  'https://api.rousav.tech/hls/film/1080p/master.m3u8',
   'https://evil.example/film/master.m3u8',
   'https://dash-hls-bridge.john1mc.workers.dev/film/master.m3u8',
   'http://img.rousav.tech/hls/film/insecure/master.m3u8',
 ].join('\n');
 const vidlyRows = vidlyCandidates(page, pageUrl);
-assert.equal(vidlyRows.length, 2, 'Vidly keeps only the two measured HTTPS media hosts');
+assert.equal(vidlyRows.length, 3, 'Vidly keeps the measured HTTPS media hosts, including the api.* host the pages rotated to');
 assert.deepEqual(vidlyRows.map(row => row.restrictedOrigin), [
   'https://img.rousav.tech',
   'https://gzip.rousav.tech',
+  'https://api.rousav.tech',
 ]);
 
 let requestedPage = '';
@@ -186,7 +188,7 @@ const vidly = createVidlyAdapter({
 });
 const fetched = await vidly.resolve({ type: 'tv', tmdbId: '1399', season: 2, episode: 3 });
 assert.equal(requestedPage, 'https://vidly.pro/watch/tv/1399/2/3');
-assert.equal(fetched.candidates.length, 2);
+assert.equal(fetched.candidates.length, 3);
 
 const cfg = loadBackendConfig({ ELFURA_SECRET: 'approved-source-contract-secret', OPENSUBTITLES_ENABLED: '0' });
 const registry = new SourceRegistry(cfg);

@@ -3,11 +3,13 @@ import { sourceEnv } from './index.js';
 const DEFAULT_ORIGIN = 'https://vidly.pro';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 /**
- * The only two media hosts observed serving bytes. Measured, not guessed: a page
- * fetch on the runner returned exactly these, and the third host seen next to
- * them (`dash-hls-bridge.john1mc.workers.dev`) is a refused third-party bridge.
+ * The media hosts observed serving bytes. Measured, not guessed: page fetches
+ * on the runner returned img./gzip.rousav.tech, and the2026-12-16 rotation
+ * added `api.rousav.tech` (fight-club/GoT pages embed only it). The host seen
+ * next to them (`dash-hls-bridge.john1mc.workers.dev`) is a refused
+ * third-party bridge; everything outside this apex stays refused.
  */
-const OWN_MEDIA_HOST = /^(?:img|gzip)\.rousav\.tech$/i;
+const OWN_MEDIA_HOST = /^(?:img|gzip|api)\.rousav\.tech$/i;
 /**
  * A watch page is ~50 KB of HTML. Anything vastly larger is not the page we
  * measured, and reading all of it would be unbounded work per resolve.
