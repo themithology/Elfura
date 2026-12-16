@@ -691,7 +691,7 @@ const main = async () => {
     fetchedAt: report.fetchedAt,
     totals,
     lanes: laneStats,
-    perTitle: rows.map((r) => ({ t: r.title, res: r.resolved, sub: r.subOk, dub: r.dubOk, f: r.forbidden, w: r.working || [], ms: r.ms })),
+    perTitle: rows.map((r) => ({ t: r.title, res: r.resolved, sub: r.subOk, dub: r.dubOk, f: r.forbidden, sv: r.serversOk, sl: (r.lanes || []).filter((l) => l.serverList).map((l) => l.lang + ':' + l.serverList.join('-')), w: r.working || [], ms: r.ms })),
   }).slice(0, 3750)}`);
 
 
