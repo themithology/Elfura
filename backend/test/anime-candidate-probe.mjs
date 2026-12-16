@@ -329,7 +329,6 @@ async function segmentMatrix(masterUrl, referer, origin) {
         ts: buf[0] === 0x47,
         ftyp: buf.slice(4, 8).toString() === 'ftyp',
       };
-      try { r.body?.cancel?.(); } catch { /* ignore */ }
     }
   } catch (e) {
     out.error = String(e?.message || e).slice(0, 80);
@@ -591,6 +590,7 @@ async function loadLane(pageUrl) {
     } catch (e) {
       segMatrix = { error: String(e?.message || e).slice(0, 80) };
     }
+    console.log(`::notice title=AniXoMatrix::${JSON.stringify(segMatrix)}`);
   }
 
   // Vidcloud family exposes upstream choices as `server` in the getSources id
@@ -715,8 +715,6 @@ const main = async () => {
   const table = lines.join('\n');
 
   const clip = (s, n = 3500) => s.trim().slice(0, n);
-
-  if (segMatrix) console.log(`::notice title=AniXoMatrix::${JSON.stringify(segMatrix)}`);
 
   // GitHub persists only ~10 workflow-command annotations per step, so order
   // matters: deep anatomy FIRST (diversified across lanes), then meta, then rows.
