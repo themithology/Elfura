@@ -49,7 +49,7 @@ async function vidlyHostScan(name, url) {
 // prepares their announcement.
 const vidsyncDomainGuesses = ['vidsync.app', 'vidsync.tv', 'vidsync.net', 'vidsync.to', 'vidsync.io', 'www.vidsync.xyz', 'r2.vidsync.app'];
 
-const results = [];
+let results = [];
 for (const d of vidsyncDomainGuesses) {
   probes.push({ name: `vidsync-guess-${d}`, url: `https://${d}/`, headers: { 'User-Agent': UA } });
 }

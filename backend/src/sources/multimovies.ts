@@ -401,7 +401,7 @@ export function createMultimoviesAdapter(options: FetchOptions = {}): SourceAdap
           reason = query.signal?.aborted ? 'aborted' : 'provider-error';
         }
         if (streams.length > 0 || reason || query.signal?.aborted) break;
-        if (Date.now() - started > 12_000) break; // leave the second pass room inside discoveryTimeoutMs
+        if (Date.now() - started > 14_000) break; // leave the second pass room inside discoveryTimeoutMs
       }
       const parsed = multimoviesCandidates(streams);
       const result: RawSourceResult = {
