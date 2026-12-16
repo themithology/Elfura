@@ -422,6 +422,11 @@ try {
         anchorSec: window.anchorSec,
         measurable: window.measurable,
         aligned: window.aligned,
+        // Catch-branch windows carry the activation/seek failure message —
+        // without it a red run is undiagnosable (annotations are all we get).
+        error: window.error,
+        startSpreadSec: window.startSpreadSec,
+        endSpreadSec: window.endSpreadSec,
         switchedOutputDistance: window.switchedOutputDistance,
         sameTrackNoise: window.sameTrackNoise,
         requiredDistance: window.requiredDistance,
