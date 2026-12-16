@@ -1021,21 +1021,37 @@ export class PlayerUI {
     // Give mobile startup and the first media segment time to arrive before
     // warning. The slow-connect notice is intentionally later than a brief
     // source/manifest delay; playback continues if it eventually succeeds.
-    this.loadingDeadlineTimer = window.setTimeout(() => {
-      if (!this.loadingActive) return;
-      if (!this.claimSlowNotice()) {
-        // Retry attempts for the same title keep the progress state, but don't
-        // put the identical blocking warning back over the player.
-        this.loadingStatus.textContent = 'Still trying to connect…';
-        return;
-      }
-      this.hideInitialLoading(true);
-      this.slowLoadingActive = true;
-      this.unavailableTitle.textContent = 'Taking longer than expected';
-      this.unavailableMessage.textContent = 'Still connecting. You can wait or try again.';
-      this.syncStateArtwork(this.resolveDisplayMedia());
-      this.unavailableScreen.dataset.visible = 'true';
-    }, 20_000);
+    // The blocking "Taking longer than expected" screen must not cover a
+    // stream that is plainly arriving: a fresh byte pulse, decoded data, or a
+    // running language probe means the attempt is alive. Those attempts keep
+    // the progress screen (with an honest status) and re-check; a genuinely
+    // stalled attempt still earns the notice on the first 20 s deadline, and
+    // nothing alive hides behind it past a minute.
+    const slowNoticeStartedAt = Date.now();
+    const armSlowDeadline = (): void => {
+      this.loadingDeadlineTimer = window.setTimeout(() => {
+        if (!this.loadingActive) return;
+        const attemptLive = this.player.startupAttemptProgressing();
+        if (attemptLive && Date.now() - slowNoticeStartedAt < 60_000) {
+          this.loadingStatus.textContent = 'Still connecting — the stream is on its way…';
+          armSlowDeadline();
+          return;
+        }
+        if (!this.claimSlowNotice()) {
+          // Retry attempts for the same title keep the progress state, but don't
+          // put the identical blocking warning back over the player.
+          this.loadingStatus.textContent = 'Still trying to connect…';
+          return;
+        }
+        this.hideInitialLoading(true);
+        this.slowLoadingActive = true;
+        this.unavailableTitle.textContent = 'Taking longer than expected';
+        this.unavailableMessage.textContent = 'Still connecting. You can wait or try again.';
+        this.syncStateArtwork(this.resolveDisplayMedia());
+        this.unavailableScreen.dataset.visible = 'true';
+      }, 20_000);
+    };
+    armSlowDeadline();
     // Bound genuine no-progress cases without calling a slow stream dead early.
     // A wall-clock cancel here used to murder attempts that were alive but
     // slow — a failover chain cycles lanes every 10-25 s, so at 45 s it is

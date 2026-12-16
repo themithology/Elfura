@@ -179,4 +179,25 @@ function makePlayer() {
   player.clearStartupWatchdog();
 }
 
+// ── 8. startupAttemptProgressing: what the loading UI may trust ──────────
+{
+  const { player, video } = makePlayer();
+  video.readyState = 0;
+  player.activeProbe = null;
+  player.attemptPulseAt = Date.now() - 30_000;
+  assert.equal(player.startupAttemptProgressing(), false,
+    'a silent, probe-less, data-less attempt is not progressing (the slow notice may show)');
+  player.attemptPulseAt = Date.now();
+  assert.equal(player.startupAttemptProgressing(), true,
+    'fresh bytes count as progress');
+  player.attemptPulseAt = Date.now() - 30_000;
+  video.readyState = 4;
+  assert.equal(player.startupAttemptProgressing(), true,
+    'decoded data counts as progress');
+  video.readyState = 0;
+  player.activeProbe = { targetLang: 'hi' };
+  assert.equal(player.startupAttemptProgressing(), true,
+    'a running language probe counts as progress');
+}
+
 console.log('✓ stall watchdog: wedged switches recover, resumed/paused/trickling states never spuriously failover');

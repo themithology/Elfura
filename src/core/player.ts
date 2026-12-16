@@ -919,6 +919,16 @@ export class ElfuraPlayer {
     return Date.now() - this.attemptPulseAt <= 25_000;
   }
 
+  /** True when the current startup attempt is visibly making progress:
+   * decoded data exists, a language probe is running, or bytes moved in the
+   * last 4 s. The loading UI uses this to keep its progress screen up instead
+   * of covering a live attempt with the blocking slow-connect notice. */
+  startupAttemptProgressing(): boolean {
+    if (this.video.readyState >= 2) return true;
+    if (this.activeProbe) return true;
+    return Date.now() - this.attemptPulseAt <= 4_000;
+  }
+
   /**
    * Mint a fresh playback token for this document.
    *
