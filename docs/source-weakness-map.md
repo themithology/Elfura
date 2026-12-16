@@ -1,0 +1,72 @@
+# Source weakness map & new-source research brief
+
+Measured from CI evidence on 2026-12-16 (runs `49918748005` verify,
+`49918748127` qualify, research runs `49912439966`/`49906526152`,
+commits `28e52a6` → `6bbae1a`). Every row is a claim a runner observed,
+not a guess.
+
+## Weakness map
+
+| Source | State | Measured evidence | Where we are weak |
+|---|---|---|---|
+| **1 — citadel (fan-out)** | ⚠ partial, jobs green | Fight Club `5/14` options yielded bytes, GoT `5/12`; the rest denied upstream: `403` ×N, `404`, `502`, `application/xml` (S3 access-denied). Citadel's own rows (`img*.hscow.com`, `img*.fcxmb.com`) answer **206 under our-headers / bare / uaOnly alike** — headers are not the issue. | ~50% option loss comes from the **other fan-out backends** (26–27 providers behind `/api/providers`), whose manifests deny us. Primary always plays (non-fatal partials). Fix direction = per-backend yield matrix → promote healthy backends, drop dead ones. |
+| **2 — multimovies** | ⚠ flaky upstream, code fixed | Bounded empty-retry flipped Interstellar/GoT/naruto green (`28e52a6`, `929f15d`). Remaining failures are provider-side: `vidrift/nexus/vidbolt` now **403 on every attempt**, `filmu` hangs (`AbortError`), and per-title catalogue gaps appear/disappear between runs (Your Name `providerStreamCount:0` then green; Naruto `exactTitleMatchCount:0` — the series row itself vanished from search). Qualify gate aligned to the declared 20s contract (`21000`). | The aggregator's backends are **dying in real time**; content gaps are not fixable client-side. Our retry + declared budget ride out the flake class; a genuinely absent title stays absent. |
+| **3 — nxsha** | ✗ outage | `source-3 resolution failed (404)`; `nxsha.space` timeout, `web.nxsha.app` Cloudflare 403. | Domain swap is operator-owned: set `ELFURA_NXSHA_ORIGIN=https://<newdomain>` in the deployment `.env`. |
+| **4 — vidly** | ✅ fixed this round | Before: `source-4 resolution failed (404)` ×2 → `leaf has no segment URI` → `too slow:12814ms > 9000ms`. After `6bbae1a`: **fight-club + GoT source-1-4-combined jobs GREEN** (off the failure list entirely). | Was four stacked bugs: (1) allowlist missed the `api.rousav.tech` rotation; (2) no `discoveryTimeoutMs` while pages slowed to 6.5–7.5 s — the registry killed the fetch; (3) no retry for 502 bursts and media-less 200 pages (1-in-3 GoT fetches); (4) exact-host `restrictedOrigin` stripped every `simp.rousav.tech` segment URI from the rewritten leaf. All four fixed + pinned by contract tests. Residual risk: the vidly origin itself storms (502/latency) — retries absorb it, but its uptime is upstream-owned. |
+| **5 — animesalt** | ✓ green | `manifestAudioTracks=5 langs=[ja,en,te,ta,hi]` every round. | None measured. This is the bar any new source must beat. |
+| **6 — vidsync** | ✗✗ dead, parked by operator | Every domain `ENOTFOUND` since the morning; green at06:23 run `49734359829`, dead by `fe638b2`. | Parked ("let it alone"). Env overrides ready for a future swap: `ELFURA_VIDSYNC_R2_BASE`, `ELFURA_VIDSYNC_R2_REFERER`. No domain guessing — operator supplies the next one. |
+| **7 — anixo** | ✓ green | Combined flow selects `source-7` with `videoDecoded:true, playbackThroughRelay:true`; minor `HLS leaf has no segment URI` on 2 Naruto variants (non-fatal). | Minor variant quirk only. |
+
+Cross-cutting: **priority budget 26.9 s vs 25 s** (still green), security
+green, absolute120 s loading cap shipped (`pterodactyl-ae511d0`).
+
+## New-source research brief
+
+Standing rules (operator-set): **ID-solid only** — TMDB/AniList id lookups,
+never title-based search; **must beat source-5's numbers** on every axis
+before it can replace anything; **operator-only benching** — no automatic
+cooldown or source switching (`backend/src/source-health.ts` is the
+documented manual switch).
+
+### What we need
+
+1. **A stable general-purpose movie + TV source.** Source-4 is fixed but its
+   origin storms; source-1 loses half its options; source-2's backends are
+   rotting. Target profile: single provider with its own CDN, multi-audio
+   HLS, page/API response < 3 s, < 2 % 5xx over 100 requests, option yield
+   ≥ 90 %.
+2. **An anime replacement for source-6** (only if the operator returns to
+   the parked source-6 work).
+
+### Where to look first (evidence-backed)
+
+- **Source-1's own fan-out pool is a ready-made candidate bench.** The
+  citadel lane already queries 26–27 backends via `/api/providers`
+  (`astron, arcturus, electra, ionis, armis, ridge, riona, faye, rune,
+  fortress, kismet, lumen, horizon, auris, pulse, bellatrix, primetime,
+  primevids, citadel, asiacloud, …`). Tonight's matrix proved citadel rows
+  serve 206 under any headers while other backends deny — a **per-backend
+  yield matrix** (extend `source1ManifestMatrix` across the full provider
+  list: rows, 206-rate, audio tracks, resolve ms) will name the healthy
+  backends. A healthy backend promoted to first-class adapter (own id,
+  own allowlist, own contract fixture) is a new source with measured
+  pedigree — not a guess.
+- **Vidly's own media apex** (`*.rousav.tech`: api/img/gzip masters,
+  simp segments) is healthy at the media layer (full chain 200/206 when
+  the page serves) — if its page layer stabilises, source-4's yield
+  recovers without replacement.
+
+### Acceptance for any candidate (measured, CI)
+
+| Axis | Bar (must beat) |
+|---|---|
+| ID lookup | TMDB/AniList id endpoint only — no search-by-title path exists in the adapter |
+| Resolve (cold) | < 8 s initial, < 16 s worst with retry |
+| Option yield | ≥ 90 % of advertised options return bytes (source-1 sits at ~50 %) |
+| Audio | ≥ 5 manifest audio tracks, ≥ 3 languages (source-5: 5 tracks / [ja,en,te,ta,hi]) |
+| Reliability | 3 consecutive verify rounds green; 5xx rate < 2 % across 100 page fetches |
+| Relay fit | apex-scoped `restrictedOrigin` possible; segments same-apex or same-origin |
+
+Method: add probes to `backend/test/source-outage-research.mjs` (runs in
+Actions — sandbox egress blocks live probes), push, read the sectioned
+`SourceOutage*` notices. Bench candidates on the operator's schedule only.
