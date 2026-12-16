@@ -44,7 +44,6 @@ const TITLES = [
 ];
 
 const LANES = [
-  { name: 'anixo-buzz', url: (al, ep, lang) => `https://anixo.buzz/embed/ani/${al}/${ep}?track=${lang}&server=1`, langOf: (u) => /track=(\w+)/.exec(u)?.[1] || '' },
   { name: 'vidcloud', url: (al, ep, lang) => `https://vidcloud.sbs/embed/ani/${al}/${ep}/${lang}` },
   { name: 'megaup', url: (al, ep, lang) => `https://megaup.buzz/embed/ani/${al}/${ep}/${lang}` },
   { name: 'megaplay', url: (al, ep, lang) => `https://megaplay.buzz/stream/ani/${al}/${ep}/${lang}` },
@@ -161,6 +160,18 @@ async function mcKeys() {
     } catch { /* skip */ }
   }));
   return keys;
+}
+
+function xorDecodeSources(enc) {
+  try {
+    let b64 = String(enc).replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4) b64 += '=';
+    const bin = Buffer.from(b64, 'base64');
+    const outBuf = Buffer.from(bin.map((b, i) => b ^ ((0x4d + (i % 23)) & 0xff)));
+    const j = JSON.parse(outBuf.toString('utf8'));
+    const arr = Array.isArray(j) ? j : (Array.isArray(j.sources) ? j.sources : []);
+    return Array.isArray(arr) ? arr.filter((sc) => sc && sc.file) : [];
+  } catch { return []; }
 }
 
 function contextsAround(text, keys, max = 4, span = 200) {
@@ -351,16 +362,10 @@ async function loadLane(pageUrl) {
         const enc = parsed.data ?? parsed.sources;
         anatomyExtra = { getSourcesStatus: g.status, encrypted: true };
         try {
-          let b64 = String(enc).replace(/-/g, '+').replace(/_/g, '/');
-          while (b64.length % 4) b64 += '=';
-          const bin = Buffer.from(b64, 'base64');
-          const outBuf = Buffer.from(bin.map((b, i) => b ^ ((0x4d + (i % 23)) & 0xff)));
-          const j = JSON.parse(outBuf.toString('utf8'));
-          const arr = Array.isArray(j) ? j : (Array.isArray(j.sources) ? j.sources : []);
-          let n = 0;
-          for (const sc of arr) if (sc && sc.file) { media.push(sc.file); n++; }
-          anatomyExtra.xorDecode = n ? n : `json-fail:${outBuf.toString('utf8').slice(0, 60)}`;
-          if (n) { via = `xor-decrypt:${n}`; anatomyExtra.decrypted = n; }
+          const arr = xorDecodeSources(enc);
+          for (const sc of arr) media.push(sc.file);
+          anatomyExtra.xorDecode = arr.length || 'empty';
+          if (arr.length) { via = `xor-decrypt:${arr.length}`; anatomyExtra.decrypted = arr.length; }
         } catch (e) {
           anatomyExtra.xorError = String(e?.message || e).slice(0, 90);
         }
@@ -479,6 +484,7 @@ async function loadLane(pageUrl) {
     // The player config block around initialSources holds this family's nonce field.
     anatomy.cfg = contextsAround(text, ['initialSources'], 1, 900);
     anatomy.decCtx = contextsAround(text, ['ciphertext', 'subtle', 'importKey', 'parseSourcePayload'], 3, 420);
+    anatomy.settings = contextsAround(text, ['settings', 'sources', 'file:'], 2, 700);
     const pspIdx = text.indexOf('function parseSourcePayload');
     if (pspIdx >= 0) anatomy.psp = text.slice(pspIdx, pspIdx + 2800).replace(/\s+/g, ' ').trim();
     anatomy.metas = [...new Set([...text.matchAll(/<meta[^>]+name=["']([^"']+)["']/gi)].map((m) => m[1]))].slice(0, 14);
@@ -521,6 +527,32 @@ async function loadLane(pageUrl) {
     if (measured?.real) break;
   }
   const reallyOk = Boolean(measured?.real);
+
+  // Vidcloud family exposes upstream choices as `server` in the getSources id
+  // (id = anilist-ep-server-track). Verify servers 2/3 the same way as server 1.
+  let serverList = [];
+  if (reallyOk && embM) {
+    serverList = [1];
+    try {
+      const eu = new URL(pageUrl);
+      for (const srv of [2, 3]) {
+        const gsUrl = new URL(`/embed-2/v3/e-1/getSources?id=${encodeURIComponent(`${embM[1]}-${embM[2]}-${srv}-${embM[3]}`)}`, eu.origin);
+        const g = await timeoutFetch(gsUrl.href, 9000, {
+          headers: { 'User-Agent': UA, Referer: pageUrl, Accept: 'application/json', Origin: eu.origin },
+        });
+        if (!g.ok) continue;
+        let pj = null;
+        try { pj = JSON.parse(await g.text()); } catch { /* bad */ }
+        const enc2 = pj && (pj.data ?? pj.sources);
+        if (typeof enc2 !== 'string') continue;
+        const arr2 = xorDecodeSources(enc2);
+        if (!arr2.length) continue;
+        const m2 = await sniff(arr2[0].file, pageUrl, eu.origin);
+        if (m2.kind === 'HLS' || m2.kind === 'MP4' || (m2.kind === 'TS' && m2.bytes >= 1024)) serverList.push(srv);
+      }
+    } catch { /* server probe failed */ }
+  }
+
   // Keep diagnostics on the anatomy object so anatomyMisses spreads them.
   if (tokenCtx) anatomy.tokenCtx = tokenCtx;
   if (anatomyExtra) anatomy.anatomyExtra = anatomyExtra;
@@ -530,6 +562,7 @@ async function loadLane(pageUrl) {
     status,
     via,
     mediaCount: media.length,
+    ...(serverList.length ? { serverList } : {}),
     ...(Object.keys(anatomy).length ? { anatomy } : {}),
     ...(payloadInfo ? { payload: payloadInfo } : {}),
     ...(payloadInfoNote ? { extractedVia: payloadInfoNote } : {}),
@@ -557,7 +590,7 @@ async function runTitle(sample) {
   const working = results.filter(r => r.ok);
   const subOk = results.some(r => r.lang === 'sub' && r.ok);
   const dubOk = results.some(r => r.lang === 'dub' && r.ok);
-  const serversOk = [...new Set(working.map(r => r.lane))].length;
+  const serversOk = [...new Set(working.flatMap(r => (r.serverList && r.serverList.length ? r.serverList.map((n) => `${r.lane}-s${n}`) : [r.lane])))].length;
   const forbidden = results.filter(r => r.status === 403 || r.status === 429).length;
   return {
     title: sample.title,
@@ -570,7 +603,7 @@ async function runTitle(sample) {
     forbidden,
     working: working.map(r => `${r.lane}/${r.lang}:${r.kind}:${r.bytes}B`),
     ms: Date.now() - startedAt,
-    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample, ...(r.body ? { body: r.body } : {}), ...(r.payload ? { payload: r.payload } : {}), ...(r.anatomy && !r.ok ? { anatomy: r.anatomy } : {}) })),
+    lanes: results.map(r => ({ lane: r.lane, lang: r.lang, ok: r.ok, status: r.status, reason: r.reason, bytes: r.bytes ?? 0, kind: r.kind, via: r.via, sample: r.sample, ...(r.serverList ? { serverList: r.serverList } : {}), ...(r.body ? { body: r.body } : {}), ...(r.payload ? { payload: r.payload } : {}), ...(r.anatomy && !r.ok ? { anatomy: r.anatomy } : {}) })),
     anatomyMisses: results.filter(r => !r.ok && (r.anatomy || r.body)).slice(0, 4).map(r => ({ lane: r.lane, lang: r.lang, ...(r.body ? { body: r.body, sample: r.sample } : {}), ...(r.anatomy || {}) })),
   };
 }
@@ -603,7 +636,7 @@ const main = async () => {
   }
 
   const lines = [
-    'Bar for this candidate (user spec): resolved 14/14, subOk 14/14, dubOk 14/14, forbidden403 = 0.',
+    'Bar for this candidate (user spec): resolved 14/14, subOk 14/14, dubOk 14/14, forbidden403 = 0, servers >= 2.',
     `ID-solid AniXo family (TMDB -> ani.zip -> AniList -> embeds): resolved ${totals.resolved}, subOk ${totals.subOk}, dubOk ${totals.dubOk}, forbidden403 ${totals.forbidden403}, p50 ${totals.p50Ms ?? '-'} ms.`,
     '',
     '| lane | ok/28 | sub | dub |',
@@ -640,6 +673,7 @@ const main = async () => {
     ...(a.globals ? { globals: cutArr(a.globals, 10, 24) } : {}),
     ...(a.cfg ? { cfg: cutArr(a.cfg, 1, 480) } : {}),
     ...(a.decCtx ? { decCtx: cutArr(a.decCtx, 2, 300) } : {}),
+    ...(a.settings ? { settings: cutArr(a.settings, 2, 500) } : {}),
     ...(a.nonceCtx ? { nonceCtx: cutArr(a.nonceCtx, 2, 140) } : {}),
     ...(a.tokenCtx ? { tokenCtx: cutArr(a.tokenCtx, 2, 240) } : {}),
     ...(a.contexts ? { contexts: cutArr(a.contexts, 2, 150) } : {}),
