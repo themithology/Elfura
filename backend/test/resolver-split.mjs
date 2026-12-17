@@ -29,6 +29,8 @@ import assert from 'node:assert/strict';
 
 // The resolver API must expose exactly the production manifest, not the old
 // research inventory. Exact ids make both additions and accidental removals loud.
+// The resolver/panel list tracks ENABLED lanes: source-8 ships default-OFF
+// (operator-only activation), so the board stays at seven until activated.
 const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'];
 const MIN_LISTED_SOURCES = EXPECTED_SOURCE_IDS.length;
 import { spawn, execSync } from 'node:child_process';

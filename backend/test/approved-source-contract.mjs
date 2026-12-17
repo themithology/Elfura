@@ -7,16 +7,17 @@ import { advertisedLanes, createNxshaAdapter, nxCandidates, openAny, seal } from
 import { vidlyCandidates, createVidlyAdapter } from '../../dist/backend/sources/vidly.js';
 import { providerPoolCandidates } from '../../dist/backend/sources/provider-pool.js';
 import { anixoXorDecode, createAnixoAdapter } from '../../dist/backend/sources/anixo.js';
+import { decryptMovyPayload, movyMerge } from '../../dist/backend/sources/movy.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
 import { isAnonymousSegmentUrl, rewriteHlsManifest } from '../../dist/backend/relay.js';
 
-const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'];
+const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
 assert.deepEqual(approvedSourceIds(), ACTIVE_SOURCE_IDS);
-assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt', 'RiveStream Pool', 'AniXo']);
+assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt', 'RiveStream Pool', 'AniXo', 'Movy']);
 assert.equal(APPROVED_SOURCES.find(source => source.id === 'source-2')?.healthVersion, 'multimovies-nama-v1',
   'a provider replacement behind a stable source ID must have a health-state migration identity');
-assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 7);
+assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 8);
 const playerSource = fs.readFileSync(new URL('../../src/core/player.ts', import.meta.url), 'utf8');
 assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'\]/);
 assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'\]/);
@@ -31,7 +32,7 @@ assert.match(landingScript, /isQualifiedSource2 = id === 'source-2'/,
 for (const auditPath of ['../../backend/test/live-sources.mjs', '../../backend/test/live-site-probe.mjs']) {
   const auditSource = fs.readFileSync(new URL(auditPath, import.meta.url), 'utf8');
   assert.match(auditSource,
-    /const QUALIFIED_SOURCE_IDS = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'\]/,
+    /const QUALIFIED_SOURCE_IDS = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'\]/,
     `${auditPath} must include every qualified source in its default coverage`);
 }
 
@@ -372,3 +373,37 @@ assert.equal(providerPoolCandidates(null).candidates.length, 0);
 }
 
 console.log('✓ approved-source manifest, remaining adapter parsing, Vidly origin-scoped tickets, Source 6 provider-pool row parsing, and playback relay policy');
+
+// --- Source 8: movy cipher known-answer + merge contract --------------------
+// The enc payload is kari's (MIT) direct_test.go TestDecryptPayloadJSVector:
+// produced by their JS reference with seed "test-seed-abc123", tmdbId 27205.
+// The cipher is the security boundary of source-8 — a regression here would
+// silently emit garbage candidates, so the vector ships with the contract.
+const MOVY_VECTOR_ENC =
+  '6LSGkSflK95z7jNMfGuX9N1gT4xzQgNdvJNEIihZg8roqZd_Soyh-VAszyawH2ZZl4hC816_btEOYQPkkcaaL3BF1x8HHBNG_Nxh9bFIX0dM9A-0mAjs5gXSchbdUViElXLti9ICGQp84njl5-AytajOukV-HepUeRuDAS8qiY5arkadPG_TNpbIvLozf3zZ6esxCi7N28U52xwrJSw';
+const MOVY_VECTOR_PLAIN =
+  '{"sources":[{"url":"https://cdn.example.com/master.m3u8","quality":"1080p"}],"subtitles":[{"url":"https://cdn.example.com/en.vtt","lang":"en","name":""}]}';
+assert.equal(decryptMovyPayload(MOVY_VECTOR_ENC, 'test-seed-abc123', 27205), MOVY_VECTOR_PLAIN,
+  'source-8 cipher must match the upstream known-answer vector exactly');
+assert.throws(() => decryptMovyPayload(MOVY_VECTOR_ENC, 'wrong-seed-x', 27205), /bad magic/,
+  'a wrong seed must fail the magic check, never emit garbage');
+
+{
+  const rejected = {};
+  const cands = movyMerge([JSON.stringify({
+    sources: [
+      { url: 'https://a.test/x/master.m3u8?sig=1', quality: '1080p' },
+      { url: 'https://a.test/x/master.m3u8?sig=2', quality: '1080p' }, // signed-query dupe
+      { url: 'https://a.test/x/hindi.m3u8', quality: 'Hindi' },         // dub row -> audio lane
+      { url: 'http://insecure.test/x.mp4', quality: '720p' },           // scheme rejected
+      { url: 'https://a.test/y/4k.m3u8', quality: '2160p' },
+    ],
+  })], rejected);
+  assert.deepEqual(cands.map(c => `${c.quality}:${c.type}:${c.claimedAudioLang ?? '-'}`),
+    ['2160p:hls:-', '1080p:hls:-', 'auto:hls:hi'],
+    'source-8 merge must rank best-first, fold labels, tag dub rows, dedupe and reject http');
+  assert.equal(rejected.duplicate, 1, 'signed-query duplicates collapse to one candidate');
+  assert.equal(rejected.invalidUrl, 1, 'non-https rows are rejected');
+  assert.equal(cands[0].headers.Referer, 'https://www.movy.sx/',
+    'media candidates must carry the movy Referer (hotlink protection measured in bench)');
+}
