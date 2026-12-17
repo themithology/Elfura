@@ -56,7 +56,11 @@ globalThis.fetch=async (input,init)=>{
  return new Response(new Uint8Array(2048),{status:206,headers:{'content-type':'video/mp4'}});
 };
 try {
- const cfg=loadBackendConfig({ELFURA_SECRET:secret,TMDB_API_KEY:'',OPENSUBTITLES_ENABLED:'0'});
+ // No TMDB endpoints at all: fixture titles must never resolve to real
+ // runtimes (CI can reach TMDB via the built-in fallback key, and the duration
+ // gate would then reject the300s fixture streams as wrong content). This test
+ // measures pressure and coalescing, not duration qualification.
+ const cfg=loadBackendConfig({ELFURA_SECRET:secret,TMDB_API_KEY:'',TMDB_DISABLE_FALLBACK:'1',OPENSUBTITLES_ENABLED:'0'});
  if (topology==='single') {
   // No resolver endpoint is configured: the media server owns discovery in-process,
   // exactly as a single-server Pterodactyl install does.

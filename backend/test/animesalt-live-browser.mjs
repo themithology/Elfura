@@ -108,7 +108,7 @@ try {
   const { registry } = app;
   const sourceFive = registry.adapters.find((adapter) => adapter.id === 'source-5');
   assert(sourceFive, 'production Source 5 adapter is missing from the registry');
-  assert.deepEqual(registry.listPublicSources().map((source) => source.id), ['source-5', 'source-7']);
+  assert.deepEqual(registry.listPublicSources().map((source) => source.id), ['source-5', 'source-7', 'source-8']);
 
   server.on('request', (request, response) => {
     if (request.url?.split('?')[0] !== '/api/v1/stream') return;
