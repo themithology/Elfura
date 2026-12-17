@@ -25,6 +25,7 @@ const originalFetch = globalThis.fetch;
 function category(host) {
   const h = String(host || '').toLowerCase();
   if (h === 'api.themoviedb.org' || h === 'api.tmdb.org') return 'metadata';
+  if (h === 'api.wing.st' || h === 'api.shegu.st') return 'provider-api';
   if (h === 'play4u.org' || h.endsWith('.play4u.org') || h === 'vidlink.pro' || h.endsWith('.vidlink.pro')) return 'provider';
   if (h === 'enc-dec.app' || h.endsWith('.enc-dec.app')) return 'id-encoding-service';
   return 'media-or-other';
@@ -256,6 +257,8 @@ try {
 } finally { globalThis.fetch = originalFetch; }
 
 const allProbes = cases.flatMap(row => row.probes || []);
+const providerApiStatuses = counts.byClass['provider-api'] || {};
+const providerPageFetches = Object.values(providerApiStatuses).reduce((sum, count) => sum + count, 0);
 const summaries = {
   candidate: `${candidateName} research-only; not registered in production`,
   canaryCount: cases.length,
@@ -267,6 +270,10 @@ const summaries = {
   measuredManifestLanguageCount: cases.filter(row => row.probes?.some(probe => probe.manifestLanguages.length > 1)).length,
   maxMeasuredHeight: Math.max(0, ...cases.flatMap(row => (row.probes || []).flatMap(probe => probe.heights || []))),
   maxMeasuredBitrate: Math.max(0, ...cases.flatMap(row => (row.probes || []).map(probe => probe.maxBitrate || 0))),
+  providerPageFetches,
+  providerPage403: providerApiStatuses['403'] || 0,
+  providerPage429: providerApiStatuses['429'] || 0,
+  providerPage5xx: Object.entries(providerApiStatuses).filter(([status]) => Number(status) >= 500).reduce((sum,[,count])=>sum+count,0),
   status403: counts.byStatus['403'] || 0,
   status429: counts.byStatus['429'] || 0,
   status5xx: Object.entries(counts.byStatus).filter(([status]) => Number(status) >= 500).reduce((sum,[,count])=>sum+count,0),
