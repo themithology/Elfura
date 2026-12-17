@@ -42,6 +42,12 @@ const summarize=values=>({count:values.length,p50Ms:percentile(values,.5),p95Ms:
 const keep=setInterval(()=>{},1000);
 async function listen(server){servers.push(server);await new Promise(r=>server.listen(0,'127.0.0.1',r));return `http://127.0.0.1:${server.address().port}`;}
 process.env.ROXY_DATA_DIR=tmp;process.env.ELFURA_SECRET=secret;process.env.ELFURA_RESOLVER_TOKEN=secret;
+// No TMDB endpoints at all: fixture titles must never resolve to real
+// runtimes (CI reaches TMDB via the built-in fallback key, and the duration
+// gate would then reject the300s fixture streams as wrong content). This test
+// measures pressure and coalescing, not duration qualification.
+// resolveTmdbEndpoints reads this from process.env, not the config object.
+process.env.TMDB_DISABLE_FALLBACK='1';
 process.env.ELFURA_SELF_TEST='0';process.env.REQUIRE_PLAYBACK_TOKEN='0';process.env.ALLOWED_ORIGINS='*';
 globalThis.fetch=async (input,init)=>{
  const url=new URL(String(input));
@@ -56,11 +62,7 @@ globalThis.fetch=async (input,init)=>{
  return new Response(new Uint8Array(2048),{status:206,headers:{'content-type':'video/mp4'}});
 };
 try {
- // No TMDB endpoints at all: fixture titles must never resolve to real
- // runtimes (CI can reach TMDB via the built-in fallback key, and the duration
- // gate would then reject the300s fixture streams as wrong content). This test
- // measures pressure and coalescing, not duration qualification.
- const cfg=loadBackendConfig({ELFURA_SECRET:secret,TMDB_API_KEY:'',TMDB_DISABLE_FALLBACK:'1',OPENSUBTITLES_ENABLED:'0'});
+ const cfg=loadBackendConfig({ELFURA_SECRET:secret,TMDB_API_KEY:'',OPENSUBTITLES_ENABLED:'0'});
  if (topology==='single') {
   // No resolver endpoint is configured: the media server owns discovery in-process,
   // exactly as a single-server Pterodactyl install does.
