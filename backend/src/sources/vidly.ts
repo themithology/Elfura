@@ -106,7 +106,7 @@ export function createVidlyAdapter(options = {}) {
         // a declared discovery budget the registry's short resolve window kills
         // the fetch before it answers, which reads as "no candidates" — the
         // exact 404 class live-source-verify reported after the host rotation.
-        discoveryTimeoutMs: 15_000,
+        discoveryTimeoutMs: 20_000,
         async resolve(query) {
             if (!/^\d{1,12}$/.test(query.tmdbId))
                 return { candidates: [] };

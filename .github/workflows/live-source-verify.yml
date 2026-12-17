@@ -195,10 +195,10 @@ jobs:
           AUDIT_TITLE: ${{ matrix.title }}
           AUDIT_EXPECT_TITLE: ${{ matrix.expectedTitle || '' }}
           AUDIT_SOURCES: ${{ matrix.sources }}
-          # source-4 declares discoveryTimeoutMs=15s (pages now answer in
+          # source-4 declares discoveryTimeoutMs=20s (pages now answer in
           # 6.5-7.5s after the api.rousav rotation; one bounded retry may add
           # another pass) — the client-side initial gate must match it.
-          AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '16000' }}
+          AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '21000' }}
           AUDIT_REQUIRE_MULTI_LANG: '0'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'
           AUDIT_REQUIRE_EXACT_SOURCE2_IDENTITY: ${{ matrix.requireExactSource2Identity || '0' }}
