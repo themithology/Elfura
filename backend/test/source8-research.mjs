@@ -139,36 +139,40 @@ const CANDIDATES = [
       // seed+tmdbId at decrypt time, so a single issued seed encrypts every
       // id's payload; per-id seeding tripped the endpoint's429 in round4. ---
       // Single-flight: six canaries raced /seed in round5 and tripped429.
-      // Seed lifecycle: single-flight, reused while fresh (TTL ~30s), and
-      // REFRESHED PROACTIVELY at25s age — round6's reactive refresh raced the
-      // endpoint's429 and left the anime canaries with mass401s.
-      const fetchSeed = async (force) => {
-        const fresh = globalThis.__movySeed;
-        const age = Date.now() - (globalThis.__movySeedAt || 0);
-        if (!force && fresh && age < 25000) return fresh;
-        if (globalThis.__movySeedInflight && !force) return globalThis.__movySeedInflight;
-        const job = (async () => {
-          for (let attempt = 0; attempt < 4; attempt++) {
-            if (attempt) await new Promise((r) => setTimeout(r, 2000 * attempt));
-            const seedRes = await fetch(`${BASE}/seed?mediaId=${c.id}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
-            if (!seedRes || !seedRes.ok) continue;
-            const seedJson = await seedRes.json().catch(() => null);
-            if (seedJson && seedJson.seed) {
-              globalThis.__movySeed = seedJson.seed;
-              globalThis.__movySeedAt = Date.now();
-              return seedJson.seed;
+      // Seed lifecycle (kari-faithful + rate-limit aware): ONE seed per
+      // mediaId, ALL seed requests serialized through a global queue with a
+      // minimum4s spacing, and429s honored via Retry-After. Rounds5-7 showed
+      // the endpoint stateful (TTL ~30s -> mass401 when stale) AND quota'd
+      // (parallel/rapid fetches ->429 -> refresh fails -> anime canaries die).
+      const fetchSeedFor = async (mediaId) => {
+        const prev = globalThis.__seedQueue || Promise.resolve();
+        let release;
+        const mine = new Promise((r) => { release = r; });
+        globalThis.__seedQueue = prev.then(() => mine);
+        await prev;
+        try {
+          const sinceLast = Date.now() - (globalThis.__seedLastAt || 0);
+          if (sinceLast < 4000) await new Promise((r) => setTimeout(r, 4000 - sinceLast));
+          for (let attempt = 0; attempt < 3; attempt++) {
+            globalThis.__seedLastAt = Date.now();
+            const seedRes = await fetch(`${BASE}/seed?mediaId=${mediaId}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
+            if (seedRes && seedRes.ok) {
+              const seedJson = await seedRes.json().catch(() => null);
+              if (seedJson && seedJson.seed) return seedJson.seed;
             }
+            if (seedRes && seedRes.status === 429) {
+              const ra = Number(seedRes.headers.get('retry-after')) || 8;
+              await new Promise((r) => setTimeout(r, Math.min(ra, 20) * 1000));
+              continue;
+            }
+            break; // non-429 failure: no point hammering
           }
           return null;
-        })();
-        globalThis.__movySeedInflight = job;
-        const out = await job;
-        globalThis.__movySeedInflight = null;
-        return out;
+        } finally { release(); }
       };
-      let seed = await fetchSeed(false);
+      let seed = await fetchSeedFor(c.id);
       if (!seed) return { status: 0, ms: Date.now() - t0, error: 'seed-exhausted' };
-      const seedAge = Date.now() - (globalThis.__movySeedAt || 0);
+      const seedAge = 0;
 
       // --- fan out all city shards, decrypt, merge ---
       const params = new URLSearchParams({
@@ -215,15 +219,11 @@ const CANDIDATES = [
         }));
         return { ok, unauthorized, codes };
       };
-      if (seedAge > 25000) {
-        const newer = await fetchSeed(true);
-        if (newer) seed = newer;
-      }
       let fr = await fanout(seed);
       // Seed TTL is ~30s (kari seedTTLMS): if the matrix got ahead of it the
       // shards answer401 — refresh once and retry, exactly like kari.
       if (!fr.ok && fr.unauthorized >= 4) {
-        const fresh = await fetchSeed(true);
+        const fresh = await fetchSeedFor(c.id);
         if (fresh && fresh !== seed) {
           seed = fresh;
           fr = await fanout(seed);
