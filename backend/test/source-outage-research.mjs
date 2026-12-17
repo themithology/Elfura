@@ -408,19 +408,21 @@ const HEALTHY5 = ['astron', 'asiacloud', 'fortress', 'primetime', 'primevids'];
 results = [];
 results.push(
   await fanoutYieldMatrix('fanout-healthy-dune-693134', '693134', 'movie', undefined, undefined, HEALTHY5),
-  await fanoutYieldMatrix('fanout-healthy-jjk-e1', 'tmdb:95479|anilist:113415', 'tv', 1, 1, HEALTHY5),
-  await fanoutYieldMatrix('fanout-healthy-onepiece-e10', 'tmdb:37854|anilist:21', 'tv', 1, 10, HEALTHY5),
+  await fanoutYieldMatrix('fanout-healthy-jjk-e1', '95479', 'tv', 1, 1, HEALTHY5),
+  await fanoutYieldMatrix('fanout-healthy-onepiece-e10', '37854', 'tv', 1, 10, HEALTHY5),
 );
 chunked('FanoutHealthy', results);
 
-// The bare-id anime probes returned rows0 everywhere: the API resolves anime
-// under the COMPOSITE id our backend builds (index.ts:758:
-// `tmdb:<id>|anilist:<id>`). Probe with that — including the failing OP E10 —
-// across ALL backends to find every row-bearer for a pool expansion.
+// Anime id correction (third attempt, now matching what the pool actually
+// sends): provider-pool.ts requires a NUMERIC id (the `tmdb:|anilist:` composite
+// is token-only and the API answers it with instant empty rows), and the harness
+// carries real TMDB ids — 95479 (JJK) / 37854 (One Piece) — which is what the
+// verify jobs resolve with. Probe those across ALL backends, including the
+// failing OP E10, to find every row-bearer for a pool expansion.
 results = [];
 results.push(
-  await fanoutYieldMatrix('fanout-all-jjk-e1', 'tmdb:95479|anilist:113415', 'tv', 1, 1),
-  await fanoutYieldMatrix('fanout-all-onepiece-e10', 'tmdb:37854|anilist:21', 'tv', 1, 10),
+  await fanoutYieldMatrix('fanout-all-jjk-e1', '95479', 'tv', 1, 1),
+  await fanoutYieldMatrix('fanout-all-onepiece-e10', '37854', 'tv', 1, 10),
 );
 chunked('FanoutAnime', results);
 
