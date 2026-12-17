@@ -15,6 +15,15 @@
 //
 // ID-solid by construction: TMDB id lookups only, never title search.
 // One ::notice per4 rows (annotation size cap) + a decision-table summary.
+//
+// Round2 (after round1 killed autoembed 403 / movyx HTML / vaplayer blind404):
+// candidates mined from TMDB-Embed-API's live providers (2026-10 audit:10 alive):
+//   netmirror  net27.cc/api/embed-tmdb/{tmdb} -> {ok, streams[{url,resolution}]}
+//               = the source-1 shape, pure TMDB-id JSON
+//   castletv   api.hlowb.com AES-JSON, channel IndiaA (India multi-language),
+//              quality map 480/720/1080/4K — probed for whether movieId takes
+//              TMDB ids directly (their own code path title-searches = banned)
+//   vaplayer   kept with body-head diagnostics (json404 last round)
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
@@ -39,26 +48,53 @@ const CANARIES = [
 // endpoint URL for one canary; `expect` documents the contract we hope for.
 const CANDIDATES = [
   {
-    id: 'autoembed',
+    id: 'netmirror',
+    root: 'https://net27.cc/api/embed-tmdb/550',
+    headers: { Referer: 'https://net27.cc/', Accept: 'application/json, text/plain, */*' },
     build: (c) =>
-      c.type === 'movie'
-        ? `https://vidembed.sumanonline.com/api/stream/movie/${c.id}`
-        : `https://vidembed.sumanonline.com/api/stream/tv/${c.id}/${c.s}/${c.e}`,
-    root: 'https://vidembed.sumanonline.com/api/stream/movie/550',
+      `https://net27.cc/api/embed-tmdb/${c.id}` +
+      (c.type === 'tv' ? `?type=tv&se=${c.s}&ep=${c.e}` : ''),
+  },
+  {
+    id: 'castletv',
+    root: 'https://api.hlowb.com/v0.1/system/getSecurityKey/1?channel=IndiaA&clientType=1&lang=en-US',
+    // Custom3-step probe: security key -> movie details by (hopefully TMDB) id.
+    // getVideo2 needs episodeId+languageId from details; phase A proves the
+    // id contract and captures the language surface.
+    custom: async (c) => {
+      const H = {
+        'User-Agent': 'okhttp/4.9.3',
+        Accept: 'application/json',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Referer: 'https://api.hlowb.com',
+      };
+      const t0 = Date.now();
+      const keyRes = await fetch(
+        'https://api.hlowb.com/v0.1/system/getSecurityKey/1?channel=IndiaA&clientType=1&lang=en-US',
+        { headers: H, signal: AbortSignal.timeout(8000) }
+      ).catch(() => null);
+      if (!keyRes || !keyRes.ok) {
+        return { status: keyRes ? keyRes.status : 0, ms: Date.now() - t0, error: 'securityKey' };
+      }
+      const keyJson = await keyRes.json().catch(() => null);
+      const secKey = keyJson && keyJson.code === 200 ? keyJson.data : null;
+      if (!secKey) return { status: keyRes.status, ms: Date.now() - t0, error: 'securityKey-payload' };
+      const dRes = await fetch(
+        `https://api.hlowb.com/film-api/v1.9.9/movie?channel=IndiaA&clientType=1&lang=en-US&movieId=${c.id}&packageName=com.external.castle`,
+        { headers: H, signal: AbortSignal.timeout(8000) }
+      ).catch(() => null);
+      const ms = Date.now() - t0;
+      if (!dRes) return { status: 0, ms, error: 'details-network' };
+      const text = await dRes.text();
+      return { status: dRes.status, ms, ct: dRes.headers.get('content-type') || '', text, secKey: true };
+    },
   },
   {
     id: 'vaplayer',
+    root: 'https://stream-provider.vercel.app/health',
     build: (c) =>
       `https://stream-provider.vercel.app/?tmdbId=${c.id}` +
       (c.type === 'tv' ? `&season=${c.s}&episode=${c.e}` : ''),
-    root: 'https://stream-provider.vercel.app/health',
-  },
-  {
-    id: 'movyx',
-    build: (c) =>
-      `https://movy.sx/?tmdb=${c.id}&type=${c.type}` +
-      (c.type === 'tv' ? `&s=${c.s}&e=${c.e}` : ''),
-    root: 'https://movy.sx/',
   },
 ];
 
@@ -75,8 +111,8 @@ function tally(cid, ms, status) {
   stats.set(cid, s);
 }
 
-async function grab(url, { range = false, accept = '*/*' } = {}) {
-  const headers = { 'User-Agent': UA, Accept: accept };
+async function grab(url, { range = false, accept = '*/*', extra = {} } = {}) {
+  const headers = { 'User-Agent': UA, Accept: accept, ...extra };
   if (range) headers.Range = 'bytes=0-3000';
   const t0 = Date.now();
   try {
@@ -147,15 +183,22 @@ for (const cand of CANDIDATES) {
   const workers = Array.from({ length: 6 }, async () => {
     while (queue.length) {
       const c = queue.shift();
-      const url = cand.build(c);
-      const res = await grab(url, { accept: 'application/json,*/*' });
+      let res;
+      if (cand.custom) {
+        res = await cand.custom(c);
+        res.text = res.text || '';
+        res.ct = res.ct || '';
+        res.finalUrl = '';
+      } else {
+        res = await grab(cand.build(c), { accept: 'application/json,*/*', extra: cand.headers || {} });
+      }
       tally(cand.id, res.ms, res.status);
       const row = {
         c: cand.id,
         title: c.key,
         status: res.status,
         ms: res.ms,
-        ct: res.ct.slice(0, 40),
+        ct: (res.ct || '').slice(0, 40),
         json: false,
         urls: 0,
         manifests: [],
@@ -164,6 +207,19 @@ for (const cand of CANDIDATES) {
       if (res.text) {
         let parsed = null;
         try { parsed = JSON.parse(res.text); row.json = true; jsonOk += 1; } catch { /* html or non-json */ }
+        // Diagnostics: JSON with zero media URLs needs its shape visible.
+        if (!row.json && res.text) row.head = res.text.slice(0, 160).replace(/\s+/g, ' ');
+        if (row.json && !parsed) row.head = String(res.text).slice(0, 160);
+        if (row.json && parsed) {
+          try {
+            const probeHead = JSON.stringify(parsed).slice(0, 200);
+            if (!/\.m3u8|\.mp4/i.test(probeHead)) row.head = probeHead;
+            const r = String(res.text).match(/"resolution"\s*:\s*"?([0-9]{3,4})/i);
+            if (r) row.res = Number(r[1]);
+            const okf = parsed && typeof parsed === 'object' && 'ok' in parsed ? parsed.ok : undefined;
+            if (okf !== undefined) row.ok = okf;
+          } catch { /* ignore */ }
+        }
         const media = extractMediaUrls(res.text).slice(0, MAX_MANIFESTS_PER_CANARY);
         row.urls = media.length;
         for (const mu of media) {
