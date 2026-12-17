@@ -31,10 +31,9 @@
  * adapter never searches by title), and the cipher keystream itself is
  * seeded with the tmdbId.
  *
- * Activation is OPERATOR-ONLY: the lane ships default-OFF (no permission
- * record exists yet — see THIRD-PARTY-NOTICES.md) and activates only when
- * the operator sets `ELFURA_MOVY_ENABLED=1`; the flag is also the kill
- * switch once activated.
+ * Enabled by default like every other approved lane (operator directive,
+ * 2026-12-18); `ELFURA_MOVY_ENABLED=0` is the kill switch. The upstream
+ * permission-basis note lives in THIRD-PARTY-NOTICES.md.
  */
 import { isPublicMediaUrl } from '../security.js';
 import { rowLanguage } from './citadel.js';
@@ -414,8 +413,7 @@ export function createMovyAdapter(options: { fetchImpl?: typeof fetch } = {}): S
   const env = sourceEnv();
   const fetchImpl = options.fetchImpl ?? fetch;
   const seeds = new MovySeedManager(fetchImpl);
-  // Operator-only activation: default OFF until ELFURA_MOVY_ENABLED=1.
-  const enabled = () => env.ELFURA_MOVY_ENABLED === '1';
+  const enabled = () => (env.ELFURA_MOVY_ENABLED ?? '1') !== '0';
 
   const diag = (query: SourceQuery, lane: string, ok: boolean, ms: number, detail: string, status?: number): void => {
     if (!query.diag) return;

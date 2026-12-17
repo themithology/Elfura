@@ -31,7 +31,7 @@ try {
  app=await start();
  const call=(p,opts={})=>fetch(app.base+p,opts);
  const post=(p,data,cookie,org=app.base)=>call(p,{method:'POST',headers:{'Content-Type':'application/json',Origin:org,...cookie?{Cookie:cookie}:{}},body:JSON.stringify(data)});
- let health=await (await call('/api/v1/health')).json();assert.equal(health.features.roxy,true);assert.equal(health.sources,undefined,'public health must not list sources');assert.equal(health.sourceCount,7,'seven generic source lanes are enabled by default');assert.doesNotMatch(JSON.stringify(health),/source-\d+|MultiMovies|NAMA|AnimeSalt|animesalt|multimovies\.wtf|ravok\.buzz/i,'public health must not expose source IDs, provider names, or upstream hosts');
+ let health=await (await call('/api/v1/health')).json();assert.equal(health.features.roxy,true);assert.equal(health.sources,undefined,'public health must not list sources');assert.equal(health.sourceCount,8,'eight generic source lanes are enabled by default');assert.doesNotMatch(JSON.stringify(health),/source-\d+|MultiMovies|NAMA|AnimeSalt|animesalt|multimovies\.wtf|ravok\.buzz/i,'public health must not expose source IDs, provider names, or upstream hosts');
  assert.equal((await call('/dl/')).status,404);assert.equal((await call('/dl/api/resolve?type=movie&tmdb=550')).status,404);
  let res=await call('/roxy');assert.equal(res.status,200);assert.equal(res.headers.get('x-frame-options'),'DENY');assert.match(await res.text(),/Playback, at a glance/);
  assert.equal((await call('/api/v1/egress')).status,404);
