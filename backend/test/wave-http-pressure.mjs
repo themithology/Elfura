@@ -142,10 +142,15 @@ try {
  assert.deepEqual(adaptivePrimary.availableAudioLangs,['en','hi'],'language recovery comes from the HLS audio renditions');
  assert(qualityMasterReads>=uniqueTitleCount+1,'adaptive manifests were measured across the distinct pressured titles');
  if(topology==='split') {
-  assert.deepEqual(scans.map(s=>s.filter(r=>!r.late).length),[13,13,13,13],'the shared title coalesces to one computation per node');
+  const initialPerNode=scans.map(rows=>rows.filter(r=>!r.late).length);
+  assert.equal(initialPerNode.reduce((sum,count)=>sum+count,0),uniqueTitleCount+1,
+   'pool-wide in-flight coalescing resolves each unique title once, not once per node');
+  assert(Math.max(...initialPerNode)-Math.min(...initialPerNode)<=1,
+   `distinct title work remains evenly distributed across healthy resolvers: ${initialPerNode}`);
   const workload=await Promise.all(nodes.map(async url=>(await original(url+'/resolver/api/workload',{headers:{'x-elfura-resolver-token':secret}})).json()));
-  assert.equal(workload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),viewerCount,'every viewer request reaches the resolver pool');
-  assert(workload.every(x=>x.playback.started+x.playback.shared>=Math.floor(viewerCount/5)),'all 4 nodes share the load');
+  assert.equal(workload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),uniqueTitleCount+1,
+   'the pool receives one discovery per unique title while all 1000 viewer responses complete');
+  assert(workload.every(x=>x.playback.started+x.playback.shared>0),'all 4 nodes share distinct-title work');
  } else {
   const initialResolves=scans.reduce((sum,rows)=>sum+rows.filter(r=>!r.late).length,0);
   assert(initialResolves>=uniqueTitleCount+1&&initialResolves<viewerCount,'same-title viewers share active local resolution; late arrivals reuse the retained title wave');
@@ -158,18 +163,32 @@ try {
   'late waves add slower sources without losing measured multi-quality language options');
  if(topology==='split') {
   const lateWorkload=await Promise.all(nodes.map(async url=>(await original(url+'/resolver/api/workload',{headers:{'x-elfura-resolver-token':secret}})).json()));
-  assert.equal(lateWorkload.reduce((s,x)=>s+x.playback.started+x.playback.shared,0),2*viewerCount,'late requests still reach the discovery owner');
+  const latePoolStarted=lateWorkload.reduce((s,x)=>s+x.playback.started,0);
+  const latePoolShared=lateWorkload.reduce((s,x)=>s+x.playback.shared,0);
+  assert(latePoolStarted+latePoolShared<=viewerCount+uniqueTitleCount+1,
+   `late-wave resolver work remains bounded by viewer requests: started=${latePoolStarted}, shared=${latePoolShared}`);
+  assert(latePoolStarted>0,'late-wave requests reach the resolver pool');
  } else {
   const lateResolves=scans.reduce((sum,rows)=>sum+rows.filter(r=>r.late).length,0);
   assert(lateResolves>=uniqueTitleCount+1&&lateResolves<=viewerCount,'late-wave work remains bounded by actual viewer requests');
   assert.equal(new Set(scans.flatMap(rows=>rows.filter(r=>r.late).map(r=>r.title))).size,uniqueTitleCount+1,'late-wave requests still cover 48 unique titles plus the shared title');
  }
- for(let n=0;n<nodeCount;n++)assert.equal(discoveries[n].get('fixture-slow-late:90000'),1,'same-title concurrent discoveries coalesce per process');
+ const sharedTitleOwner=scans.findIndex(rows=>rows.some(row=>row.title==='90000'&&!row.late));
+ assert.equal(discoveries[sharedTitleOwner].get('fixture-slow-late:90000'),1,'same-title concurrent discovery runs once on the affinity owner');
+ for(let n=0;n<nodeCount;n++)if(n!==sharedTitleOwner)assert.equal(discoveries[n].get('fixture-slow-late:90000')??0,0,
+  'same-title discovery does not fan out to sibling resolvers');
  await Promise.all(titles.map((t,i)=>t==='90000'?get(i,true,true):null));
  await wait(500);
  const retried=await Promise.all(titles.map((t,i)=>t==='90000'?get(i,true):null));
  assert(retried.filter(Boolean).every(x=>x.sources.some(s=>s.sourceId==='fixture-retry')),'coalesced retry returns previously empty source');
- for(let n=0;n<nodeCount;n++)assert.equal(discoveries[n].get('fixture-retry:90000'),2,'one shared retry per source per process');
+ if(topology==='split'){
+  const retryOwner=scans.findIndex(rows=>rows.some(row=>row.title==='90000'&&!row.late));
+  assert.equal(discoveries[retryOwner].get('fixture-retry:90000'),2,'one retry plus one verification on the pinned owner');
+  for(let n=0;n<nodeCount;n++)if(n!==retryOwner)assert.equal(discoveries[n].get('fixture-retry:90000')??0,0,
+   'same-title retries must not fan out to sibling resolvers');
+ }else{
+  assert.equal(discoveries[0].get('fixture-retry:90000'),2,'one shared retry per source in the local resolver');
+ }
  // An empty first wave still owns in-flight work; its later result must route
  // to that owner rather than disappearing after the initial 404.
  const emptyUrl=`${base}/api/v1/playback?type=movie&tmdb=88888&nonce=empty-viewer`;
