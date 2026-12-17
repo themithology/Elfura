@@ -155,6 +155,10 @@ try {
   assert.equal(requests.get('/segment.ts'), 1, 'the hls.js XHR should reuse the segment fetched by the prewarmer');
   assert.deepEqual(errors, [], 'the browser player should not emit uncaught errors during the cache check');
   console.log('✓ Chromium hls.js reused the manifest, rendition, and playhead segment fetched by the source prewarmer.');
+} catch (error) {
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : 'unknown failure';
+  console.log(`::error title=TransitionCacheBrowser::${JSON.stringify({ detail: detail.slice(0, 500) })}`);
+  throw error;
 } finally {
   await browser?.close().catch(() => {});
   await new Promise((resolve) => server.close(resolve));
