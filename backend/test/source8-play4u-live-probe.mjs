@@ -1,7 +1,7 @@
-// Research-only live probe for Play4u. This is deliberately not registered in
-// APPROVED_SOURCES. The provider module is pinned by the workflow to a reviewed
-// MIT-licensed upstream commit, loaded in a clean, secret-free runner, and all
-// output is sanitized: never log media URLs, hosts, headers, or response bodies.
+// Research-only live probe for one community provider. This is deliberately not
+// registered in APPROVED_SOURCES. The module is pinned by the workflow to a
+// reviewed MIT-licensed upstream commit, loaded in a clean, secret-free runner,
+// and all output is sanitized: no URLs, hosts, headers, or response bodies.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { lookup } from 'node:dns/promises';
@@ -14,6 +14,10 @@ const providerPath = process.argv[2];
 assert(providerPath, 'provider module path is required');
 const MAX_BODY = 64 * 1024;
 const FETCH_TIMEOUT_MS = 12_000;
+const candidateName = String(process.env.SOURCE8_CANDIDATE || 'Play4u').slice(0, 32);
+const originalConsole = { log: console.log, warn: console.warn, error: console.error };
+// Community provider debug output can contain upstream details; keep it out of CI.
+console.log = console.warn = console.error = () => {};
 const counts = { requests: 0, byStatus: {}, byClass: {}, networkErrors: 0, blockedTargets: 0 };
 const originalFetch = globalThis.fetch;
 
@@ -240,7 +244,7 @@ try {
 } finally { globalThis.fetch = originalFetch; }
 
 const summaries = {
-  candidate: 'Play4u research-only; not registered in production',
+  candidate: `${candidateName} research-only; not registered in production`,
   canaryCount: cases.length,
   hlsManifestCount: cases.filter(row => row.probes?.some(probe => probe.isHls && probe.manifestStatus >= 200 && probe.manifestStatus < 300)).length,
   mediaSegmentByteCount: cases.filter(row => row.probes?.some(probe => probe.segmentStatus >= 200 && probe.segmentStatus < 300 && probe.segmentBytes > 0)).length,
@@ -254,6 +258,7 @@ const summaries = {
   requests: counts.requests, byStatus: counts.byStatus, byClass: counts.byClass,
   networkErrors: counts.networkErrors, blockedTargets: counts.blockedTargets,
 };
+console.log = originalConsole.log; console.warn = originalConsole.warn; console.error = originalConsole.error;
 const report = { summaries, cases };
 if (process.env.SOURCE8_REPORT_PATH) await writeFile(process.env.SOURCE8_REPORT_PATH, JSON.stringify(report, null, 2));
 console.log(`::notice title=Source8Play4uSummary::${JSON.stringify(summaries)}`);

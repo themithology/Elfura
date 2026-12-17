@@ -1,4 +1,4 @@
-name: Source 8 candidate — Play4u live probe
+name: Source 8 candidate — community provider live probes
 
 # Research only; no adapter is registered by this workflow. It probes five
 # fixed TMDB IDs at a low rate, verifies HLS manifests and a tiny segment range,
@@ -47,11 +47,20 @@ jobs:
           # copy to .cjs so Elfura's surrounding type=module scope cannot reinterpret it.
           cp candidate/nuvio-in/providers/play4u.js "$RUNNER_TEMP/play4u.cjs"
           node backend/test/source8-play4u-live-probe.mjs "$RUNNER_TEMP/play4u.cjs"
-      - name: Upload sanitized research report
+      - name: Probe Bingr candidate with same bounded canaries
+        env:
+          SOURCE8_CANDIDATE: Bingr
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-bingr-${{ github.run_id }}.json
+        run: |
+          cp candidate/nuvio-in/providers/bingr.js "$RUNNER_TEMP/bingr.cjs"
+          node backend/test/source8-play4u-live-probe.mjs "$RUNNER_TEMP/bingr.cjs"
+      - name: Upload sanitized research reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: source8-play4u-${{ github.run_id }}
-          path: ${{ runner.temp }}/source8-play4u-${{ github.run_id }}.json
+          name: source8-community-candidates-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/source8-play4u-${{ github.run_id }}.json
+            ${{ runner.temp }}/source8-bingr-${{ github.run_id }}.json
           if-no-files-found: warn
           retention-days: 30
