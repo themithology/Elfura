@@ -108,6 +108,25 @@ function makePlayer({ audioTracks, hls = null, dash = null, HlsClass = null, Das
     'the requested Hindi preference remains available independently');
 }
 
+// Repeated HTTP authorization/rate-limit/server errors from a playing HLS lane
+// must escape the retry loop even when hls.js reports each error as non-fatal.
+{
+  const player = Object.create(ElfuraPlayer.prototype);
+  player.recentHlsHttpFailures = [];
+  assert.equal(player.shouldFailoverRepeatedHlsHttpFailure(403, 1_000), false);
+  assert.equal(player.shouldFailoverRepeatedHlsHttpFailure(403, 2_000), false,
+    'a single transient pair does not immediately abandon a source');
+  assert.equal(player.shouldFailoverRepeatedHlsHttpFailure(403, 3_000), true,
+    'three repeated forbidden media responses in the rolling window demote the source');
+  player.recentHlsHttpFailures = [];
+  assert.equal(player.shouldFailoverRepeatedHlsHttpFailure(404, 1_000), false,
+    'a missing optional resource is not treated as an authorization/rate-limit burst');
+  assert.equal(player.shouldFailoverRepeatedHlsHttpFailure(429, 2_000), false);
+  assert.equal(player.shouldFailoverRepeatedHlsHttpFailure(503, 3_000), false);
+  assert.equal(player.shouldFailoverRepeatedHlsHttpFailure(403, 23_001), false,
+    'old failures outside the rolling window do not accumulate');
+}
+
 // HLS: a property assignment is not success; the engine must emit the matching
 // AUDIO_TRACK_SWITCHED event. A missing acknowledgement rolls the index back.
 {

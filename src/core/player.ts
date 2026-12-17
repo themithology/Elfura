@@ -777,6 +777,9 @@ export class ElfuraPlayer {
   bridge!: PostMessageBridge;
 
   private fatalCount = 0;
+  /** Repeated HTTP access/rate-limit failures on the active HLS lane are a
+   * source-health signal even when hls.js marks each retry non-fatal. */
+  private recentHlsHttpFailures: number[] = [];
   private engineLoadSeq = 0;
   /** Set when a language search dead-ends (nothing verified, and restoring a
    * fallback does not prove the requested language either). Without this,
@@ -4205,6 +4208,8 @@ export class ElfuraPlayer {
         !measuredSingleLanguageMatches && !measuredSidecarMatch;
       if ((hasMeasuredMultipleLanguages && !nativeMatch && !externalMatch) ||
           (reportOnlyMatch && !nativeMatch && !externalMatch && !allowReportedSourceChoice)) return false;
+      const reportOnlySelection = reportOnlyMatch && allowReportedSourceChoice &&
+        !nativeMatch && !externalMatch;
 
       // A sidecar matched during the engine probe still needs to be attached to
       // the video clock. Merely setting currentAudio would change the label while
@@ -4248,8 +4253,6 @@ export class ElfuraPlayer {
           ref: targetLang,
           default: true,
         };
-      const reportOnlySelection = reportOnlyMatch && allowReportedSourceChoice &&
-        !nativeMatch && !externalMatch;
       if (!reportOnlySelection) this.currentAudio = matchedTrack;
       else if (this.currentAudio?.reported) this.currentAudio = null;
       if (this.input.config.persistAudio && targetLang !== 'und') savePreferredAudio(targetLang);
@@ -5821,6 +5824,7 @@ export class ElfuraPlayer {
     }
 
     let startupFragErrors = 0;
+    this.recentHlsHttpFailures = [];
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
       // Guard against HEVC-only levels on MSE engines without hardware HEVC support
       const hasPlayableCodec =
@@ -5917,6 +5921,9 @@ export class ElfuraPlayer {
 
     hls.on(Hls.Events.FRAG_LOADED, () => {
       startupFragErrors = 0;
+      // A successful media fragment proves the lane recovered; do not carry an
+      // old burst of 403/429 responses into a later unrelated request.
+      this.recentHlsHttpFailures = [];
     });
 
     // The truth behind "Auto": what ABR is really serving right now.
@@ -5947,6 +5954,14 @@ export class ElfuraPlayer {
       const unrecoverableCodec =
         details === 'bufferAddCodecError' || details === 'manifestIncompatibleCodecsError';
       if (unrecoverableCodec) {
+        this.handleFatal(data.type, true);
+        return;
+      }
+
+      const responseCode = Number(data.response?.code ?? data.networkDetails?.status);
+      if (!data.fatal && this.hasStartedPlayback && !this.activeProbe &&
+          this.shouldFailoverRepeatedHlsHttpFailure(responseCode)) {
+        this.recentHlsHttpFailures = [];
         this.handleFatal(data.type, true);
         return;
       }
@@ -6372,6 +6387,17 @@ export class ElfuraPlayer {
         streaming: { abr: { maxBitrate: { video: Math.ceil(top.bitrate / 1000) } } },
       });
     }
+  }
+
+  private shouldFailoverRepeatedHlsHttpFailure(status: number, now = Date.now()): boolean {
+    // Authentication/permission, rate-limit and upstream server failures do not
+    // become recoverable merely because hls.js labels an individual retry
+    // non-fatal. Require a short burst of three such failures before leaving a
+    // source, and let any successfully loaded media fragment reset the window.
+    if (!(status === 401 || status === 403 || status === 429 || (status >= 500 && status <= 599))) return false;
+    this.recentHlsHttpFailures = this.recentHlsHttpFailures.filter(at => now - at <= 20_000);
+    this.recentHlsHttpFailures.push(now);
+    return this.recentHlsHttpFailures.length >= 3;
   }
 
   private handleFatal(type: string, immediateFailover = false): void {

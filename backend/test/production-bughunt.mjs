@@ -133,7 +133,7 @@ try{
     else if(!Array.isArray(tracks)||tracks.length<2){notice('BughuntP2',{skipped:true,reason:'fewer-than-two-audio-tracks',tracks:tracks?.length??0,source:started.source});}
     else{
       const current=await page.evaluate(()=>window.__elfura.player.hls?.audioTrack??null);
-      const pick=tracks.find(t=>t.id!==current)||tracks[0];
+      const pick=tracks.find(t=>String(t.lang||'').split('-')[0]==='en')||tracks.find(t=>t.id!==current)||tracks[0];
       await attach();
       const before=await snapshot();
       const setAudioResult=await page.evaluate((tid)=>window.__elfura.player.setAudio(tid),pick.id);
