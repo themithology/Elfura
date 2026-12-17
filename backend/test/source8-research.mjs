@@ -371,6 +371,11 @@ for (const cand of CANDIDATES) {
         if (row.json && !parsed) row.head = String(res.text).slice(0, 160);
         if (row.json && parsed) {
           try {
+            if (typeof parsed.count === 'number') {
+              row.n = parsed.count;
+              row.q = [...new Set((parsed.sources || []).map((x) => x.quality).filter(Boolean))];
+              if (parsed.audioLabels && parsed.audioLabels.length) row.audio = parsed.audioLabels;
+            }
             const probeHead = JSON.stringify(parsed).slice(0, 200);
             if (!/\.m3u8|\.mp4/i.test(probeHead)) row.head = probeHead;
             const r = String(res.text).match(/"resolution"\s*:\s*"?([0-9]{3,4})/i);
