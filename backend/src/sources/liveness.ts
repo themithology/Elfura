@@ -244,6 +244,20 @@ export function cachedCandidateEvidence(candidate: RawStreamCandidate): Liveness
   return getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin, candidate.fallbackReferer));
 }
 
+/** Persist a definitive browser-container rejection observed by the relay. */
+export function rememberUnsupportedMediaContainer(
+  url: string,
+  headers?: Record<string, string>,
+  restrictedOrigin?: string,
+  fallbackReferer?: string,
+): void {
+  const safeFallback = safeCandidateFallbackReferer(fallbackReferer) ?? undefined;
+  setCachedLiveness(
+    cacheKeyFor(url, headers, restrictedOrigin, safeFallback),
+    { alive: false, confirmedDead: true },
+  );
+}
+
 function setCachedLiveness(key: string, outcome: LivenessProbeOutcome): void {
   if (!outcome.alive && !outcome.confirmedDead) return;
   livenessRamCache.set(key, {

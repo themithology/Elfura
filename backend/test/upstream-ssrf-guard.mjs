@@ -21,6 +21,7 @@ import {
 } from '../../dist/backend/security.js';
 import { fetchWithSafeUpstreamRedirects } from '../../dist/backend/restricted-fetch.js';
 import { handleStreamRelay } from '../../dist/backend/relay.js';
+import { cachedCandidateEvidence } from '../../dist/backend/sources/liveness.js';
 
 const previousNodeEnv = process.env.NODE_ENV;
 const previousLoopback = process.env.ELFURA_ALLOW_LOOPBACK_TEST;
@@ -120,6 +121,13 @@ try {
       for (const offset of [0, 188, 376]) segment[offset] = 0x47;
       res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': String(segment.length) });
       res.end(segment);
+      return;
+    }
+    if (req.url === '/matroska.mp4') {
+      const container = Buffer.alloc(4096);
+      container.set([0x1a, 0x45, 0xdf, 0xa3, 0x42, 0x82, 0x88, ...Buffer.from('matroska')]);
+      res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': String(container.length) });
+      res.end(container);
       return;
     }
     const body = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg.ts\n#EXT-X-ENDLIST\n';
@@ -222,6 +230,23 @@ try {
     assert.equal(transientResponse.status, 200, 'a segment survives one transient upstream 502');
     assert.equal((await transientResponse.arrayBuffer()).byteLength, 564);
     assert.equal(transientSegmentAttempts, 2, 'retry is bounded to one extra upstream request');
+
+    // 4a.1 An MP4 ticket that contains Matroska is rejected and quarantined as
+    // definitive negative evidence for subsequent source resolution.
+    const matroskaUrl = `${targetBase}/matroska.mp4`;
+    const matroskaHeaders = { 'User-Agent': 'ElfuraSsrfGuardTest/1.0' };
+    const matroskaFallback = 'https://nxsha.space/';
+    const matroskaTicket = sealStreamTicket(secret, {
+      u: matroskaUrl, h: matroskaHeaders, rf: matroskaFallback, k: 'a', vb: expectedBinding, fp: 1,
+    });
+    const matroskaResponse = await requestRelay(matroskaTicket);
+    assert.equal(matroskaResponse.status, 415, 'the relay refuses an unsupported Matroska container');
+    assert.equal((await matroskaResponse.json()).error, 'upstream container is not browser-playable');
+    const rejectedEvidence = cachedCandidateEvidence({
+      url: matroskaUrl, headers: matroskaHeaders, type: 'mp4', fallbackReferer: matroskaFallback,
+    });
+    assert.equal(rejectedEvidence?.confirmedDead, true,
+      'a proven non-browser-playable source is not retried as an ordinary unknown candidate');
 
     // 4b. A mapped-loopback redirect from the upstream is refused: 502 and
     //     zero requests to the target listener.

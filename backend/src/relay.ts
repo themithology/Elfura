@@ -34,6 +34,7 @@ import { fetchWithSafeUpstreamRedirects, restrictedFetchWithRedirects } from './
 import { extractLanguageCodes, normalizeLang } from './sources/lang.js';
 import { isImageContentType, isPng, sniffMediaBytes, unwrapPngTransportStream } from './sources/media-sniff.js';
 import { PolicyCache } from './memory-policy.js';
+import { rememberUnsupportedMediaContainer } from './sources/liveness.js';
 
 const DEFAULT_RELAY_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
@@ -1709,6 +1710,10 @@ export async function handleStreamRelay(
       if (mediaKind === 'matroska' ||
           (declaredMatroska && mediaKind !== 'mp4' && mediaKind !== 'webm')) {
         await reader.cancel().catch(() => {});
+        // This is positive container evidence, not a transient liveness miss.
+        // Keep the candidate out of the resolver's next source list briefly so
+        // a mislabeled MKV does not keep reappearing as a playable MP4 option.
+        rememberUnsupportedMediaContainer(ticket.u, ticket.h, ticket.ro, fallbackReferer ?? undefined);
         setResponseCache('no-store');
         res.writeHead(415, {
           'Content-Type': 'application/json; charset=utf-8',

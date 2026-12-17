@@ -123,11 +123,36 @@ try {
     }
   }
 
-  step = 'live-media-ready';
-  await page.waitForFunction(() => {
+  step = 'live-source-options';
+  await page.waitForFunction(() =>
+    (window.__elfura?.player?.getSources?.() ?? []).some(source => source.sourceId === 'source-3'),
+    null,
+    { timeout: 10_000 },
+  );
+
+  // The live catalog may now rank a DASH lane first. This regression is
+  // specifically for Source 3's HLS native-track/audio-switch path, so choose
+  // an actually advertised HLS option instead of assuming the group's first
+  // option has a particular container.
+  step = 'select-live-hls-source';
+  const hlsSource = await page.evaluate(async () => {
     const player = window.__elfura?.player;
-    return player?.currentSource?.sourceId === 'source-3' && player.video?.readyState >= 2;
-  }, null, { timeout: 45_000 });
+    const option = (player?.getSources?.() ?? []).find(source =>
+      source.sourceId === 'source-3' && source.type === 'hls');
+    if (!player || !option) return null;
+    if (player.currentSource?.id !== option.id) {
+      const selected = await player.setSource(option.id);
+      if (!selected) return null;
+    }
+    return { id: option.id, sourceId: option.sourceId, type: option.type };
+  });
+  if (!hlsSource) throw new Error('Source 3 did not advertise a selectable HLS option');
+
+  step = 'live-media-ready';
+  await page.waitForFunction(({ id }) => {
+    const player = window.__elfura?.player;
+    return player?.currentSource?.id === id && player.currentSource.type === 'hls' && player.video?.readyState >= 2;
+  }, { id: hlsSource.id }, { timeout: 45_000 });
 
   step = 'live-video-playback';
   const started = await page.evaluate(async () => {
