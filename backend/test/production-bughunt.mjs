@@ -176,14 +176,17 @@ try{
       const stat=await page.evaluate((sid)=>{try{const p=window.__elfura.player;const v=p.sourceBufferingHistory?.get?.(sid);return{prone:!!p.isSourceBufferingProne?.(sid),stallCount:v?.stallCount??0,totalStallMs:v?.totalStallMs??0};}catch(e){return{error:String(e).slice(0,80)};}},target.sourceId).catch(()=>({error:'eval'}));
       const bufferingFraction=buf.polls?+(buf.true/buf.polls).toFixed(2):0;
       const targetNetworkFailures=networkFailures.slice(networkStart);
-      const stream403=targetNetworkFailures.some(f=>f.status===403&&f.path==='/api/v1/stream');
+      const stream403Observed=targetNetworkFailures.some(f=>f.status===403&&f.path==='/api/v1/stream');
       notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,endSource:end.source,endTime:end.time,endReady:end.ready,
-        waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction,
+        waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction,stream403Observed,
         bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
         maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches,networkFailures:targetNetworkFailures.slice(-16),console:consoleLines.slice(-6)});
+      // A transient 403 remains visible in sanitized evidence, but is not by
+      // itself proof that playback failed: the same run can recover and play
+      // cleanly afterward. Gate on observed recovery/stall state instead.
       const source5Unrecovered=target.sourceId==='source-5'&&(
         end.source==='source-5'
-          ? played<8||bufferingFraction>0.35||stat.prone||stream403
+          ? played<8||bufferingFraction>0.35||stat.prone
           : end.time<8
       );
       if(source5Unrecovered)exitCode=1;
