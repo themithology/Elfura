@@ -24,8 +24,8 @@ const originalFetch = globalThis.fetch;
 function category(host) {
   const h = String(host || '').toLowerCase();
   if (h === 'api.themoviedb.org' || h === 'api.tmdb.org') return 'metadata';
-  if (h === 'play4u.org' || h.endsWith('.play4u.org')) return 'provider';
-  if (h === 'enc-dec.app' || h.endsWith('.enc-dec.app')) return 'decoder-service';
+  if (h === 'play4u.org' || h.endsWith('.play4u.org') || h === 'vidlink.pro' || h.endsWith('.vidlink.pro')) return 'provider';
+  if (h === 'enc-dec.app' || h.endsWith('.enc-dec.app')) return 'id-encoding-service';
   return 'media-or-other';
 }
 function isPrivateAddress(ip) {
