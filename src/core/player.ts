@@ -1146,7 +1146,6 @@ export class ElfuraPlayer {
     const replacementSeek = !!source && this.sourceSwitchBufferingGraceOptionId === source.id;
     if (!source?.sourceId || this.video.paused || this.video.ended ||
         (this.video.seeking && !replacementSeek)) return;
-    if (replacementSeek) this.sourceSwitchBufferingGraceOptionId = null;
     if (this.sourceBufferingObservation?.loadSeq === this.engineLoadSeq) return;
     this.sourceBufferingObservation = {
       sourceId: source.sourceId,
@@ -7019,7 +7018,12 @@ export class ElfuraPlayer {
       this.emit('pause', {});
     });
     v.addEventListener('seeking', () => {
-      this.clearSourceBufferingObservation();
+      // A source replacement seeks back to the outgoing playhead as part of its
+      // own startup. Keep the replacement lane's wait observation intact; only
+      // ordinary viewer-initiated seeks should clear stall measurement.
+      if (this.sourceSwitchBufferingGraceOptionId !== this.currentSource?.id) {
+        this.clearSourceBufferingObservation();
+      }
       this.clearSourceBufferingCleanSession();
       this.avLastSeekAtMs = Date.now();
     });

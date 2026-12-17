@@ -131,17 +131,24 @@ try {
   player.currentSource = transitionSource;
   player.sourceBufferingHistory.set('source-4', { stallCount: 0, totalStallMs: 0, updatedAt: now });
   player.sourceSwitchBufferingGraceOptionId = 'transition';
-  video.seeking = true;
+  video.seeking = false;
   player.beginSourceBufferingObservation();
   assert.ok(player.sourceBufferingObservation,
-    'a buffering wait while the replacement source seeks to the old playhead is observed');
-  assert.equal(player.sourceSwitchBufferingGraceOptionId, null,
-    'the replacement-seek exception is consumed once');
+    'a buffering wait while the replacement source opens is observed');
+  video.seeking = true;
+  listeners.get('seeking')();
+  assert.ok(player.sourceBufferingObservation,
+    'the replacement lane observation survives its playhead-restoration seek');
+  assert.equal(player.sourceSwitchBufferingGraceOptionId, 'transition',
+    'replacement seek grace remains active until the new lane actually plays');
   now += 3_000;
   video.seeking = false;
   player.finishSourceBufferingObservation();
   assert.equal(player.sourceBufferingHistory.get('source-4').stallCount, 1);
   assert.equal(player.sourceBufferingHistory.get('source-4').totalStallMs, 3_000);
+  listeners.get('playing')();
+  assert.equal(player.sourceSwitchBufferingGraceOptionId, null,
+    'confirmed playback closes the replacement-seek exception');
 
   // User seeks and pauses are not counted as source stalls.
   player.input.config.source = null;
