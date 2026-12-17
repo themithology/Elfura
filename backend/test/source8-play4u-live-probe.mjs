@@ -115,6 +115,9 @@ const canaries = [
   { type: 'movie', id: '550' },             // Fight Club
   { type: 'movie', id: '693134' },          // Dune: Part Two
   { type: 'movie', id: '872906' },          // Jawan
+  { type: 'movie', id: '579974' },          // RRR
+  { type: 'movie', id: '360814' },          // Dangal
+  { type: 'movie', id: '372058' },          // Your Name
   { type: 'tv', id: '1399', season: 1, episode: 1 }, // Game of Thrones S1E1
   { type: 'tv', id: '37854', season: 1, episode: 1 }, // One Piece S1E1
 ];
