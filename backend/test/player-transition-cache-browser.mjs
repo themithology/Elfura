@@ -95,21 +95,25 @@ const server = createServer((req, res) => {
 
 let browser;
 let cacheEvidence = null;
+let cacheHits = [];
+let errors = [];
 try {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   browser = await chromium.launch({
     executablePath: await chromiumBinary.executablePath(),
     args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
   });
+  // This page is a purpose-built fixture and does not load embed.html's ad tag.
+  // Playwright routing disables Chromium's HTTP cache, which would invalidate
+  // the behavior under test, so keep network interception entirely off here.
   const page = await browser.newPage();
-  await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Network.enable');
-  const cacheHits = [];
+  cacheHits = [];
   const requestUrls = new Map();
   cdp.on('Network.requestWillBeSent', event => requestUrls.set(event.requestId, event.request.url));
   cdp.on('Network.requestServedFromCache', event => cacheHits.push(requestUrls.get(event.requestId) ?? 'unknown'));
-  const errors = [];
+  errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const origin = `http://127.0.0.1:${server.address().port}`;
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
