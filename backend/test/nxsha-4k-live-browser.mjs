@@ -9,6 +9,7 @@ import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 import {
   classifyNxshaUhdAttemptFailure,
+  classifyNxshaUhdAudit,
   selectNxshaLiveCases,
 } from './nxsha-live-case-utils.mjs';
 
@@ -573,8 +574,11 @@ try {
   for (const caseSummary of caseSummaries) {
     console.log(`::notice title=Nxsha4KCase-${caseSummary.mediaType}-${caseSummary.tmdbId}::${JSON.stringify(caseSummary)}`);
   }
+  const auditOutcome = report.success ? 'confirmed' : classifyNxshaUhdAudit(caseResults);
+  report.auditOutcome = auditOutcome;
   const summary = {
     success: report.success,
+    outcome: auditOutcome,
     triedCaseCount: report.triedCaseCount,
     movieCaseCount: caseResults.filter(result => result.mediaType === 'movie').length,
     tvEpisodeCount: caseResults.filter(result => result.mediaType === 'tv').length,
@@ -596,8 +600,9 @@ try {
       decodedFrameEvents: report.confirmed.state?.decodedFrameEvents?.slice(-2) ?? [],
     } : null,
   };
-  console.log(`::${report.success ? 'notice' : 'error'} title=Nxsha4KPlayback::${JSON.stringify(summary)}`);
-  if (!report.success) process.exitCode = 1;
+  const conclusion = report.success ? 'notice' : auditOutcome === 'application-regression' ? 'error' : 'warning';
+  console.log(`::${conclusion} title=Nxsha4KPlayback::${JSON.stringify(summary)}`);
+  if (auditOutcome === 'application-regression') process.exitCode = 1;
 } catch (error) {
   report.fatalError = error instanceof Error ? error.name : 'Error';
   console.log(`::error title=Nxsha4KPlayback::${JSON.stringify({ success: false, fatalError: report.fatalError, caseResults })}`);

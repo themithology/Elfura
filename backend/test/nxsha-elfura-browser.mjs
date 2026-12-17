@@ -138,7 +138,8 @@ try {
   const hlsSource = await page.evaluate(async () => {
     const player = window.__elfura?.player;
     const option = (player?.getSources?.() ?? []).find(source =>
-      source.sourceId === 'source-3' && source.type === 'hls');
+      source.sourceId === 'source-3' && source.type === 'hls' &&
+      (source.multiAudio === true || (source.availableAudioLangs?.length ?? 0) > 1));
     if (!player || !option) return null;
     if (player.currentSource?.id !== option.id) {
       const selected = await player.setSource(option.id);
@@ -146,7 +147,7 @@ try {
     }
     return { id: option.id, sourceId: option.sourceId, type: option.type };
   });
-  if (!hlsSource) throw new Error('Source 3 did not advertise a selectable HLS option');
+  if (!hlsSource) throw new Error('Source 3 did not advertise a measured multi-audio HLS option');
 
   step = 'live-media-ready';
   await page.waitForFunction(({ id }) => {
