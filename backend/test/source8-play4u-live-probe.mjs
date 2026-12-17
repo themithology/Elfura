@@ -145,7 +145,8 @@ function parsePlaylist(text) {
     }
   }
   return { isHls: /^\s*#EXTM3U/m.test(text), heights: [...new Set(heights)].sort((a,b)=>b-a),
-    maxBitrate: Math.max(0, ...bitrates), manifestLanguages: [...new Set(audio)] };
+    maxBitrate: Math.max(0, ...bitrates), audioTrackCount: audio.length,
+    manifestLanguages: [...new Set(audio)] };
 }
 async function readLimitedBytes(response, max = MAX_BODY) {
   if (!response.body) return new Uint8Array();
@@ -170,7 +171,7 @@ async function readLimited(response, max = MAX_BODY) {
 async function inspectStream(stream) {
   const result = { type: stream?.type || 'unknown', qualityHint: String(stream?.quality || '').slice(0, 24),
     languageHints: languageHints(`${stream?.name || ''} ${stream?.title || ''}`),
-    manifestStatus: 0, isHls: false, heights: [], maxBitrate: 0, manifestLanguages: [],
+    manifestStatus: 0, isHls: false, heights: [], maxBitrate: 0, audioTrackCount: 0, manifestLanguages: [],
     segmentStatus: 0, segmentBytes: 0 };
   if (!stream || typeof stream.url !== 'string') return result;
   let manifestUrl;
@@ -185,7 +186,8 @@ async function inspectStream(stream) {
   } catch (error) { result.error = error.name === 'TimeoutError' ? 'timeout' : error.message === 'blocked-target' ? 'blocked-target' : 'network-error'; return result; }
   const parsed = parsePlaylist(text);
   result.isHls = parsed.isHls; result.heights = parsed.heights;
-  result.maxBitrate = parsed.maxBitrate; result.manifestLanguages = parsed.manifestLanguages;
+  result.maxBitrate = parsed.maxBitrate; result.audioTrackCount = parsed.audioTrackCount;
+  result.manifestLanguages = parsed.manifestLanguages;
   if (!response.ok || !parsed.isHls) return result;
   let mediaUrl = manifestUrl.href;
   const lines = text.split(/\r?\n/).map(line => line.trim());
@@ -229,16 +231,18 @@ try {
     const rows = Array.isArray(streams) ? streams : [];
     const uniqueCount = new Set(rows.map(row => row?.url).filter(Boolean)).size;
     const probes = [];
-    // Two rows per title is a low-rate diagnostic sample; prioritize distinct
-    // language labels, but never infer language from those labels as evidence.
+    // Inspect up to three distinct URLs per title. Provider labels are only
+    // used for the separate advertised-language summary; measured languages
+    // come exclusively from each fetched HLS manifest.
     const picked = [];
     const seenHints = new Set();
+    const seenUrls = new Set();
     for (const row of rows) {
-      const hints = languageHints(`${row?.name || ''} ${row?.title || ''}`);
-      if (!picked.length || hints.some(code => !seenHints.has(code))) {
-        picked.push(row); hints.forEach(code => seenHints.add(code));
-      }
-      if (picked.length >= 2) break;
+      if (!row?.url || seenUrls.has(row.url)) continue;
+      seenUrls.add(row.url);
+      picked.push(row);
+      languageHints(`${row?.name || ''} ${row?.title || ''}`).forEach(code => seenHints.add(code));
+      if (picked.length >= 3) break;
     }
     for (const row of picked) probes.push(await inspectStream(row));
     cases.push({ type: c.type, id: c.id, resolveMs: Date.now() - started, streamCount: rows.length,
@@ -248,11 +252,14 @@ try {
   }
 } finally { globalThis.fetch = originalFetch; }
 
+const allProbes = cases.flatMap(row => row.probes || []);
 const summaries = {
   candidate: `${candidateName} research-only; not registered in production`,
   canaryCount: cases.length,
-  hlsManifestCount: cases.filter(row => row.probes?.some(probe => probe.isHls && probe.manifestStatus >= 200 && probe.manifestStatus < 300)).length,
-  mediaSegmentByteCount: cases.filter(row => row.probes?.some(probe => probe.segmentStatus >= 200 && probe.segmentStatus < 300 && probe.segmentBytes > 0)).length,
+  hlsManifestCount: allProbes.filter(probe => probe.isHls && probe.manifestStatus >= 200 && probe.manifestStatus < 300).length,
+  mediaSegmentByteCount: allProbes.filter(probe => probe.segmentStatus >= 200 && probe.segmentStatus < 300 && probe.segmentBytes > 0).length,
+  measuredAudioTrackCount: allProbes.reduce((sum, probe) => sum + (probe.audioTrackCount || 0), 0),
+  measuredLanguages: [...new Set(allProbes.flatMap(probe => probe.manifestLanguages || []))].sort(),
   measuredMultiQualityCount: cases.filter(row => row.probes?.some(probe => probe.heights.length > 1)).length,
   measuredManifestLanguageCount: cases.filter(row => row.probes?.some(probe => probe.manifestLanguages.length > 1)).length,
   maxMeasuredHeight: Math.max(0, ...cases.flatMap(row => (row.probes || []).flatMap(probe => probe.heights || []))),
