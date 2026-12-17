@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url';
 const providerPath = process.argv[2];
 assert(providerPath, 'provider module path is required');
 const MAX_BODY = 64 * 1024;
+const MAX_REQUESTS = 100;
 const FETCH_TIMEOUT_MS = 12_000;
 const candidateName = String(process.env.SOURCE8_CANDIDATE || 'Play4u').slice(0, 32);
 const originalConsole = { log: console.log, warn: console.warn, error: console.error };
@@ -65,6 +66,10 @@ globalThis.fetch = async (input, init = {}) => {
       let u;
       try { u = new URL(current); } catch { counts.blockedTargets++; throw new Error('blocked-target'); }
       if (!(await publicHttps(current))) { counts.blockedTargets++; throw new Error('blocked-target'); }
+      if (counts.requests >= MAX_REQUESTS) {
+        counts.requestCapReached = true;
+        throw new Error('request-cap');
+      }
       const headers = new Headers(originalHeaders);
       if (previousOrigin && previousOrigin !== u.origin) {
         headers.delete('authorization'); headers.delete('cookie'); headers.delete('proxy-authorization');
@@ -85,7 +90,7 @@ globalThis.fetch = async (input, init = {}) => {
     }
     throw new Error('redirect-limit');
   } catch (error) {
-    if (error.message !== 'blocked-target') counts.networkErrors++;
+    if (error.message !== 'blocked-target' && error.message !== 'request-cap') counts.networkErrors++;
     throw error;
   }
 };
@@ -255,7 +260,8 @@ const summaries = {
   status403: counts.byStatus['403'] || 0,
   status429: counts.byStatus['429'] || 0,
   status5xx: Object.entries(counts.byStatus).filter(([status]) => Number(status) >= 500).reduce((sum,[,count])=>sum+count,0),
-  requests: counts.requests, byStatus: counts.byStatus, byClass: counts.byClass,
+  requests: counts.requests, requestCapReached: Boolean(counts.requestCapReached),
+  byStatus: counts.byStatus, byClass: counts.byClass,
   networkErrors: counts.networkErrors, blockedTargets: counts.blockedTargets,
 };
 console.log = originalConsole.log; console.warn = originalConsole.warn; console.error = originalConsole.error;
