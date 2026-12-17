@@ -109,7 +109,7 @@ const CANDIDATES = [
         const out = []; let offset = 0;
         while (out.length < n) {
           const r = acc % 61;
-          const neg = present[r] ? 0 : 0xFFFFFFFF;
+          const neg = present[r] ? 0xFFFFFFFF : 0; // Go parity: neg masks when PRESENT
           const u = slots[r];
           const d = Math.imul(2654435769, offset + 1) >>> 0;
           let g = (((acc ^ (u ^ d)) | (acc & (u ^ d) & neg)) >>> 0);
@@ -132,14 +132,20 @@ const CANDIDATES = [
         return raw.subarray(4).toString('utf8');
       };
 
-      // --- seed ---
-      const seedRes = await fetch(`${BASE}/seed?mediaId=${c.id}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
-      if (!seedRes || !seedRes.ok) {
-        return { status: seedRes ? seedRes.status : 0, ms: Date.now() - t0, error: 'seed' };
+      // --- seed: ONE shared seed for the whole matrix. The cipher binds
+      // seed+tmdbId at decrypt time, so a single issued seed encrypts every
+      // id's payload; per-id seeding tripped the endpoint's429 in round4. ---
+      let seed = globalThis.__movySeed;
+      if (!seed) {
+        const seedRes = await fetch(`${BASE}/seed?mediaId=${c.id}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
+        if (!seedRes || !seedRes.ok) {
+          return { status: seedRes ? seedRes.status : 0, ms: Date.now() - t0, error: `seed${seedRes ? ':' + seedRes.status : ''}` };
+        }
+        const seedJson = await seedRes.json().catch(() => null);
+        seed = seedJson && seedJson.seed;
+        if (!seed) return { status: seedRes.status, ms: Date.now() - t0, error: 'seed-payload' };
+        globalThis.__movySeed = seed;
       }
-      const seedJson = await seedRes.json().catch(() => null);
-      const seed = seedJson && seedJson.seed;
-      if (!seed) return { status: seedRes.status, ms: Date.now() - t0, error: 'seed-payload' };
 
       // --- fan out all city shards, decrypt, merge ---
       const params = new URLSearchParams({
@@ -160,7 +166,7 @@ const CANDIDATES = [
       await Promise.all(SHARDS.map(async (city) => {
         const r = await fetch(`${BASE}/${city}/sources?${params}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
         if (!r) { shardFail++; return; }
-        if (r.status === 401) { shardCodes[city] = 401; shardFail++; return; }
+        if (r.status === 401) { shardCodes[city] = 401; shardFail++; return; } // seed rejected: round5 records, per-id refresh is the adapter's job
         if (!r.ok) { shardCodes[city] = r.status; shardFail++; return; }
         const body = (await r.text()).trim();
         let plain;
