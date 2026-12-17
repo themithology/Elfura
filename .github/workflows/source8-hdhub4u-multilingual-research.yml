@@ -1,0 +1,55 @@
+name: Source 8 candidate — HDHub4u multilingual probe
+
+# Language-first lead selected from the reviewed adapter's explicit 9-language
+# parser (English, Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali, Punjabi,
+# Marathi) and Multi Audio labeling. Research only. Four fixed movie TMDB IDs,
+# public HTTPS only, no secrets, 100-request cap, and sanitized language/media
+# evidence. Static lookup currently has a title-search fallback, so this run is
+# only a capability screen, not production qualification.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/source8-hdhub4u-multilingual-research.yml'
+      - 'backend/test/source8-multilingual-live-probe.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source8-hdhub4u-multilingual-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Shreesh-o/nuvio-in
+          ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+          path: candidate/nuvio-in
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Load reviewed provider as isolated CommonJS
+        run: cp candidate/nuvio-in/providers/hdhub4u.js "$RUNNER_TEMP/hdhub4u.cjs"
+      - name: Probe multilingual movie IDs and inspect media options
+        env:
+          SOURCE8_CANDIDATE: HDHub4u
+          SOURCE8_CANARY_COUNT: '6'
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-hdhub4u-${{ github.run_id }}.json
+        run: node backend/test/source8-multilingual-live-probe.mjs "$RUNNER_TEMP/hdhub4u.cjs"
+      - name: Upload sanitized research report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source8-hdhub4u-${{ github.run_id }}
+          path: ${{ runner.temp }}/source8-hdhub4u-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30
