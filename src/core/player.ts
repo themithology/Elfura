@@ -555,9 +555,28 @@ interface NativeAudioTrackListLike {
  * source/language re-attach buffers around the playhead instead of second 0;
  * -1 keeps hls.js's default (live edge / playlist start for VOD).
  */
+/**
+ * Fragment load budget for one lane. Fragment SIZE scales with the lane's
+ * measured peak bitrate (a2160p chunk is10-30 MB; a480p chunk is ~1 MB), so a
+ * flat budget silently executed every high-bitrate lane: hls.js migrated the
+ * legacy `fragLoadingTimeOut` key into `fragLoadPolicy.default.maxLoadTimeMs`,
+ * the first4K fragment blew past it, `fragLoadTimeOut` fired twice during
+ * startup, and our fatal tripwire declared the source dead at 00:00 — the
+ * "tap the4K source → source failed" bug. Measured peak bitrate scales the
+ * budget in4 Mbps tiers (the authentic signal, never an estimate); unmeasured
+ * lanes keep the proven flat ladder.
+ */
+export function fragLoadBudgetMs(baseFragmentMs: number, maxBitrateBps = 0): number {
+  const base = Number.isFinite(baseFragmentMs) && baseFragmentMs > 0 ? baseFragmentMs : 7_000;
+  if (!Number.isFinite(maxBitrateBps) || maxBitrateBps <= 0) return base;
+  const tiers = Math.max(1, Math.ceil(maxBitrateBps / 4_000_000));
+  return Math.min(60_000, base * tiers);
+}
+
 export function hlsEngineConfig(
   timeouts: { manifest: number; level: number; fragment: number },
   startHintSec?: number,
+  maxBitrateBps = 0,
 ): {
   enableWorker: boolean;
   capLevelToPlayerSize: boolean;
@@ -567,10 +586,16 @@ export function hlsEngineConfig(
   maxMaxBufferLength: number;
   startFragPrefetch: boolean;
   startPosition: number;
-  manifestLoadingTimeOut: number;
-  levelLoadingTimeOut: number;
-  fragLoadingTimeOut: number;
+  manifestLoadPolicy: { default: { maxTimeToFirstByteMs: number; maxLoadTimeMs: number; timeoutRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number }; errorRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number } } };
+  playlistLoadPolicy: { default: { maxTimeToFirstByteMs: number; maxLoadTimeMs: number; timeoutRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number }; errorRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number } } };
+  fragLoadPolicy: { default: { maxTimeToFirstByteMs: number; maxLoadTimeMs: number; timeoutRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number }; errorRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number } } };
 } {
+  // hls.js ≥1.5 reads loading budgets from *LoadPolicy only; the legacy
+  // *LoadingTimeOut keys are migrated (manifest/level → TTFB AND total both
+  // clamped to the same value), which is how a flat7 s fragment budget
+  // survived here while looking configured. Pass the policies explicitly.
+  // First-byte budgets stay on the tight playbackTimeouts() ladder (dead-lane
+  // detection); total-load budgets get room for real payload size.
   return {
     enableWorker: true,
     capLevelToPlayerSize: true,
@@ -580,9 +605,32 @@ export function hlsEngineConfig(
     maxMaxBufferLength: 45,
     startFragPrefetch: true,
     startPosition: startHintSec && Number.isFinite(startHintSec) ? startHintSec : -1,
-    manifestLoadingTimeOut: timeouts.manifest,
-    levelLoadingTimeOut: timeouts.level,
-    fragLoadingTimeOut: timeouts.fragment,
+    manifestLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: timeouts.manifest,
+        maxLoadTimeMs: Math.max(timeouts.manifest * 3, 20_000),
+        timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 1, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+      },
+    },
+    playlistLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: timeouts.level,
+        maxLoadTimeMs: Math.max(timeouts.level * 3, 20_000),
+        timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 2, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+      },
+    },
+    fragLoadPolicy: {
+      default: {
+        // First byte is size-independent: keep a floor at the hls.js default
+        // so a cold CDN is not beheaded, with the slow-ladder value above it.
+        maxTimeToFirstByteMs: Math.max(10_000, timeouts.fragment),
+        maxLoadTimeMs: fragLoadBudgetMs(timeouts.fragment, maxBitrateBps),
+        timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 6, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+      },
+    },
   };
 }
 
@@ -3600,10 +3648,16 @@ export class ElfuraPlayer {
     this.confirmAudioTrack(track, true);
   }
 
-  private switchHlsAudioTrack(trackId: number, requestSeq: number, timeoutMs = 6_000): Promise<boolean> {
+  private switchHlsAudioTrack(trackId: number, requestSeq: number, timeoutMs?: number): Promise<boolean> {
     const hls = this.hls;
     const Hls = this.HlsClass;
     if (!hls || !Hls) return Promise.resolve(false);
+    // The switch ack (AUDIO_TRACK_SWITCHED) only lands after the target audio
+    // playlist loads. A flat6 s budget timed out on slow lanes, reverted the
+    // switch, and dumped the viewer into the exhaustive source search — the
+    // "pick one audio → every source fails" cascade. Scale with the lane's
+    // manifest ladder like every other load budget.
+    const budget = timeoutMs ?? Math.max(6_000, playbackTimeouts(this.currentSource?.traits).manifest + 2_000);
     const target = hls.audioTracks.find((track, index) => (track.id ?? index) === trackId);
     if (!target) return Promise.resolve(false);
     const previousTrackId = hls.audioTrack;
@@ -3634,7 +3688,7 @@ export class ElfuraPlayer {
       };
 
       hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, onSwitched);
-      timer = window.setTimeout(() => finish(false), timeoutMs);
+      timer = window.setTimeout(() => finish(false), budget);
       try {
         hls.audioTrack = trackId;
       } catch {
@@ -5611,7 +5665,7 @@ export class ElfuraPlayer {
     // XHR progress (see xhrSetup) count as signs of life for this attempt.
     const timeouts = playbackTimeouts(this.currentSource?.traits);
     const hls = new Hls({
-      ...hlsEngineConfig(timeouts, startHintSec),
+      ...hlsEngineConfig(timeouts, startHintSec, this.currentSource?.maxBitrate ?? 0),
       xhrSetup: (xhr, reqUrl) => {
         // Any byte that actually moves proves the attempt is alive. Without
         // this, a trickle-speed pipe (slow manifest, 40 KB/s segments) looked

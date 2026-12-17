@@ -1,0 +1,30 @@
+name: Production bug-hunt (4K load, audio pick, buffering)
+on:
+  push:
+    paths: [src/core/player.ts, src/ui/controls.ts, backend/test/production-bughunt.mjs, .github/workflows/production-bughunt.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {phase: '1', type: movie, id: '693134'}
+          - {phase: '1', type: movie, id: '550'}
+          - {phase: '2,3', type: tv, id: '46260'}
+          - {phase: '2', type: tv, id: '1399'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm}
+      - run: npm ci
+      - run: npm run build:embed
+      - run: node backend/test/production-bughunt.mjs
+        env:
+          PHASE: ${{ matrix.phase }}
+          TRACE_TYPE: ${{ matrix.type }}
+          TRACE_ID: ${{ matrix.id }}

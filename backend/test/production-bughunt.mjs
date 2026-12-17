@@ -1,0 +1,159 @@
+// Production bug-hunt: measures the three reported bugs against production.
+//   PHASE 1 — high-bitrate/4K source tap (00:00 → fallback → "source failed")
+//   PHASE 2 — startup audio pick (all sources fail)
+//   PHASE 3 — source-5/source-3 buffering reputation (false-positive check)
+// Env: PHASE='1' | '2' | '3' | '2,3'..., TRACE_TYPE, TRACE_ID.
+import {chromium} from 'playwright-core';
+import chromiumBinary from '@sparticuz/chromium';
+import {readFileSync,readdirSync} from 'node:fs';
+
+const bundle=readdirSync('dist/assets').find(f=>/^embed-.*\.js$/.test(f));if(!bundle)throw Error('missing candidate bundle');
+const body=readFileSync(`dist/assets/${bundle}`);
+const browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
+const page=await browser.newPage({viewport:{width:393,height:873},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});
+await page.route('**qz.eringosanfract.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
+const consoleLines=[];
+page.on('console',m=>{const t=m.text();if(/failover|duration|unavailable|source/i.test(t))consoleLines.push(t.slice(0,220));});
+let injected=false;await page.route('**/assets/embed-*.js',route=>{injected=true;return route.fulfill({status:200,contentType:'application/javascript',body});});
+
+const notice=(title,obj)=>console.log(`::notice title=${title}::${JSON.stringify(obj)}`);
+const phases=(process.env.PHASE||'1').split(',').map(s=>s.trim()).filter(Boolean);
+const type=process.env.TRACE_TYPE||'movie',id=process.env.TRACE_ID||'693134';
+const route=type==='tv'?`tv/${id}/1/1`:`movie/${id}`;
+
+// Shared per-player instrumentation (hls errors, server switches, buffer waits).
+const attach=()=>page.evaluate(()=>{
+  const p=window.__elfura?.player;if(!p)return false;
+  if(!window.__hunt){
+    window.__hunt={hlsErrors:[],switches:[],waitingTs:[],lastWait:null,waitMs:0};
+    p.on?.('server:switch',(d)=>window.__hunt.switches.push({at:Date.now(),to:d?.targetSourceId||d?.sourceId||null}));
+    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<60)window.__hunt.hlsErrors.push({details:d.details,fatal:!!d.fatal,at:Date.now()});});}};
+    hook();window.__hunt.hook=hook;
+    p.video.addEventListener('waiting',()=>{window.__hunt.lastWait=Date.now();window.__hunt.waitingTs.push(Date.now());});
+    p.video.addEventListener('playing',()=>{if(window.__hunt.lastWait){window.__hunt.waitMs+=Date.now()-window.__hunt.lastWait;window.__hunt.lastWait=null;}});
+  }
+  window.__hunt.hook();
+  return true;
+});
+
+const snapshot=()=>page.evaluate(()=>{
+  const p=window.__elfura.player,h=window.__hunt;
+  h?.hook?.();
+  return {
+    time:+(p.video.currentTime||0).toFixed(2),ready:p.video.readyState,
+    source:p.currentSource?.sourceId||null,maxBitrate:p.currentSource?.maxBitrate||0,
+    unavailable:document.querySelector('.elf-shell')?.dataset.unavailable||'false',
+    loading:document.querySelector('.elf-loading-screen')?.dataset.visible||'false',
+    levels:(p.hls?.levels||[]).map(l=>({h:l.height,w:l.width,br:l.bitrate})).slice(0,12),
+    audioTrack:p.hls?.audioTrack??null,
+    failedSources:[...(p.failedSourceIds||[])],
+    deadended:!!p.languageSearchDeadended,
+    hlsErrors:(h?.hlsErrors||[]).slice(-6),switches:(h?.switches||[]).length,
+    waitMs:h?.waitMs||0,waitingTs:(h?.waitingTs||[]).length,
+    buffering:document.querySelector('.elf-shell')?.dataset.buffering||'false',
+  };
+});
+
+const poll=async(pred,seconds,stepMs=2000)=>{const out=[];for(let i=0;i<Math.floor(seconds*1000/stepMs);i++){const s=await snapshot();out.push(s);if(s.unavailable==='true'||pred(s))break;await page.waitForTimeout(stepMs);}return out;};
+
+let exitCode=0;
+try{
+  const nav=Date.now();
+  await page.goto(`https://embed.theogpiratebot.to/embed/${route}?autoplay=1&muted=1`,{waitUntil:'domcontentloaded',timeout:30000});
+  await page.waitForFunction(()=>window.__elfura?.player,null,{timeout:15000});
+  await attach();
+  // Wait for a source ladder (or a playing state) to exist.
+  await page.waitForFunction(()=>{const p=window.__elfura.player;try{return p.getSources().length>0||p.video.currentTime>0;}catch{return false;}},null,{timeout:30000});
+  const ready=Date.now();
+
+  if(phases.includes('1')){
+    const ladder=await page.evaluate(()=>{const p=window.__elfura.player;try{return p.getSources().map(s=>({id:s.id,sourceId:s.sourceId,rank:s.rank??null,maxBitrate:s.maxBitrate||0,label:s.label||s.sourceId}));}catch{return[];}});
+    const target=[...ladder].sort((a,b)=>(b.maxBitrate||0)-(a.maxBitrate||0))[0]||null;
+    if(!target){notice('BughuntP1',{skipped:true,reason:'no-sources',ladder:ladder.length});exitCode=1;}
+    else{
+      await attach();
+      await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
+      const t0=Date.now();
+      const states=await poll(s=>s.time>8,30);
+      const first=states.find(s=>s.time>0.5)||null;
+      const survived=states.at(-1);
+      // The reported bug is the TAP on the high-bitrate rendition after start.
+      let tap=null;
+      if(first&&first.time>8&&survived.unavailable!=='true'){
+        tap=await page.evaluate(()=>{const p=window.__elfura.player;if(!p.hls?.levels?.length)return{skipped:true};
+          const lvl=[...p.hls.levels].sort((a,b)=>(b.height||0)*(b.bitrate||0)-(a.height||0)*(a.bitrate||0))[0];
+          p.setQuality('explicit',lvl.height,lvl.width,lvl.bitrate);
+          return{height:lvl.height,bitrate:lvl.bitrate};});
+        await attach();
+        const after=await poll(()=>false,15);
+        tap={...tap,playedSec:(after.at(-1)?.time||0)-(first?.time||0),unavailable:after.at(-1)?.unavailable,hlsErrors:after.at(-1)?.hlsErrors,switches:after.at(-1)?.switches,levels:after.at(-1)?.levels?.filter(l=>l.h>=(tap.height||0))?.length||0};
+      }
+      const result={phase:1,id,type,target,ladder:ladder.sort((a,b)=>(b.maxBitrate||0)-(a.maxBitrate||0)).slice(0,8),
+        ttfMs:first?Date.now()-t0:null,played:first?.time||0,post:{unavailable:survived.unavailable,source:survived.source,hlsErrors:survived.hlsErrors,switches:survived.switches},
+        tap,console:consoleLines.slice(-8)};
+      notice('BughuntP1',result);
+      if(!first||first.time<=0.5)exitCode=1;
+      if(tap&&tap.unavailable==='true')exitCode=1;
+    }
+  }
+
+  if(phases.includes('2')){
+    // Wait for playback to start on whatever source won, then pick another audio.
+    let started=null;
+    for(let i=0;i<30;i++){const s=await snapshot();if(s.time>2){started=s;break;}await page.waitForTimeout(2000);}
+    const tracks=await page.evaluate(()=>{try{return window.__elfura.player.getAudioTracks()||[];}catch{return[];}}).catch(()=>[]);
+    if(!started){notice('BughuntP2',{skipped:true,reason:'never-started'});exitCode=1;}
+    else if(!Array.isArray(tracks)||tracks.length<2){notice('BughuntP2',{skipped:true,reason:'fewer-than-two-audio-tracks',tracks:tracks?.length??0,source:started.source});}
+    else{
+      const current=await page.evaluate(()=>window.__elfura.player.hls?.audioTrack??null);
+      const pick=tracks.find(t=>t.id!==current)||tracks[0];
+      await attach();
+      const before=await snapshot();
+      await page.evaluate((tid)=>window.__elfura.player.setAudio(tid),pick.id);
+      const after=await poll(()=>false,15);
+      const last=after.at(-1)||before;
+      const switched=await page.evaluate((tid)=>window.__elfura.player.hls?.audioTrack===tid,pick.id);
+      const result={phase:2,id,type,trackCount:tracks.length,pick:{id:pick.id,label:pick.label||pick.name||''},currentBefore:current,
+        switchLanded:switched,before:{failed:before.failedSources.length,source:before.source,time:before.time},
+        after:{failed:last.failedSources.length,source:last.source,time:last.time,unavailable:last.unavailable,deadended:last.deadended,
+          hlsErrors:last.hlsErrors,switches:last.switches},
+        console:consoleLines.slice(-8)};
+      notice('BughuntP2',result);
+      if(last.unavailable==='true')exitCode=1;
+      if(last.time<=before.time)exitCode=1;
+    }
+  }
+
+  if(phases.includes('3')){
+    const ladder=await page.evaluate(()=>{const p=window.__elfura.player;try{return p.getSources().map(s=>({id:s.id,sourceId:s.sourceId,maxBitrate:s.maxBitrate||0}));}catch{return[];}});
+    const targets=['source-5','source-3'].map(sid=>ladder.find(s=>s.sourceId===sid)).filter(Boolean);
+    if(!targets.length){notice('BughuntP3',{skipped:true,reason:'target-sources-not-in-ladder',ladder:ladder.map(s=>s.sourceId)});}
+    for(const target of targets){
+      await attach();
+      await page.evaluate(()=>{const h=window.__hunt;h.waitingTs=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=0;});
+      await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
+      let played=0,loadFailed=false;
+      const buf={polls:0,true:0};
+      for(let i=0;i<25;i++){
+        const s=await snapshot();
+        if(s.time>3)played=s.time;
+        if(s.unavailable==='true'){loadFailed=true;break;}
+        if(s.buffering==='true')buf.true++;
+        buf.polls++;
+        if(played>0&&i>8)break; // ~20 s of observed playback is enough evidence
+        await page.waitForTimeout(2000);
+      }
+      const end=await snapshot();
+      const stalls=await page.evaluate((sid)=>{try{return window.__elfura.player.sourceBufferingHistory.filter(e=>e.sourceId===sid).length;}catch{return-1;}},target.sourceId).catch(()=>-1);
+      notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,
+        waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction:buf.polls?+(buf.true/buf.polls).toFixed(2):0,
+        stallHistoryEntries:stalls,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
+        maxBitrate:target.maxBitrate,console:consoleLines.slice(-6)});
+    }
+  }
+}catch(e){
+  const dnsUnavailable=/net::ERR_NAME_NOT_RESOLVED/.test(String(e?.message||e));
+  if(dnsUnavailable){console.log(`::warning title=BughuntSkipped::Production host DNS did not resolve; bug-hunt rerun required.`);notice('Bughunt',{skipped:true,reason:'production-host-dns-unavailable',injected});}
+  else{console.log(`::error title=Bughunt::${JSON.stringify({error:e.name,message:String(e.message).slice(0,200),injected})}`);exitCode=1;}
+}finally{await browser.close();}
+process.exit(exitCode);
