@@ -25,7 +25,7 @@ const originalFetch = globalThis.fetch;
 function category(host) {
   const h = String(host || '').toLowerCase();
   if (h === 'api.themoviedb.org' || h === 'api.tmdb.org') return 'metadata';
-  if (h === 'api.wing.st' || h === 'api.shegu.st') return 'provider-api';
+  if (h === 'api.wing.st' || h === 'api.shegu.st' || h === 'promox.vidnest.fun') return 'provider-api';
   if (h === 'play4u.org' || h.endsWith('.play4u.org') || h === 'vidlink.pro' || h.endsWith('.vidlink.pro')) return 'provider';
   if (h === 'enc-dec.app' || h.endsWith('.enc-dec.app')) return 'id-encoding-service';
   return 'media-or-other';
@@ -112,7 +112,7 @@ if (typeof getStreams !== 'function') {
   process.exit(1);
 }
 
-const canaries = [
+const allCanaries = [
   { type: 'movie', id: '550' },             // Fight Club
   { type: 'movie', id: '693134' },          // Dune: Part Two
   { type: 'movie', id: '872906' },          // Jawan
@@ -122,6 +122,10 @@ const canaries = [
   { type: 'tv', id: '1399', season: 1, episode: 1 }, // Game of Thrones S1E1
   { type: 'tv', id: '37854', season: 1, episode: 1 }, // One Piece S1E1
 ];
+const canaryLimit = Number.parseInt(process.env.SOURCE8_CANARY_COUNT || '', 10);
+const canaries = Number.isInteger(canaryLimit) && canaryLimit > 0
+  ? allCanaries.slice(0, canaryLimit)
+  : allCanaries;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const langCodes = [
   ['hindi', 'hi'], ['tamil', 'ta'], ['telugu', 'te'], ['malayalam', 'ml'],
