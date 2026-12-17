@@ -526,9 +526,31 @@ export function createMovyAdapter(options: { fetchImpl?: typeof fetch } = {}): S
 
       const rejected: Record<string, number> = {};
       const candidates = movyMerge(result.payloads, rejected);
-      diag(query, 'merge', candidates.length > 0, Date.now() - t0,
-        `candidates=${candidates.length} rejected=${JSON.stringify(rejected)}`);
-      if (!candidates.length) return empty;
+      if (!candidates.length) {
+        diag(query, 'merge', false, Date.now() - t0, 'no-candidates');
+        return empty;
+      }
+      // Measured edge latency (seed + fanout elapsed) and the distinct
+      // ladder-label count — both are real numbers the player's quality UI
+      // consumes; the payload advertises 360p..2160p labels per title.
+      const elapsed = Date.now() - t0;
+      const ladderLabels = new Set(
+        candidates.filter((c) => c.quality !== 'auto').map((c) => c.quality),
+      );
+      for (const candidate of candidates) {
+        candidate.latencyMs = elapsed;
+        if (candidate.quality !== 'auto') {
+          candidate.qualityOptions = ladderLabels.size;
+          if (ladderLabels.has('2160p')) candidate.fourKCapable = true;
+        }
+      }
+      if (candidates.some((c) => c.claimedAudioLang)) {
+        for (const candidate of candidates) {
+          if (candidate.quality !== 'auto') candidate.audioLayoutHint = 'multi';
+        }
+      }
+      diag(query, 'merge', true, elapsed,
+        `candidates=${candidates.length} ladder=${ladderLabels.size} rejected=${JSON.stringify(rejected)}`);
       return { candidates };
     },
   };
