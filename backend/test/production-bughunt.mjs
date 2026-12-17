@@ -169,7 +169,7 @@ try{
         if(s.unavailable==='true'){loadFailed=true;break;}
         if(s.buffering==='true')buf.true++;
         buf.polls++;
-        if(played>0&&i>8)break; // ~20 s of observed playback is enough evidence
+        if(played>0&&i>20)break; // allow repeated-stall reputation and recovery failover to settle
         await page.waitForTimeout(2000);
       }
       const end=await snapshot();
@@ -181,8 +181,12 @@ try{
         waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction,
         bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
         maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches,networkFailures:targetNetworkFailures.slice(-16),console:consoleLines.slice(-6)});
-      if(target.sourceId==='source-5'&&(played<8||
-          (end.source==='source-5'&&(bufferingFraction>0.35||stat.prone||stream403))))exitCode=1;
+      const source5Unrecovered=target.sourceId==='source-5'&&(
+        end.source==='source-5'
+          ? played<8||bufferingFraction>0.35||stat.prone||stream403
+          : end.time<8
+      );
+      if(source5Unrecovered)exitCode=1;
     }
   }
 }catch(e){
