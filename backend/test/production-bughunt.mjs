@@ -23,7 +23,11 @@ page.on('response',async response=>{
     const url=new URL(response.url());
     const record={status:response.status(),host:url.hostname,path:url.pathname,resourceType:response.request().resourceType()};
     if(url.pathname==='/api/v1/stream'){
-      try{const text=(await response.text()).slice(0,512);try{const body=JSON.parse(text);record.cause=String(body.error||body.message||body.code||'').slice(0,160);}catch{record.cause=text.replace(/https?:\/\/[^\s"']+/g,'[url]').slice(0,160);}}catch{}
+      try{
+        const body=await response.json();
+        const error=String(body.error||body.message||body.code||'');
+        record.cause=/^(invalid or expired stream ticket|stream relay interrupted|invalid upstream manifest payload|blocked unsafe redirect|upstream returned HTML instead of media segment|upstream responded [0-9]{3})$/.test(error)?error:(error?'other-json-error':'json-error-without-cause');
+      }catch{record.cause='non-json-error';}
     }
     keep(networkFailures,record);
   }catch{}
@@ -123,7 +127,8 @@ try{
     // Wait for playback to start on whatever source won, then pick another audio.
     let started=null;
     for(let i=0;i<30;i++){const s=await snapshot();if(s.time>2){started=s;break;}await page.waitForTimeout(2000);}
-    const tracks=await page.evaluate(()=>{try{return window.__elfura.player.getAudioTracks()||[];}catch{return[];}}).catch(()=>[]);
+    const audioSnapshot=await page.evaluate(()=>{const p=window.__elfura.player;try{return{tracks:p.getAudioTracks()||[],sources:p.getSources().map(s=>({id:s.id,sourceId:s.sourceId,audioLang:s.audioLang||null,availableAudioLangs:s.availableAudioLangs||[],reportedAudioLangs:s.reportedAudioLangs||[],multiAudio:!!s.multiAudio}))};}catch{return{tracks:[],sources:[]};}}).catch(()=>({tracks:[],sources:[]}));
+    const tracks=audioSnapshot.tracks;
     if(!started){notice('BughuntP2',{skipped:true,reason:'never-started'});exitCode=1;}
     else if(!Array.isArray(tracks)||tracks.length<2){notice('BughuntP2',{skipped:true,reason:'fewer-than-two-audio-tracks',tracks:tracks?.length??0,source:started.source});}
     else{
@@ -136,11 +141,11 @@ try{
       const last=after.at(-1)||before;
       const audioState=await page.evaluate(()=>{const p=window.__elfura.player;return{current:p.currentAudio?{id:p.currentAudio.id,lang:p.currentAudio.lang,kind:p.currentAudio.kind,reported:!!p.currentAudio.reported}:null,hlsTrack:p.hls?.audioTrack??null};});
       const switchLanded=!!setAudioResult&&!!audioState.current&&String(audioState.current.lang||'').split('-')[0]===String(pick.lang||'').split('-')[0];
-      const result={phase:2,id,type,trackCount:tracks.length,pick:{id:pick.id,label:pick.label||pick.name||'',lang:pick.lang||null},currentBefore:current,
+      const result={phase:2,id,type,trackCount:tracks.length,tracks:tracks.map(t=>({id:t.id,lang:t.lang,kind:t.kind,label:t.label||null,reported:!!t.reported})),sourceAudioEvidence:audioSnapshot.sources,pick:{id:pick.id,label:pick.label||pick.name||'',lang:pick.lang||null},currentBefore:current,
         switchLanded,setAudioResult,audioState,before:{failed:before.failedSources.length,source:before.source,time:before.time},
 
         after:{failed:last.failedSources.length,source:last.source,time:last.time,unavailable:last.unavailable,deadended:last.deadended,
-          hlsErrors:last.hlsErrors,switches:last.switches},
+          hlsErrors:last.hlsErrors,switches:last.switches,sourceSwitches:last.sourceSwitches},
         console:consoleLines.slice(-8),networkFailures:networkFailures.slice(-12)};
       notice('BughuntP2',result);
       if(last.unavailable==='true'||last.time<=before.time||!switchLanded)exitCode=1;
@@ -154,7 +159,7 @@ try{
     for(const target of targets){
       const networkStart=networkFailures.length;
       await attach();
-      await page.evaluate(()=>{const h=window.__hunt;h.waitingTs=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;});
+      await page.evaluate(()=>{const h=window.__hunt,p=window.__elfura.player;h.waitingTs=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;});
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
       let played=0,loadFailed=false;
       const buf={polls:0,true:0};
