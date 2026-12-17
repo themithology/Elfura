@@ -137,6 +137,61 @@ function languageHints(text) {
   const value = String(text || '').toLowerCase();
   return [...new Set(langCodes.filter(([name]) => value.includes(name)).map(([, code]) => code))];
 }
+function ebmlVint(bytes, offset, keepMarker) {
+  if (offset >= bytes.length || bytes[offset] === 0) return null;
+  let length = 1;
+  let mask = 0x80;
+  while (length <= 8 && !(bytes[offset] & mask)) { length++; mask >>= 1; }
+  if (length > 8 || offset + length > bytes.length) return null;
+  let value = keepMarker ? BigInt(bytes[offset]) : BigInt(bytes[offset] & (mask - 1));
+  for (let i = 1; i < length; i++) value = (value << 8n) | BigInt(bytes[offset + i]);
+  return { value, length };
+}
+function matroskaAudioLanguages(bytes) {
+  const found = new Set();
+  const ID_SEGMENT = 0x18538067n, ID_TRACKS = 0x1654AE6Bn, ID_TRACK_ENTRY = 0xAEn;
+  const ID_TRACK_TYPE = 0x83n, ID_LANGUAGE = 0x22B59Cn, ID_LANGUAGE_IETF = 0x22B59Dn;
+  const readElements = (start, end, parentId) => {
+    let offset = start;
+    while (offset < end) {
+      const id = ebmlVint(bytes, offset, true);
+      if (!id) break;
+      const size = ebmlVint(bytes, offset + id.length, false);
+      if (!size) break;
+      const body = offset + id.length + size.length;
+      const unknownSize = size.value === (1n << BigInt(7 * size.length)) - 1n;
+      const elementEnd = unknownSize ? end : body + Number(size.value);
+      if (elementEnd > end || elementEnd > bytes.length) break;
+      if (id.value === ID_TRACK_ENTRY) {
+        let type = 0;
+        const langs = [];
+        let child = body;
+        while (child < elementEnd) {
+          const childId = ebmlVint(bytes, child, true);
+          if (!childId) break;
+          const childSize = ebmlVint(bytes, child + childId.length, false);
+          if (!childSize) break;
+          const childBody = child + childId.length + childSize.length;
+          const childEnd = childBody + Number(childSize.value);
+          if (childEnd > elementEnd || childEnd > bytes.length) break;
+          if (childId.value === ID_TRACK_TYPE && childSize.value > 0n && childSize.value <= 4n) {
+            for (let i = childBody; i < childEnd; i++) type = (type << 8) | bytes[i];
+          } else if (childId.value === ID_LANGUAGE || childId.value === ID_LANGUAGE_IETF) {
+            const language = new TextDecoder().decode(bytes.subarray(childBody, childEnd)).trim().toLowerCase();
+            if (language) langs.push(language);
+          }
+          child = childEnd;
+        }
+        if (type === 2) langs.forEach(language => found.add(language));
+      } else if (id.value === ID_SEGMENT || id.value === ID_TRACKS) {
+        readElements(body, elementEnd, id.value);
+      }
+      offset = elementEnd;
+    }
+  };
+  readElements(0, bytes.length, 0n);
+  return [...found].sort();
+}
 function parsePlaylist(text) {
   const heights = [], bitrates = [], audio = [];
   const lines = String(text || '').split(/\r?\n/);
@@ -179,9 +234,9 @@ async function readLimited(response, max = MAX_BODY) {
 }
 async function inspectStream(stream) {
   const result = { type: stream?.type || 'unknown', qualityHint: String(stream?.quality || '').slice(0, 24),
-    languageHints: languageHints(`${stream?.name || ''} ${stream?.title || ''}`),
+    languageHints: languageHints(`${stream?.name || ''} ${stream?.title || ''} ${stream?.quality || ''}`),
     manifestStatus: 0, isHls: false, heights: [], maxBitrate: 0, audioTrackCount: 0, manifestLanguages: [],
-    directMediaBytes: 0, directMediaType: '', directMediaRange: false,
+    directMediaBytes: 0, directMediaType: '', directMediaRange: false, directMediaAudioLanguages: [],
     segmentStatus: 0, segmentBytes: 0 };
   if (!stream || typeof stream.url !== 'string') return result;
   let manifestUrl;
@@ -206,6 +261,9 @@ async function inspectStream(stream) {
   if (!parsed.isHls && response.status === 206 && result.directMediaRange && sampled.length > 0 &&
       (/^video\//.test(result.directMediaType) || ['application/octet-stream', 'application/vnd.apple.mpegurl'].includes(result.directMediaType))) {
     result.directMediaBytes = sampled.length;
+    if (result.directMediaType === 'video/matroska' || result.directMediaType === 'application/octet-stream') {
+      result.directMediaAudioLanguages = matroskaAudioLanguages(sampled);
+    }
   }
   if (!response.ok || !parsed.isHls) return result;
   let mediaUrl = manifestUrl.href;
@@ -260,7 +318,7 @@ try {
       if (!row?.url || seenUrls.has(row.url)) continue;
       seenUrls.add(row.url);
       picked.push(row);
-      languageHints(`${row?.name || ''} ${row?.title || ''}`).forEach(code => seenHints.add(code));
+      languageHints(`${row?.name || ''} ${row?.title || ''} ${row?.quality || ''}`).forEach(code => seenHints.add(code));
       if (picked.length >= 3) break;
     }
     for (const row of picked) probes.push(await inspectStream(row));
@@ -282,6 +340,8 @@ const summaries = {
   directMediaByteRangeCount: allProbes.filter(probe => probe.directMediaBytes > 0).length,
   directMediaSampledBytes: allProbes.reduce((sum, probe) => sum + (probe.directMediaBytes || 0), 0),
   directMediaTypes: [...new Set(allProbes.filter(probe => probe.directMediaBytes > 0).map(probe => probe.directMediaType))].sort(),
+  directMediaAudioTrackLanguages: [...new Set(allProbes.flatMap(probe => probe.directMediaAudioLanguages || []))].sort(),
+  directMediaAudioTrackCount: allProbes.reduce((sum, probe) => sum + (probe.directMediaAudioLanguages || []).length, 0),
   measuredAudioTrackCount: allProbes.reduce((sum, probe) => sum + (probe.audioTrackCount || 0), 0),
   measuredLanguages: [...new Set(allProbes.flatMap(probe => probe.manifestLanguages || []))].sort(),
   advertisedOptionLanguages: [...new Set(cases.flatMap(row => row.advertisedLanguageCodes || []))].sort(),
