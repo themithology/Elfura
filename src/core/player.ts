@@ -6505,6 +6505,8 @@ export class ElfuraPlayer {
       // language gauntlet or bias later failover. Explicit/stored preferences
       // retain their language-aware recovery behavior.
       const failoverLang = this.hasInitialOnlyUrlAudioPreference() ? '' : this.desiredAudioLang;
+      const requestedGroup = this.manualSourceGroup ??
+        (this.input.config.source ? String(this.input.config.source) : null);
       const hasEligibleMultiQualityFallback = this.sources.some(source =>
         source.id !== this.currentSource?.id &&
         !this.isCandidateFailed(source) &&
@@ -6512,7 +6514,7 @@ export class ElfuraPlayer {
         source.runtimeMatch !== false &&
         sourceHasRealQualityLadder(source),
       );
-      if (failoverLang && !this.languageSearchDeadended && !this.manualSourceGroup &&
+      if (failoverLang && !this.languageSearchDeadended && !requestedGroup &&
           !hasEligibleMultiQualityFallback) {
         void this.searchRawSourcesForLanguage(failoverLang, languageLabel(failoverLang), new Set(this.failedSourceIds));
         return;
@@ -6522,10 +6524,11 @@ export class ElfuraPlayer {
       const ordered = [...this.sources.slice(curIdx + 1), ...this.sources.slice(0, Math.max(0, curIdx))].filter(
         (s) => !this.isCandidateFailed(s),
       );
-      // A manual server choice is a preference for that provider family, not
-      // just one row. Try its remaining options before crossing to another one.
-      const selectedManualGroup = this.currentSource?.sourceId === this.manualSourceGroup
-        ? this.manualSourceGroup : null;
+      // An explicit URL-selected provider, like a manual server pick, is a
+      // preference during failover. Do not silently cross providers while a
+      // usable lane from the requested family remains.
+      const selectedManualGroup = this.currentSource?.sourceId === requestedGroup
+        ? requestedGroup : null;
       // After a requested-language search dead-ends, keep that choice first
       // where evidence allows, then use the same language-aware priority order.
       const lang = failoverLang;
