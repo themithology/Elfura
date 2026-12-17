@@ -166,13 +166,14 @@ try{
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
       let played=0,loadFailed=false;
       const buf={polls:0,true:0};
-      for(let i=0;i<25;i++){
+      const maxPolls = target.sourceId === 'source-5' ? 60 : 25;
+      for(let i=0;i<maxPolls;i++){
         const s=await snapshot();
         if(s.time>3)played=s.time;
         if(s.unavailable==='true'){loadFailed=true;break;}
         if(s.buffering==='true')buf.true++;
         buf.polls++;
-        if(played>0&&i>20)break; // allow repeated-stall reputation and recovery failover to settle
+        if(played>0&&i>maxPolls-5)break; // sustain Source 5 for ~110s so repeat stalls/failover can be observed
         await page.waitForTimeout(2000);
       }
       const end=await snapshot();
