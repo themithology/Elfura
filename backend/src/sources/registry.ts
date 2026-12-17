@@ -1430,6 +1430,9 @@ export class SourceRegistry {
             ...((cand.qualityOptions ?? cand.qualityLadder?.length) !== undefined
                 ? { qualityOptions: cand.qualityOptions ?? cand.qualityLadder?.length }
                 : {}),
+            ...(typeof cand.maxBitrate === 'number' && cand.maxBitrate > 0
+                ? { maxBitrate: cand.maxBitrate }
+                : {}),
             fingerprint: opaqueFingerprint,
             ...(latencyHintMs !== undefined ? { latencyHintMs } : {}),
             // The measured whole-stream size. The player shows it, and the ranking

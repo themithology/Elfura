@@ -51,7 +51,7 @@ try {
   // The embed page carries the static pop-under snippet; CI runners have
   // real internet and would execute it (breaking navigation/fullscreen flows),
   // while sandboxes block it instantly — stub it so both environments match.
-  await page.route('https://4xfreedom.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
+  await page.route('**qz.eringosanfract.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
   await page.goto(base+'/host-episode-test',{waitUntil:'domcontentloaded'});
   frame=page.frames().find(f=>f!==page.mainFrame());assert(frame,'iframe did not attach');
   step='initial playback';

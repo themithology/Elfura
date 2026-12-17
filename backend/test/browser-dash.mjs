@@ -30,7 +30,7 @@ const browser = await chromium.launch({ executablePath: await chromiumBinary.exe
 let page;
 const errors = [];
 try {
-  page = await browser.newPage();await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+  page = await browser.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(`${base}/embed.html?src=${encodeURIComponent(base+'/fixture/test.mpd')}&autoplay=1&muted=1`);
   await page.waitForFunction(() => window.__elfura?.player?.getQualityLevels().length >= 2, null, {timeout:20000});

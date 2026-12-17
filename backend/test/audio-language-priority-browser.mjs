@@ -121,7 +121,7 @@ try {
     executablePath: await chromiumBinary.executablePath(),
     args: [...chromiumArgs, '--autoplay-policy=no-user-gesture-required'],
   });
-  page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+  page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   await page.goto(`${base}/embed/movie/27205?lang=hi&autoplay=1&muted=1`, {
     waitUntil: 'domcontentloaded',
     timeout: 30_000,

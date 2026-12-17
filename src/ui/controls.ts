@@ -154,6 +154,17 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, html?: 
   if (html !== undefined) n.innerHTML = html;
   return n;
 };
+/** Peak bandwidth, human-readable:25.8 Mbps /850 kbps / nothing when unknown. */
+const formatBitrate = (bps: number): string => {
+  if (!Number.isFinite(bps) || bps <= 0) return '';
+  if (bps >= 1_000_000) {
+    const mbps = bps / 1_000_000;
+    return `${mbps >= 100 ? Math.round(mbps) : mbps.toFixed(1)} Mbps`;
+  }
+  if (bps >= 100_000) return `${Math.round(bps / 1000)} kbps`;
+  return '';
+};
+
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
 
@@ -3273,12 +3284,16 @@ export class PlayerUI {
       ? []
       : [...new Set((activeSource?.qualityLadder ?? []).filter((height) => Number.isFinite(height) && height > 0))]
         .sort((a, b) => b - a);
-    const choices = engineLevels.length ? engineLevels : measuredHeights.map((height) => ({ height, label: `${height}p` }));
+    const choices = engineLevels.length
+      ? engineLevels
+      : measuredHeights.map((height) => ({ height, label: `${height}p`, bitrate: 0 }));
     const seenHeights = new Set<number>();
     for (const level of choices) {
       if (!level.height || level.height <= 0 || seenHeights.has(level.height)) continue;
       seenHeights.add(level.height);
-      list.appendChild(this.row(level.label || `${level.height}p`, '', st.qualityMode === String(level.height), () => {
+      // Each quality option carries its own measured bandwidth.
+      const levelBitrate = 'bitrate' in level ? formatBitrate(level.bitrate ?? 0) : '';
+      list.appendChild(this.row(level.label || `${level.height}p`, levelBitrate, st.qualityMode === String(level.height), () => {
         this.player.setQuality(level.height);
         this.renderPanelBody(true);
       }));
@@ -3318,7 +3333,9 @@ export class PlayerUI {
         ? `${qualityBadge ? `${qualityBadge} · ` : ''}${optionCount} QUALITIES`
         : qualityBadge;
       const bufferingBadge = this.player.isSourceBufferingProne(source.sourceId) ? 'OFTEN BUFFERS' : '';
-      const badge = [languageSuffix, quality, bufferingBadge].filter(Boolean).join(' · ');
+      // Peak of the measured ladder: the headline number for quality seekers.
+      const bitrateBadge = formatBitrate(source.maxBitrate ?? 0);
+      const badge = [bitrateBadge, languageSuffix, quality, bufferingBadge].filter(Boolean).join(' · ');
       const selected = source.id === st.source;
       const option = this.row(source.label, badge, selected, () => {
         void this.player.setSource(source.id);
@@ -3331,6 +3348,7 @@ export class PlayerUI {
       option.dataset.sourceOptionId = source.id;
       option.setAttribute('aria-label', [
         source.label,
+        bitrateBadge ? `Max bitrate: ${bitrateBadge}` : '',
         audioBadge ? `Audio: ${audioBadge}` : '',
         quality ? `Video: ${quality}` : '',
         bufferingBadge ? 'Often buffers on this browser' : '',

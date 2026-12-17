@@ -127,7 +127,7 @@ try {
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(String(e)));
   // Deterministic: stub the provider instead of letting CI hit the ad network.
-  await page.route('https://4xfreedom.com/**', (route) =>
+  await page.route('**qz.eringosanfract.com/**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   await page.route('https://fonts.googleapis.com/**', (route) =>
     route.fulfill({ status: 200, contentType: 'text/css', body: '' }));
@@ -151,7 +151,7 @@ try {
   const onResp = await page.goto(embedUrl, { referer: 'https://partner.test/watch', waitUntil: 'domcontentloaded' });
   assert.equal(onResp.status(), 200, 'ads-on embed responds 200');
   let content = await page.content();
-  assert.ok(content.includes('4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b'), 'ads-on embed carries the static tag');
+  assert.ok(content.includes('qz.eringosanfract.com/r51BrcGFsO8Su/166315'), 'ads-on embed carries the static tag');
   await assertNotBlank(page, 'ads-on direct');
 
   // ── 2. mark the site ad-free, reload — must strip, must NOT blank ───────
@@ -160,7 +160,7 @@ try {
   const offResp = await page.goto(embedUrl, { referer: 'https://partner.test/watch', waitUntil: 'domcontentloaded' });
   assert.equal(offResp.status(), 200, 'ads-off embed responds 200');
   content = await page.content();
-  assert.ok(!content.includes('4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b'), 'ad-free site gets no tag');
+  assert.ok(!content.includes('qz.eringosanfract.com/r51BrcGFsO8Su/166315'), 'ad-free site gets no tag');
   await assertNotBlank(page, 'ads-off direct');
 
   // ── 3. iframe flow (the field-report shape), ads OFF ────────────────────
@@ -172,7 +172,7 @@ try {
   assert.ok(iframeFrame, 'iframe navigated to the embed');
   const iframeState = await assertNotBlank(iframeFrame, 'iframe ads-off');
   const iframeHtml = await iframeFrame.content();
-  assert.ok(!iframeHtml.includes('4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b'), 'iframe on ad-free site gets no tag');
+  assert.ok(!iframeHtml.includes('qz.eringosanfract.com/r51BrcGFsO8Su/166315'), 'iframe on ad-free site gets no tag');
 
   // ── 4. unmark → same iframe shows the tag again (control) ───────────────
   await setAdFree('127.0.0.1', false);
@@ -181,7 +181,7 @@ try {
   const onFrame = page.frames().find((f) => f.url().includes('/embed/'));
   assert.ok(onFrame, 'iframe navigated again');
   const onHtml = await onFrame.content();
-  assert.ok(onHtml.includes('4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b'), 'unmarked site gets the tag back');
+  assert.ok(onHtml.includes('qz.eringosanfract.com/r51BrcGFsO8Su/166315'), 'unmarked site gets the tag back');
   await assertNotBlank(onFrame, 'iframe ads-on');
 
   await setAdFree('partner.test', false); // restore

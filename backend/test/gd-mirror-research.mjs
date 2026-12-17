@@ -20,7 +20,7 @@ try {
 }
 for (const url of targets) {
   const path = new URL(url).pathname;
-  const page = await browser.newPage();await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+  const page = await browser.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   const requests = new Set();
   page.on('request', (r) => {
     try {

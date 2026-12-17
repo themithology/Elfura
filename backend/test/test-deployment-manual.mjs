@@ -2,7 +2,7 @@ import {chromium} from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 const mode=process.env.MODE||'direct';const start=Date.now();
 const browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:chromiumBinary.args});
-const page=await browser.newPage({viewport:{width:393,height:873},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+const page=await browser.newPage({viewport:{width:393,height:873},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
 let errors=[];page.on('console',m=>{if(m.type()==='error')errors.push(m.text().replace(/https?:\/\/[^\s"']+/g,'[url]').slice(0,180));});page.on('pageerror',e=>errors.push(e.message.slice(0,180)));page.on('requestfailed',r=>{try{const u=new URL(r.url());if(u.hostname==='opal.coffaie.online')errors.push(`${u.pathname}: ${r.failure()?.errorText}`);}catch{}});
 try{
  if(mode==='iframe'){

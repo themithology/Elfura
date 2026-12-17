@@ -171,7 +171,7 @@ async function proveLaneHindi(context, laneResult) {
  * network request (to spot a servers API), and a battery of URL variants.
  */
 async function discoverHindi(context, al) {
-  const page = await context.newPage();await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+  const page = await context.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   const requests = [];
   page.on('request', (r) => {
     const u = r.url();
@@ -256,7 +256,7 @@ async function mapToAnilist(tmdbId) {
  * and record media traffic. Returns per-page evidence.
  */
 async function loadLanguagePage(context, url) {
-  const page = await context.newPage();await page.route('https://4xfreedom.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
+  const page = await context.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   const media = []; // {url, status, bytes, type}
   const onResponse = async (response) => {
     try {

@@ -109,6 +109,8 @@ export interface RawStreamCandidate {
   fourKCapable?: boolean;
   /** Measured quality-option count when available; a count alone is not a real ladder. */
   qualityOptions?: number;
+  /** Highest variant bandwidth (bits/s) measured from the manifest (HLS BANDWIDTH / DASH Representation@bandwidth). */
+  maxBitrate?: number;
   /** Manifest rendition heights are known to be unreliable; keep ABR but hide manual labels. */
   qualityLabelsUnreliable?: boolean;
   /** Primary BCP-47 language measured from this stream's manifest or media tracks. */
@@ -157,6 +159,8 @@ export interface RawStreamCandidate {
     /** Distinct quality heights/option count measured from this manifest. */
     qualityLadder?: number[];
     qualityOptions?: number;
+    /** Highest variant bandwidth (bits/s) measured from this manifest. */
+    maxBitrate?: number;
   };
   /** Direct non-manifest external audio files (m4a/mp3/aac) for ExternalAudioSync. */
   audioTracks?: RawTrackRef[];

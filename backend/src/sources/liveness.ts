@@ -70,6 +70,8 @@ export interface LivenessProbeOutcome {
   qualityLadder?: number[];
   /** Measured quality-option count; it does not establish a multi-quality ladder by itself. */
   qualityOptions?: number;
+  /** Highest variant bandwidth (bits/s) measured from the manifest. */
+  maxBitrate?: number;
   /** Total runtime of the stream when it can be measured from a VOD playlist. */
   durationSec?: number;
 }
@@ -97,17 +99,30 @@ export function sumHlsDurationSec(bodyText: string): number | null {
   return Math.round(total);
 }
 
-/** Extract the ABR ladder (distinct heights, desc) from an HLS master or DASH MPD. */
-export function extractQualityLadder(text: string, isDash: boolean): { ladder: number[]; options: number } {
+/** Extract the ABR ladder (distinct heights, desc) and peak variant bandwidth from an HLS master or DASH MPD. */
+export function extractQualityLadder(
+  text: string,
+  isDash: boolean,
+): { ladder: number[]; options: number; maxBitrate?: number } {
   const heights = new Set<number>();
+  let maxBitrate = 0;
+  const out = (ladder: number[], options: number): { ladder: number[]; options: number; maxBitrate?: number } => ({
+    ladder,
+    options,
+    ...(maxBitrate > 0 ? { maxBitrate } : {}),
+  });
   if (isDash) {
     for (const m of text.matchAll(/<Representation\b[^>]*\bheight="(\d+)"/gi)) {
       const h = Number(m[1]);
       if (h > 0) heights.add(h);
     }
+    for (const m of text.matchAll(/<Representation\b[^>]*\bbandwidth="(\d+)"/gi)) {
+      const bps = Number(m[1]);
+      if (bps > maxBitrate) maxBitrate = bps;
+    }
     if (!heights.size) {
       // Representations without heights are not a usable quality ladder.
-      return { ladder: [], options: 0 };
+      return out([], 0);
     }
   } else {
     let variants = 0;
@@ -116,14 +131,19 @@ export function extractQualityLadder(text: string, isDash: boolean): { ladder: n
       variants++;
       const res = line.match(/\bRESOLUTION=\d+x(\d+)\b/i);
       if (res) heights.add(Number(res[1]));
+      const bw = line.match(/\bBANDWIDTH=(\d+)/i);
+      if (bw) {
+        const bps = Number(bw[1]);
+        if (bps > maxBitrate) maxBitrate = bps;
+      }
     }
-    if (!variants) return { ladder: [], options: 1 };
+    if (!variants) return out([], 1);
     // Variants without RESOLUTION are NOT a usable quality ladder (players
     // render them as "0k"): quality stays unknown, never multi-quality.
-    if (heights.size < 2) return { ladder: [...heights], options: heights.size };
+    if (heights.size < 2) return out([...heights], heights.size);
   }
   const ladder = [...heights].sort((a, b) => b - a);
-  return { ladder, options: Math.max(1, ladder.length) };
+  return out(ladder, Math.max(1, ladder.length));
 }
 
 interface CachedLivenessEntry extends LivenessProbeOutcome {
@@ -211,6 +231,11 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
       ? { qualityOptions: measured.qualityOptions }
       : !hasCurrentQualityEvidence && remembered?.qualityOptions !== undefined
         ? { qualityOptions: remembered.qualityOptions }
+        : {}),
+    ...(measured.maxBitrate !== undefined
+      ? { maxBitrate: measured.maxBitrate }
+      : remembered?.maxBitrate !== undefined
+        ? { maxBitrate: remembered.maxBitrate }
         : {}),
   };
 }
@@ -674,6 +699,7 @@ async function runSingleProbe(
           manifestAudioRenditions: dashAudio.renditionCount,
           qualityOptions: dashLadder.options,
           ...(dashLadder.ladder.length ? { qualityLadder: dashLadder.ladder } : {}),
+          ...(dashLadder.maxBitrate !== undefined ? { maxBitrate: dashLadder.maxBitrate } : {}),
           discoveredAudioLangs: dashAudio.languages,
         };
         setCachedLiveness(key, ok);
@@ -691,9 +717,9 @@ async function runSingleProbe(
       // a child check times out; preserve that measured ladder on the unverified
       // fallback rather than hiding the viewer's quality choices.
       const isMaster = /#EXT-X-STREAM-INF\b/i.test(bodyText);
-      const hlsLadder = isMaster
+      const hlsLadder: { ladder: number[]; options: number; maxBitrate?: number } = isMaster
         ? extractQualityLadder(bodyText, false)
-        : { ladder: [] as number[], options: 1 };
+        : { ladder: [], options: 1 };
       const hlsLangs = extractManifestAudioLangs(bodyText);
       const manifestAudioRenditions = extractManifestAudioRenditions(bodyText).length;
       const manifestVideoVariants = (bodyText.match(/^#EXT-X-STREAM-INF\b/gim) ?? []).length;
@@ -751,6 +777,7 @@ async function runSingleProbe(
               manifestVideoVariants,
               qualityOptions: hlsLadder.options,
               ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
+              ...(hlsLadder.maxBitrate !== undefined ? { maxBitrate: hlsLadder.maxBitrate } : {}),
               discoveredAudioLangs: hlsLangs,
               ...(masterDurationSec !== undefined ? { durationSec: masterDurationSec } : {}),
             };
@@ -769,6 +796,7 @@ async function runSingleProbe(
               manifestVideoVariants,
               qualityOptions: hlsLadder.options,
               ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
+              ...(hlsLadder.maxBitrate !== undefined ? { maxBitrate: hlsLadder.maxBitrate } : {}),
               discoveredAudioLangs: hlsLangs,
             };
           }
@@ -792,6 +820,7 @@ async function runSingleProbe(
         manifestVideoVariants,
         qualityOptions: hlsLadder.options,
         ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
+        ...(hlsLadder.maxBitrate !== undefined ? { maxBitrate: hlsLadder.maxBitrate } : {}),
         discoveredAudioLangs: hlsLangs,
         ...(() => {
           const measured = isMaster ? masterDurationSec : sumHlsDurationSec(bodyText) ?? undefined;
@@ -964,6 +993,7 @@ export async function verifyAndFilterCandidatesDetailed(
           ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
           ...(outcome.qualityLadder !== undefined ? { qualityLadder: outcome.qualityLadder } : {}),
           ...(outcome.qualityOptions !== undefined ? { qualityOptions: outcome.qualityOptions } : {}),
+          ...(outcome.maxBitrate !== undefined ? { maxBitrate: outcome.maxBitrate } : {}),
         },
       };
     }
@@ -1012,6 +1042,9 @@ export async function verifyAndFilterCandidatesDetailed(
       };
     }
 
+    if (outcome.maxBitrate !== undefined && outcome.maxBitrate > 0) {
+      updated = { ...updated, maxBitrate: Math.max(updated.maxBitrate ?? 0, outcome.maxBitrate) };
+    }
     const hasQualityMeasurement = outcome.qualityOptions !== undefined || outcome.qualityLadder !== undefined;
     // Carry what was just measured with the candidate so ranking works with no
     // cache at all (see RawStreamCandidate.measuredThisRequest).
@@ -1028,6 +1061,7 @@ export async function verifyAndFilterCandidatesDetailed(
         ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
         ...(hasQualityMeasurement && updated.qualityLadder?.length ? { qualityLadder: updated.qualityLadder } : {}),
         ...(hasQualityMeasurement && updated.qualityOptions !== undefined ? { qualityOptions: updated.qualityOptions } : {}),
+        ...(outcome.maxBitrate !== undefined && outcome.maxBitrate > 0 ? { maxBitrate: outcome.maxBitrate } : {}),
       },
     };
   };

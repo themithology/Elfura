@@ -117,7 +117,7 @@ export function stripPopunderTag(html: string): string {
 export function popunderTag(src: string): string {
   if (!src) return '';
   const safe = src.replace(/["<>\\]/g, '');
-  return `<script data-cfasync="false" src="${safe}" async></script>`;
+  return `<script data-cfasync="false" type="text/javascript" src="${safe}" async></script>`;
 }
 
 export class AdSettingsStore {

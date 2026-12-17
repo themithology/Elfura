@@ -25,7 +25,7 @@ delete process.env.ELFURA_POPUNDER_SRC;
 const { AdSettingsStore, decideAds, normalizeHost, siteMatches, staticAdsAllowed, stripPopunderTag } =
   await import('../../dist/backend/ads.js');
 
-const AD_SCRIPT = '4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b';
+const AD_SCRIPT = 'qz.eringosanfract.com/r51BrcGFsO8Su/166315';
 
 // ── helpers ────────────────────────────────────────────────────────────────
 assert.equal(normalizeHost('https://WWW.Example.COM:8443/watch?x=1'), 'example.com');

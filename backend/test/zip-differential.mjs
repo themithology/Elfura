@@ -42,7 +42,7 @@ const page = await browser.newPage({
   userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
 });
 if (AD_MODE === 'stub') {
-  await page.route('https://4xfreedom.com/**', (route) =>
+  await page.route('**qz.eringosanfract.com/**', (route) =>
     route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
 }
 // Candidate frontend over the production origin; everything else passes through.

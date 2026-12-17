@@ -97,6 +97,8 @@ export interface SourceOption {
   fourKCapable?: boolean;
   /** Measured quality-option count; not enough by itself to establish a real ladder. */
   qualityOptions?: number;
+  /** Highest variant bandwidth (bits/s) measured from the manifest (HLS BANDWIDTH / DASH bandwidth / engine levels). */
+  maxBitrate?: number;
   qualityLabelsUnreliable?: boolean;
   fingerprint?: string;
   latencyHintMs?: number;
@@ -225,6 +227,7 @@ interface SourceManifestMetadata {
   audioLangs?: string[];
   qualityLadder?: number[];
   qualityOptions?: number;
+  maxBitrate?: number;
 }
 
 interface SourceBufferingStat {
@@ -298,21 +301,27 @@ function persistSourceBufferingHistory(history: Map<string, SourceBufferingStat>
   }
 }
 
-/** Extract distinct measured HLS rendition heights; provider labels are not evidence. */
-function extractHlsQualityEvidence(manifest: string): Pick<SourceManifestMetadata, 'qualityLadder' | 'qualityOptions'> {
+/** Extract distinct measured HLS rendition heights and peak variant bandwidth; provider labels are not evidence. */
+function extractHlsQualityEvidence(
+  manifest: string,
+): Pick<SourceManifestMetadata, 'qualityLadder' | 'qualityOptions' | 'maxBitrate'> {
   const heights = new Set<number>();
   let variants = 0;
+  let maxBitrate = 0;
   for (const line of manifest.split(/\r?\n/)) {
     if (!/^#EXT-X-STREAM-INF\b/i.test(line.trim())) continue;
     variants++;
     const match = line.match(/\bRESOLUTION\s*=\s*\d+\s*x\s*(\d+)/i);
     const height = Number(match?.[1]);
     if (Number.isFinite(height) && height > 0) heights.add(height);
+    const bw = Number(line.match(/\bBANDWIDTH\s*=\s*(\d+)/i)?.[1]);
+    if (Number.isFinite(bw) && bw > maxBitrate) maxBitrate = bw;
   }
   const qualityLadder = [...heights].sort((a, b) => b - a);
   return {
     qualityOptions: variants ? qualityLadder.length : 1,
     qualityLadder,
+    ...(maxBitrate > 0 ? { maxBitrate } : {}),
   };
 }
 
@@ -322,6 +331,11 @@ function extractDashManifestMetadata(mpd: string): SourceManifestMetadata {
   for (const match of mpd.matchAll(/<(?:[\w.-]+:)?Representation\b[^>]*\bheight\s*=\s*["'](\d+)["'][^>]*>/gi)) {
     const height = Number(match[1]);
     if (Number.isFinite(height) && height > 0) heights.add(height);
+  }
+  let maxBitrate = 0;
+  for (const match of mpd.matchAll(/<(?:[\w.-]+:)?Representation\b[^>]*\bbandwidth\s*=\s*["'](\d+)["'][^>]*>/gi)) {
+    const bps = Number(match[1]);
+    if (Number.isFinite(bps) && bps > maxBitrate) maxBitrate = bps;
   }
 
   const attribute = (tag: string, name: string): string => {
@@ -359,6 +373,7 @@ function extractDashManifestMetadata(mpd: string): SourceManifestMetadata {
     audioLangs: [...audioLangs],
     qualityLadder,
     qualityOptions: qualityLadder.length,
+    ...(maxBitrate > 0 ? { maxBitrate } : {}),
   };
 }
 
@@ -1172,6 +1187,24 @@ export class ElfuraPlayer {
     return changed;
   }
 
+  /** Raise a source's measured peak bandwidth (never lower it); mirrors the ladder-evidence targets. */
+  private recordDiscoveredMaxBitrate(opt: SourceOption, maxBitrate: number | undefined): boolean {
+    if (!Number.isFinite(maxBitrate) || !maxBitrate || maxBitrate <= 0) return false;
+    const fp = opt.fingerprint;
+    const targets = new Set<SourceOption>([opt]);
+    for (const source of this.sources) {
+      if (source.id === opt.id || (fp && source.fingerprint === fp)) targets.add(source);
+    }
+    let changed = false;
+    for (const source of targets) {
+      if ((source.maxBitrate ?? 0) < maxBitrate) {
+        source.maxBitrate = maxBitrate;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   private recordSourceManifestMetadata(opt: SourceOption, metadata: SourceManifestMetadata): boolean {
     const audioChanged = metadata.audioLangs?.length
       ? this.recordDiscoveredAudioLangs(opt, metadata.audioLangs)
@@ -1179,7 +1212,13 @@ export class ElfuraPlayer {
     const qualityChanged = metadata.qualityOptions !== undefined
       ? this.recordDiscoveredQualityEvidence(opt, metadata.qualityLadder ?? [], metadata.qualityOptions)
       : false;
-    return audioChanged || qualityChanged;
+    const bitrateChanged = this.recordDiscoveredMaxBitrate(opt, metadata.maxBitrate);
+    if (audioChanged || qualityChanged || bitrateChanged) {
+      // New measured evidence can re-order the list (bitrate tie-break);
+      // re-sort before the caller's sourcesUpdated render.
+      this.sortSourcesForDisplay(this.automaticSourcePriorityLanguage());
+    }
+    return audioChanged || qualityChanged || bitrateChanged;
   }
 
   private effectiveSpeedScore(opt: SourceOption): number {
@@ -1255,6 +1294,10 @@ export class ElfuraPlayer {
       changed = true;
     } else if (candidate.runtimeMatch === false && existing.runtimeMatch === undefined) {
       existing.runtimeMatch = false;
+      changed = true;
+    }
+    if (typeof candidate.maxBitrate === 'number' && candidate.maxBitrate > (existing.maxBitrate ?? 0)) {
+      existing.maxBitrate = candidate.maxBitrate;
       changed = true;
     }
     if (candidate.qualityLabelsUnreliable === true && existing.qualityLabelsUnreliable !== true) {
@@ -2428,6 +2471,14 @@ export class ElfuraPlayer {
     if (bufferingDiff) return bufferingDiff;
     const capabilityDiff = this.compareWithinSourcePriorityTier(a, b);
     if (capabilityDiff) return capabilityDiff;
+
+    // Equal measured capability: the higher-bandwidth rendition first. The
+    // hierarchy above is untouched; this only orders otherwise-tied rows
+    // (max manifest bitrate, high to low) for quality-seeking viewers.
+    const bitrateA = typeof a.maxBitrate === 'number' && a.maxBitrate > 0 ? a.maxBitrate : -1;
+    const bitrateB = typeof b.maxBitrate === 'number' && b.maxBitrate > 0 ? b.maxBitrate : -1;
+    const bitrateDiff = bitrateB - bitrateA;
+    if (bitrateDiff) return bitrateDiff;
 
     // Source identity is only a final media-priority tie-break. Keep Source 1
     // behind other eligible lanes even when no language preference is active.
@@ -5561,6 +5612,8 @@ export class ElfuraPlayer {
       if (this.currentSource && !this.currentSource.qualityLabelsUnreliable && data.levels.length) {
         const heights = [...new Set(this.qualityLevels.map(level => level.height).filter(height => height > 0))];
         this.recordDiscoveredQualityEvidence(this.currentSource, heights, heights.length);
+        const peak = this.qualityLevels.reduce((max, level) => Math.max(max, level.bitrate || 0), 0);
+        if (peak > 0) this.recordDiscoveredMaxBitrate(this.currentSource, peak);
       }
       this.emit('qualityLevels', this.qualityLevels);
       this.applyQualityCap();
@@ -5684,6 +5737,8 @@ export class ElfuraPlayer {
     if (this.currentSource && !this.currentSource.qualityLabelsUnreliable) {
       const heights = [...new Set(this.qualityLevels.map(level => level.height).filter(height => height > 0))];
       this.recordDiscoveredQualityEvidence(this.currentSource, heights, heights.length);
+      const peak = this.qualityLevels.reduce((max, level) => Math.max(max, level.bitrate || 0), 0);
+      if (peak > 0) this.recordDiscoveredMaxBitrate(this.currentSource, peak);
     }
     this.emit('qualityLevels', this.qualityLevels);
   }

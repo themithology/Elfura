@@ -27,6 +27,8 @@ export interface PlaybackPriorityOption {
   qualityLadder?: number[];
   fourKCapable?: boolean;
   qualityLabelsUnreliable?: boolean;
+  /** Highest variant bandwidth (bits/s) measured from the manifest. */
+  maxBitrate?: number;
 }
 
 function measuredLanguageCodes(option: PlaybackPriorityOption): string[] {
@@ -176,6 +178,14 @@ export function comparePlaybackOptionPriority(
   if (ladderDiff) return ladderDiff;
   const audioBreadthDiff = measuredLanguageCodes(b).length - measuredLanguageCodes(a).length;
   if (audioBreadthDiff) return audioBreadthDiff;
+
+  // Equal measured capability: the higher-bandwidth rendition first. The
+  // hierarchy above is untouched; this only orders otherwise-tied rows for
+  // quality-seeking viewers (max manifest bitrate, high to low).
+  const bitrateA = typeof a.maxBitrate === 'number' && a.maxBitrate > 0 ? a.maxBitrate : -1;
+  const bitrateB = typeof b.maxBitrate === 'number' && b.maxBitrate > 0 ? b.maxBitrate : -1;
+  const bitrateDiff = bitrateB - bitrateA;
+  if (bitrateDiff) return bitrateDiff;
 
   // Source identity is only a final tie-break after the existing media rules.
   // Prefer another eligible lane over Source 1 when the measured evidence is equal.
@@ -386,6 +396,9 @@ export function selectPlaybackCandidates(
         qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
         ...(fourKCapable ? { fourKCapable: true } : {}),
         qualityOptions: evidence?.qualityOptions,
+        ...(evidence?.maxBitrate !== undefined && evidence.maxBitrate > 0
+          ? { maxBitrate: evidence.maxBitrate }
+          : {}),
         audioLabel: undefined,
         audioLayoutHint: undefined,
       };
@@ -414,6 +427,9 @@ export function selectPlaybackCandidates(
         qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
         ...(fourKCapable ? { fourKCapable: true } : {}),
         qualityOptions: evidence?.qualityOptions,
+        ...(evidence?.maxBitrate !== undefined && evidence.maxBitrate > 0
+          ? { maxBitrate: evidence.maxBitrate }
+          : {}),
         audioLabel: undefined,
         audioLayoutHint: undefined,
       },
