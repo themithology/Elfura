@@ -44,6 +44,9 @@ const UA =
  * Verify round @615578f (run 49960746540): every source-6 job green with
  * these seven lanes — Dune, TMDB-119051 x3, JJK, OP E1/E2/E10 (E10 went
  * 1 option/0 bytes -> 5 options with live bytes after this expansion).
+ * Round 2 @e3b28e2 (run 49962028322): source-6 all green again; the run's
+ * only reds are the two external upstreams (vidly title routes hanging,
+ * nxsha CF-challenging runners) — see docs/source-weakness-map.md.
  */
 const HEALTHY_PROVIDERS = ['astron', 'asiacloud', 'fortress', 'primetime', 'primevids', 'citadel', 'kismet'];
 
