@@ -11,6 +11,7 @@ on:
     paths:
       - '.github/workflows/source8-cinejoy-research.yml'
       - 'backend/test/source8-play4u-live-probe.mjs'
+      - 'docs/source-weakness-map.md'
 
 permissions:
   contents: read
