@@ -188,6 +188,7 @@ export const APPROVED_SOURCES = [
         probes: [
             { type: 'movie', tmdbId: '550' },
             { type: 'movie', tmdbId: '693134' },
+            { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
             { type: 'tv', tmdbId: '37854', season: 1, episode: 10 },
         ],
     },
