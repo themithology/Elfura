@@ -165,7 +165,33 @@ try {
   listeners.get('playing')();
   assert.equal(player.sourceBufferingHistory.get('source-3').stallCount, 0);
 
-  console.log('✓ player buffering history: repeated stalls are identified, persisted, and demoted without overriding explicit source picks');
+  // Regression from the production mid-playback sample: one ~7.4s stall plus
+  // a second ~0.9s wait produced >8s aggregate waiting, but the old 2s per-wait
+  // floor discarded the short event and never learned to fail over Source 5.
+  const source5Option = { ...poor2160, id: 'source-5-option', sourceId: 'source-5' };
+  player.sources = [source5Option, healthy1080];
+  player.currentSource = source5Option;
+  player.sourceBufferingObservation = null;
+  player.sourceBufferingHistory.set('source-5', { stallCount: 0, totalStallMs: 0, updatedAt: now });
+  const failoversBeforeSource5 = player.failoverCalls;
+  listeners.get('waiting')();
+  now += 7_369;
+  listeners.get('playing')();
+  assert.equal(player.isSourceBufferingProne('source-5'), false,
+    'one substantial stall alone still does not demote a source');
+  listeners.get('waiting')();
+  now += 871;
+  listeners.get('playing')();
+  await Promise.resolve();
+  assert.equal(player.sourceBufferingHistory.get('source-5').stallCount, 2,
+    'a second short recovery wait is counted toward cumulative buffering');
+  assert.equal(player.sourceBufferingHistory.get('source-5').totalStallMs, 8_240);
+  assert.equal(player.isSourceBufferingProne('source-5'), true,
+    'repeated waits over eight seconds identify the source as buffer-prone');
+  assert.equal(player.failoverCalls, failoversBeforeSource5 + 1,
+    'the player promptly leaves Source 5 after the observed repeated-wait pattern');
+
+  console.log('✓ player buffering history: cumulative repeated waits trigger failover; isolated stalls do not');
 } finally {
   Date.now = originalNow;
 }

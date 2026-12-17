@@ -271,7 +271,9 @@ interface SourceBufferingCleanSession {
 const SOURCE_BUFFERING_HISTORY_KEY = 'elfura:source-buffering:v1';
 const SOURCE_BUFFERING_HISTORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SOURCE_BUFFERING_HISTORY_MAX_SOURCES = 32;
-const SOURCE_BUFFERING_MIN_STALL_MS = 2_000;
+// Count sub-second recovery waits too; repeated waits can add up to a real
+// viewing interruption even when one individual `waiting` event is brief.
+const SOURCE_BUFFERING_MIN_STALL_MS = 500;
 const SOURCE_BUFFERING_MAX_STALL_MS = 120_000;
 const SOURCE_BUFFERING_CLEAN_DECAY_MS = 5 * 60 * 1_000;
 const SOURCE_BUFFERING_MAX_PROGRESS_GAP_MS = 5_000;
