@@ -82,7 +82,7 @@ let sampleInfo = '';
 let server;
 
 try {
-  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8']);
+  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7']);
   tmpDir = await mkdtemp(path.join(os.tmpdir(), 'elfura-source-5-live-'));
   process.env.ROXY_DATA_DIR = tmpDir;
   process.env.ELFURA_RESOLVE_BUDGET_MS = '12000';
@@ -108,7 +108,7 @@ try {
   const { registry } = app;
   const sourceFive = registry.adapters.find((adapter) => adapter.id === 'source-5');
   assert(sourceFive, 'production Source 5 adapter is missing from the registry');
-  assert.deepEqual(registry.listPublicSources().map((source) => source.id), ['source-5', 'source-7', 'source-8']);
+  assert.deepEqual(registry.listPublicSources().map((source) => source.id), ['source-5', 'source-7']);
 
   server.on('request', (request, response) => {
     if (request.url?.split('?')[0] !== '/api/v1/stream') return;

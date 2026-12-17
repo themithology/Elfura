@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Elfura .env audit for the active six-source runtime.
+ * Elfura .env audit for the active seven-source runtime.
  *
  * Usage (inside the Pterodactyl container, next to .env):
  *   node scripts/env-audit.mjs          # report only
@@ -23,10 +23,9 @@ const SOURCE_FLAGS = {
   ELFURA_ANIMESALT_ENABLED: 'source-5 (AnimeSalt)',
   ELFURA_PROVIDER_POOL_ENABLED: 'source-6 (measured healthy provider pool)',
   ELFURA_ANIXO_ENABLED: 'source-7 (AniXo anime lane)',
-  ELFURA_MOVY_ENABLED: 'source-8 (movy.sx direct source infrastructure)',
 };
 
-const RECOMMENDED = `# Elfura backend — current six-source runtime
+const RECOMMENDED = `# Elfura backend — current seven-source runtime
 SERVER_PORT=8787
 HOST=0.0.0.0
 NODE_ENV=production
@@ -37,8 +36,8 @@ BIND_STREAM_TICKETS=1
 TMDB_API_KEY=
 
 # source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies), source-3
-# (Nxsha), source-4 (Vidly), source-5 (anime episodes) and source-6 (R2
-# manifest lane) are enabled by default. Disable an adapter only for debugging.
+# (Nxsha), source-4 (Vidly), source-5 (AnimeSalt), source-6 (provider pool),
+# and source-7 (AniXo anime lane) are enabled by default. Source 8 is unqualified.
 # ELFURA_CITADEL_ENABLED=0
 # ELFURA_MULTIMOVIES_ENABLED=0
 # ELFURA_NXSHA_ENABLED=0
@@ -46,7 +45,6 @@ TMDB_API_KEY=
 # ELFURA_ANIMESALT_ENABLED=0
 # ELFURA_PROVIDER_POOL_ENABLED=0  # pool-wide; per lane: ELFURA_POOL_ASTRON_ENABLED=0 etc.
 # ELFURA_ANIXO_ENABLED=0
-# ELFURA_MOVY_ENABLED=0
 # The Pterodactyl ZIP bundles wreq-js@3.2.0 and Linux x64 bindings for Source 5.
 # The runtime package remains optional for other platforms; boot never depends on it.
 `;

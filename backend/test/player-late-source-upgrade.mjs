@@ -432,7 +432,7 @@ try {
 
   // A multilingual 480p-only source has no adaptive ladder and remains a
   // single-quality fallback, so it does not replace a stronger active stream.
-  const multilingual480Fallback = lane('multilingual-480-fallback', 'source-8', '480p', undefined, {
+  const multilingual480Fallback = lane('multilingual-480-fallback', 'source-test', '480p', undefined, {
     type: 'hls',
     multiAudio: true,
     availableAudioLangs: ['en', 'hi'],
@@ -493,7 +493,7 @@ try {
   // A URL/stored language tier must not block an otherwise eligible ladder
   // from a single-audio source. Warm it with its own default track instead of
   // falsely rejecting it for lacking the requested language.
-  const fixedHindi = lane('fixed-hindi-2160', 'source-8', '2160p', undefined, {
+  const fixedHindi = lane('fixed-hindi-2160', 'source-test', '2160p', undefined, {
     audioLang: 'hi',
     availableAudioLangs: ['hi'],
   });

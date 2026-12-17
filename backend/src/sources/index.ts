@@ -14,11 +14,12 @@
  * boundary. Playback integration is exercised separately by resolver and relay
  * tests.
  *
- * The active board has six numbered lanes: Citadel/RiveStream, MultiMovies,
- * Nxsha, Vidly, the anime-episode adapter, and the R2 manifest lane. Source
- * 2's sampled live movie/TV identity and sealed-relay media-byte gates passed
- * in GitHub Actions run 46722059704; availability remains
- * title/upstream-dependent. Source 3–5 IDs remain unchanged. The registry
+ * The active board has seven numbered lanes: Citadel/RiveStream, MultiMovies,
+ * Nxsha, Vidly, AnimeSalt, the measured RiveStream provider pool, and AniXo.
+ * Source 8 is intentionally vacant pending a replacement that passes live
+ * reliability qualification. Source 2's sampled live movie/TV identity and
+ * sealed-relay media-byte gates passed in GitHub Actions run 46722059704;
+ * availability remains title/upstream-dependent. The registry
  * contains no numbered legacy-adapter imports; every source that can serve
  * traffic is declared below.
  *
@@ -44,7 +45,6 @@ import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
 import { createAnimesaltAdapter } from './animesalt.js';
 import { createProviderPoolAdapter } from './provider-pool.js';
-import { createMovyAdapter } from './movy.js';
 import { createAnixoAdapter } from './anixo.js';
 /**
  * What a source may read: `process.env`, already carrying the `.env` overlay.
@@ -170,26 +170,6 @@ export const APPROVED_SOURCES = [
         probes: [
             { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
             { type: 'tv', tmdbId: '95479', season: 1, episode: 1 },
-        ],
-    },
-    {
-        id: 'source-8',
-        envFlag: 'ELFURA_MOVY_ENABLED',
-        // movy.sx direct source infrastructure (api.wecollege.net): seed +
-        // sixteen city shards + stream-cipher payloads, merged best-first.
-        // Direct-JSON, ID-solid (TMDB id only; title/year are metadata params
-        // resolved BY that id). Bench `backend/test/source8-research.mjs`
-        // measured10/10 canaries with live HLS bytes in two consecutive runs
-        // (49976478745, 49977513275): every title carries1080p +2160p ladder
-        // labels and dub rows (en/es/fr/ja/de measured),0%5xx. Cipher port
-        // validated against kari's (MIT) known-answer vector.
-        create: (fetchImpl?: typeof fetch) => createMovyAdapter({ fetchImpl }),
-        website: { name: 'Movy', url: 'https://www.movy.sx/' },
-        probes: [
-            { type: 'movie', tmdbId: '550' },
-            { type: 'movie', tmdbId: '693134' },
-            { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
-            { type: 'tv', tmdbId: '37854', season: 1, episode: 10 },
         ],
     },
 ];

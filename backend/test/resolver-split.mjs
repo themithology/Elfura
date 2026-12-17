@@ -29,9 +29,9 @@ import assert from 'node:assert/strict';
 
 // The resolver API must expose exactly the production manifest, not the old
 // research inventory. Exact ids make both additions and accidental removals loud.
-// The resolver/panel list tracks ENABLED lanes — source-8 is enabled by
-// default (operator directive 2026-12-18), so the board is eight.
-const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
+// The resolver/panel list tracks the seven approved production lanes;
+// unqualified candidates are not registered.
+const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'];
 const MIN_LISTED_SOURCES = EXPECTED_SOURCE_IDS.length;
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -213,12 +213,12 @@ await check('public health exposes a count, never a list', async () => {
   const body = await (await fetch(`${mediaBase}/api/v1/health`)).json();
   assert.equal(body.sources, undefined, 'the public health route must not list sources');
   assert.doesNotMatch(JSON.stringify(body), /source-\d+/, 'no source id may appear in a public body');
-  assert.equal(body.sourceCount, 8, 'the public count tracks all eight enabled source lanes without listing their IDs');
+  assert.equal(body.sourceCount, 7, 'the public count tracks only the seven approved source lanes');
 });
 
 await check('resolver lists every source with health', () => {
-  // Each row is one source group, and only the six approved source groups exist.
-  assert.equal(listed.sources.length, MIN_LISTED_SOURCES, 'the configured board');
+  // Each row is one source group, and only the seven approved source groups exist.
+  assert.equal(listed.sources.length, MIN_LISTED_SOURCES, 'the seven-lane configured board');
   assert.deepEqual(listed.sources.map(source => source.id), EXPECTED_SOURCE_IDS);
   for (const source of listed.sources) {
     assert.equal(typeof source.id, 'string');

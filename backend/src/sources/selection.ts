@@ -367,6 +367,11 @@ export function selectPlaybackCandidates(
     // caching off nothing is remembered, and ranking must still work.
     const evidence = candidateEvidence(c);
     if (evidence?.confirmedDead) continue;
+    // A measured manifest value can arrive either in the explicit request
+    // evidence object or already attached to a candidate by an enrichment
+    // stage. Preserve that authentic value even when no liveness record exists.
+    const measuredMaxBitrate = [evidence?.maxBitrate, c.maxBitrate]
+      .find(value => typeof value === 'number' && Number.isFinite(value) && value > 0);
     // Keep the absolute 4K-last signal even when the provider's advertised
     // ladder cannot be trusted as measured ABR evidence below.
     const fourKCapable = is4KPlaybackOption({
@@ -396,9 +401,7 @@ export function selectPlaybackCandidates(
         qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
         ...(fourKCapable ? { fourKCapable: true } : {}),
         qualityOptions: evidence?.qualityOptions,
-        ...(evidence?.maxBitrate !== undefined && evidence.maxBitrate > 0
-          ? { maxBitrate: evidence.maxBitrate }
-          : {}),
+        ...(measuredMaxBitrate !== undefined ? { maxBitrate: measuredMaxBitrate } : {}),
         audioLabel: undefined,
         audioLayoutHint: undefined,
       };
@@ -427,9 +430,7 @@ export function selectPlaybackCandidates(
         qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
         ...(fourKCapable ? { fourKCapable: true } : {}),
         qualityOptions: evidence?.qualityOptions,
-        ...(evidence?.maxBitrate !== undefined && evidence.maxBitrate > 0
-          ? { maxBitrate: evidence.maxBitrate }
-          : {}),
+        ...(measuredMaxBitrate !== undefined ? { maxBitrate: measuredMaxBitrate } : {}),
         audioLabel: undefined,
         audioLayoutHint: undefined,
       },

@@ -191,7 +191,7 @@ try {
         : new Response(body, { status: 200, headers: { 'Cache-Control': 'public, max-age=3600' } });
     };
     const candidate = {
-      id: 'external-better-hls', sourceId: 'source-8', type: 'hls',
+      id: 'external-better-hls', sourceId: 'source-test', type: 'hls',
       url: 'https://media.example/fixture/master.m3u8', quality: 'auto', audioTracks: [], subtitles: [],
     };
     assert.equal(player.canPreProbeViaFetch(candidate), false,

@@ -1355,8 +1355,8 @@ export class SourceRegistry {
             }))}`,
         }));
         // Source-specific, episode-aligned subtitles are opt-in per adapter:
-        // the anime lane via its trait, and the R2 manifest lane by id. Keep the
-        // existing subtitle policy for every other adapter.
+        // anime adapters use their trait; the measured provider pool keeps its
+        // separately resolved subtitle payloads sealed as well.
         const sealsSubtitles = adapter.traits?.includes('animeEpisode') === true || adapter.id === 'source-6';
         const subtitles = sealsSubtitles ? (cand.subtitles ?? []).map((track) => ({
             lang: track.lang,

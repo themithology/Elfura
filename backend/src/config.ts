@@ -6,12 +6,12 @@
  *   - Zero local disk paths / cache directories
  *   - All secrets & upstream base URLs driven by environment variables
  *
- * The production manifest contains six approved source IDs —
+ * The production manifest contains seven approved source IDs —
  *   source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies; sampled live
  *   movie/TV identity and sealed-relay media-byte gates passed), source-3 (Nxsha),
- *   source-4 (Vidly), source-5 (qualified anime episodes), and source-6
- *   (measured healthy provider pool behind the RiveStream API; replaces the
- *   retired VidSync R2 lane). IDs 3–5 remain unchanged.
+ *   source-4 (Vidly), source-5 (qualified AnimeSalt episodes), source-6
+ *   (measured provider pool behind the RiveStream API), and source-7 (AniXo).
+ * Source 8 is vacant until a replacement meets the live qualification gates.
  * Adapters read their own env via sourceEnv() (backend/src/sources/index.ts),
  * so BackendConfig has NO per-source keys — adding a source never touches here.
  */

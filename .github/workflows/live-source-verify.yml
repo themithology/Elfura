@@ -176,115 +176,7 @@ jobs:
             resolveBudget: '15000'
             resolveTimeout: '10000'
             maxResolve: '15000'
-          # --- source-8 (movy direct): the ten bench canaries from
-          # backend/test/source8-research.mjs rounds8-9 (10/10 live bytes).
-          # Budgets sit above source-6's: a cold resolve pays the seed queue
-          # (measured spacing4s) before the shard fanout; adapter discovery
-          # window is12s (movy.ts).
-          - name: fight-club-movie-source-8
-            type: movie
-            tmdb: '550'
-            season: '1'
-            episode: '1'
-            title: 'Fight Club (TMDB 550)'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: dune-part-two-movie-source-8
-            type: movie
-            tmdb: '693134'
-            season: '1'
-            episode: '1'
-            title: 'Dune: Part Two (TMDB 693134)'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: interstellar-movie-source-8
-            type: movie
-            tmdb: '157336'
-            season: '1'
-            episode: '1'
-            title: 'Interstellar (TMDB 157336)'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: game-of-thrones-s1e1-source-8
-            type: tv
-            tmdb: '1399'
-            season: '1'
-            episode: '1'
-            title: 'Game of Thrones S1E1'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: naruto-s1e1-source-8
-            type: tv
-            tmdb: '46260'
-            season: '1'
-            episode: '1'
-            title: 'Naruto S1E1'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: jujutsu-kaisen-s1e1-source-8
-            type: tv
-            tmdb: '95479'
-            anilistId: '113415'
-            season: '1'
-            episode: '1'
-            title: 'Jujutsu Kaisen S1E1 (AniList 113415)'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: one-piece-e1-source-8
-            type: tv
-            tmdb: '37854'
-            anilistId: '21'
-            season: '1'
-            episode: '1'
-            title: 'One Piece S1E1 (AniList 21)'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: one-piece-e2-source-8
-            type: tv
-            tmdb: '37854'
-            anilistId: '21'
-            season: '1'
-            episode: '2'
-            title: 'One Piece S1E2 (AniList 21)'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: one-piece-e10-source-8
-            type: tv
-            tmdb: '37854'
-            anilistId: '21'
-            season: '1'
-            episode: '10'
-            title: 'One Piece S1E10 (AniList 21)'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
-          - name: tm119051-s1e1-source-8
-            type: tv
-            tmdb: '119051'
-            season: '1'
-            episode: '1'
-            title: 'TMDB 119051 S1E1'
-            sources: 'source-8'
-            resolveBudget: '18000'
-            resolveTimeout: '12000'
-            maxResolve: '18000'
+
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -305,8 +197,6 @@ jobs:
           ELFURA_ANIMESALT_ENABLED: '1'
           ELFURA_PROVIDER_POOL_ENABLED: '1'
           ELFURA_MULTIMOVIES_ENABLED: ${{ matrix.enableSource2 || '0' }}
-          # source-8 is operator-only (default OFF); verify rows opt in explicitly.
-          ELFURA_MOVY_ENABLED: '1'
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}
           AUDIT_ANILIST: ${{ matrix.anilistId || '' }}

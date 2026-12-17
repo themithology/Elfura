@@ -103,8 +103,8 @@ try {
   assert.equal(player.chooseInitialSource(poor2160)?.id, poor2160.id,
     'an explicit source preference still wins over local buffering history');
 
-  // A clean ten-minute playback session halves the old evidence so a historical
-  // bad night does not keep the buffering badge indefinitely.
+  // Clean progress halves historical evidence every five minutes; stale stalls
+  // should stop affecting ranking and the picker badge after recovery.
   player.input.config.source = null;
   listeners.get('playing')();
   for (let second = 0; second < 600; second++) {
@@ -113,10 +113,12 @@ try {
     player.recordSourceBufferingCleanProgress();
   }
   const decayed = player.sourceBufferingHistory.get('source-1');
-  assert.equal(decayed.stallCount, 1);
-  assert.equal(decayed.totalStallMs, 4_000);
+  assert.equal(decayed.stallCount, 0);
+  assert.equal(decayed.totalStallMs, 2_000);
   assert.equal(player.isSourceBufferingProne('source-1'), false,
-    'one clean ten-minute session clears a two-stall warning');
+    'clean playback clears the badge within ten minutes');
+  assert(events.filter(event => event.name === 'sourcesUpdated').length >= 2,
+    'the source picker receives an update when clean playback clears the stale badge');
 
   // User seeks and pauses are not counted as source stalls.
   player.input.config.source = null;

@@ -1,9 +1,12 @@
 name: MovieBox pre-integration qualification
 
-# Research-only gate. The script appends a disposable adapter to one in-memory
-# SourceRegistry so it can exercise Elfura's resolver, relay, and browser player;
-# it never edits or imports MovieBox into the production source manifest. A separate,
-# bounded VidStuck Orion diagnostic is reported without feeding MovieBox qualification gates.
+# Research-only candidate gate for the vacant Source 8 slot. The script appends a
+# disposable adapter to one in-memory SourceRegistry so it can exercise Elfura's
+# resolver, relay, and browser player; it never edits or imports MovieBox into the
+# production source manifest. This run measures exact identity, accessible media
+# bytes, relay and decode. Promotion additionally requires spaced repeat rounds
+# with no observed 403/429, which this one-shot workflow does not claim to prove.
+# A separate bounded VidStuck diagnostic is reported independently.
 
 on:
   workflow_dispatch:
@@ -19,6 +22,7 @@ on:
       - 'backend/test/vidstuck-orion-protocol.mjs'
       - 'backend/test/vidstuck-orion-protocol.test.mjs'
       - 'backend/test/vidstuck-orion-rate-limit-simulation.test.mjs'
+      - 'backend/test/approved-source-contract.mjs'
       - '.github/workflows/moviebox-research-qualification.yml'
 
 permissions:

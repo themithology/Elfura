@@ -193,7 +193,7 @@ const selectedLanguagePriority = [
   { sourceId: 'source-5', quality: '480p', reportedAudioLangs: ['hi'] },
   { sourceId: 'source-6', multiAudio: true, availableAudioLangs: ['en', 'ja'] },
   { sourceId: 'source-7', quality: '480p', audioLang: 'hi', availableAudioLangs: ['hi'] },
-  { sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
+  { sourceId: 'source-test', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
   { sourceId: 'source-9', qualityLadder: [480, 360], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
 ].sort((a, b) => comparePlaybackOptionPriority(a, b, 'hi')).map(option => option.sourceId);
 const measuredLadderIds = new Set(['source-2', 'source-3', 'source-9']);
@@ -217,9 +217,9 @@ assert(comparePlaybackOptionPriority(
 const neutral480Priority = [
   { sourceId: 'source-1', quality: '1080p' },
   { sourceId: 'source-7', quality: '480p', audioLang: 'en', availableAudioLangs: ['en'] },
-  { sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'ja'] },
+  { sourceId: 'source-test', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'ja'] },
 ].sort((a, b) => comparePlaybackOptionPriority(a, b)).map(option => option.sourceId);
-assert.deepEqual(neutral480Priority, ['source-1', 'source-8', 'source-7'],
+assert.deepEqual(neutral480Priority, ['source-1', 'source-test', 'source-7'],
   'a 1080p source leads, while measured 480p language/quality choices remain distinct options');
 const equalQualitySourceOrder = [
   { sourceId: 'source-1', quality: '1080p', audioLang: 'en', availableAudioLangs: ['en'] },
@@ -369,7 +369,7 @@ const selectedCandidates = selectPlaybackCandidates([
   ['source-5', 'reported-hindi', '480p', [], undefined],
   ['source-6', 'unrelated-multi', 'auto', ['en', 'ja'], undefined],
   ['source-7', 'single-480', '480p', ['hi'], undefined],
-  ['source-8', 'multilang-480', 'auto', ['en', 'hi'], [480]],
+  ['source-test', 'multilang-480', 'auto', ['en', 'hi'], [480]],
   ['source-9', 'multilang-480-ladder', 'auto', ['en', 'hi'], [480, 360]],
 ].map(([sourceId, key, quality, languages, qualityLadder]) => ({
   adapter: { id: sourceId, label: sourceId },
@@ -984,7 +984,7 @@ try {
       sourceId: 'source-7', quality: '480p', audioLang: 'hi', availableAudioLangs: ['hi'],
     }),
     option('multilingual-480', {
-      sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'],
+      sourceId: 'source-test', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'],
     }),
     option('multilingual-480-ladder', {
       sourceId: 'source-9', qualityLadder: [480, 360], multiAudio: true, availableAudioLangs: ['en', 'hi'],

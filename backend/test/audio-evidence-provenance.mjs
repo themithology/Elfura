@@ -243,6 +243,30 @@ try {
     'serialized client options expose the measured peak bitrate');
   assert.equal(JSON.parse(JSON.stringify(bitrateOption)).maxBitrate, 7_350_000,
     'the response JSON contract retains manifest-measured bitrate');
+
+  // Some enrichment paths attach a measured manifest peak directly to the
+  // candidate while no liveness/cache evidence object is available. That value
+  // must still reach the client and participate in same-tier source ordering.
+  const directlyMeasured = (key, maxBitrate) => ({
+    key,
+    url: `https://audio-evidence.example/direct/${key}.m3u8`,
+    type: 'hls',
+    quality: 'auto',
+    maxBitrate,
+    rank: 0,
+  });
+  const directHigh = directlyMeasured('direct-high', 9_100_000);
+  const directLow = directlyMeasured('direct-low', 2_400_000);
+  assert.equal(candidateEvidence(directHigh), null, 'fixture has no hidden liveness record');
+  const directSelection = selectPlaybackCandidates([
+    { adapter, candidate: directLow },
+    { adapter, candidate: directHigh },
+  ]);
+  assert.equal(directSelection[0].candidate.maxBitrate, 9_100_000,
+    'same-tier ordering uses authentic candidate-carried measured bitrate');
+  const directOption = registry.sealCandidate(adapter, directSelection[0].candidate, 5, new Map(), '/api/v1/stream');
+  assert.equal(directOption.maxBitrate, 9_100_000,
+    'candidate-carried measured bitrate survives response sealing');
 } finally {
   globalThis.fetch = originalFetch;
 }
