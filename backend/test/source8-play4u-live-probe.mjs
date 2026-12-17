@@ -87,8 +87,20 @@ globalThis.fetch = async (input, init = {}) => {
 };
 
 const require = createRequire(pathToFileURL(path.resolve(providerPath)));
-const { getStreams } = require(path.resolve(providerPath));
-assert.equal(typeof getStreams, 'function', 'pinned provider must export getStreams');
+let getStreams;
+try { ({ getStreams } = require(path.resolve(providerPath))); }
+catch (error) {
+  const report = { loadError: error?.name || 'Error' };
+  if (process.env.SOURCE8_REPORT_PATH) await writeFile(process.env.SOURCE8_REPORT_PATH, JSON.stringify(report, null, 2));
+  console.log(`::error title=Source8Play4uProviderLoad::${report.loadError}`);
+  process.exitCode = 1;
+}
+if (typeof getStreams !== 'function') {
+  const report = { loadError: 'missing-getStreams-export' };
+  if (process.env.SOURCE8_REPORT_PATH) await writeFile(process.env.SOURCE8_REPORT_PATH, JSON.stringify(report, null, 2));
+  console.log(`::error title=Source8Play4uProviderLoad::${report.loadError}`);
+  process.exit(1);
+}
 
 const canaries = [
   { type: 'movie', id: '550' },             // Fight Club
