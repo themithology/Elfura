@@ -259,11 +259,22 @@ interface SourceBufferingObservation {
   startedAt: number;
 }
 
+interface SourceBufferingCleanSession {
+  sourceId: string;
+  optionId: string;
+  loadSeq: number;
+  lastProgressAt: number;
+  lastMediaTime: number;
+  cleanMs: number;
+}
+
 const SOURCE_BUFFERING_HISTORY_KEY = 'elfura:source-buffering:v1';
 const SOURCE_BUFFERING_HISTORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SOURCE_BUFFERING_HISTORY_MAX_SOURCES = 32;
 const SOURCE_BUFFERING_MIN_STALL_MS = 2_000;
 const SOURCE_BUFFERING_MAX_STALL_MS = 120_000;
+const SOURCE_BUFFERING_CLEAN_DECAY_MS = 10 * 60 * 1_000;
+const SOURCE_BUFFERING_MAX_PROGRESS_GAP_MS = 5_000;
 
 function isSourceBufferingProne(stat?: SourceBufferingStat, now = Date.now()): boolean {
   if (!stat || now - stat.updatedAt > SOURCE_BUFFERING_HISTORY_TTL_MS || stat.updatedAt > now + 60_000) {
@@ -711,6 +722,7 @@ export class ElfuraPlayer {
   /** Local browser history of sources that have repeatedly stalled during playback. */
   private sourceBufferingHistory = loadSourceBufferingHistory();
   private sourceBufferingObservation: SourceBufferingObservation | null = null;
+  private sourceBufferingCleanSession: SourceBufferingCleanSession | null = null;
   private audioTracks: AudioTrack[] = [];
   private currentAudio: AudioTrack | null = null;
   private subtitleTracks: SubtitleTrack[] = [];
@@ -1137,6 +1149,71 @@ export class ElfuraPlayer {
 
   private clearSourceBufferingObservation(): void {
     this.sourceBufferingObservation = null;
+  }
+
+  private clearSourceBufferingCleanSession(): void {
+    this.sourceBufferingCleanSession = null;
+  }
+
+  private beginSourceBufferingCleanSession(): void {
+    const source = this.currentSource;
+    if (!source?.sourceId || this.video.paused || this.video.ended || this.video.seeking) {
+      this.clearSourceBufferingCleanSession();
+      return;
+    }
+    if (this.sourceBufferingCleanSession?.loadSeq === this.engineLoadSeq &&
+        this.sourceBufferingCleanSession.optionId === source.id) return;
+    this.sourceBufferingCleanSession = {
+      sourceId: source.sourceId,
+      optionId: source.id,
+      loadSeq: this.engineLoadSeq,
+      lastProgressAt: Date.now(),
+      lastMediaTime: this.video.currentTime,
+      cleanMs: 0,
+    };
+  }
+
+  private recordSourceBufferingCleanProgress(): void {
+    const session = this.sourceBufferingCleanSession;
+    const source = this.currentSource;
+    if (!session || !source || session.loadSeq !== this.engineLoadSeq ||
+        session.optionId !== source.id || session.sourceId !== source.sourceId ||
+        this.video.paused || this.video.ended || this.video.seeking) {
+      this.clearSourceBufferingCleanSession();
+      return;
+    }
+    const mediaTime = this.video.currentTime;
+    if (!Number.isFinite(mediaTime) || mediaTime <= session.lastMediaTime) return;
+    const now = Date.now();
+    const elapsed = now - session.lastProgressAt;
+    session.lastProgressAt = now;
+    session.lastMediaTime = mediaTime;
+    // timeupdate is throttled in background tabs. Never count a long gap as
+    // evidence of a clean viewing session; progress must be observed regularly.
+    if (elapsed <= 0 || elapsed > SOURCE_BUFFERING_MAX_PROGRESS_GAP_MS) return;
+    session.cleanMs += elapsed;
+    while (session.cleanMs >= SOURCE_BUFFERING_CLEAN_DECAY_MS) {
+      session.cleanMs -= SOURCE_BUFFERING_CLEAN_DECAY_MS;
+      this.decaySourceBufferingHistory(session.sourceId, now);
+    }
+  }
+
+  private decaySourceBufferingHistory(sourceId: string, now: number): void {
+    const history = this.sourceBufferingHistory;
+    const previous = history?.get(sourceId);
+    if (!previous) return;
+    const wasBufferingProne = isSourceBufferingProne(previous, now);
+    const stat: SourceBufferingStat = {
+      stallCount: Math.floor(previous.stallCount / 2),
+      totalStallMs: Math.floor(previous.totalStallMs / 2),
+      updatedAt: now,
+    };
+    history.set(sourceId, stat);
+    persistSourceBufferingHistory(history);
+    if (wasBufferingProne !== isSourceBufferingProne(stat, now)) {
+      this.sortSourcesForDisplay();
+      this.emit('sourcesUpdated', this.sources);
+    }
   }
 
   private finishSourceBufferingObservation(): void {
@@ -6871,12 +6948,17 @@ export class ElfuraPlayer {
     v.addEventListener('play', () => this.emit('play', {}));
     v.addEventListener('pause', () => {
       this.clearSourceBufferingObservation();
+      this.clearSourceBufferingCleanSession();
       this.stopAvSyncWatchdog();
       this.emit('pause', {});
     });
     v.addEventListener('seeking', () => {
       this.clearSourceBufferingObservation();
+      this.clearSourceBufferingCleanSession();
       this.avLastSeekAtMs = Date.now();
+    });
+    v.addEventListener('seeked', () => {
+      if (!v.paused && !v.ended) this.beginSourceBufferingCleanSession();
     });
     const retryPendingLateSourceUpgrade = () => {
       if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
@@ -6889,6 +6971,7 @@ export class ElfuraPlayer {
       if (this.input.config.autoplayNextEp || this.input.config.next) this.emit('episode:next', {});
     });
     v.addEventListener('waiting', () => {
+      this.clearSourceBufferingCleanSession();
       this.beginSourceBufferingObservation();
       this.armStallWatchdog();
       // Before the first `playing` the stall watchdog is inert; keep the
@@ -6900,6 +6983,7 @@ export class ElfuraPlayer {
     });
     v.addEventListener('playing', () => {
       this.finishSourceBufferingObservation();
+      this.beginSourceBufferingCleanSession();
       this.clearStartupWatchdog();
       this.clearStallWatchdog();
       this.stallWatchdogDeadline = 0;
@@ -6936,6 +7020,7 @@ export class ElfuraPlayer {
       this.emit('segments:invalidate', {});
     });
     v.addEventListener('timeupdate', () => {
+      this.recordSourceBufferingCleanProgress();
       const d = Number.isFinite(v.duration) ? v.duration : 0;
       const payload = { time: v.currentTime, duration: d };
       this.bus.emit('timeupdate', payload);

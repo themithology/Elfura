@@ -140,6 +140,15 @@ try {
         'video.m3u8',
       ].join('\n'));
     }
+    if (url.pathname === '/bitrate/master.m3u8') {
+      return new Response([
+        '#EXTM3U',
+        '#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720',
+        'low.m3u8',
+        '#EXT-X-STREAM-INF:BANDWIDTH=7350000,RESOLUTION=1920x1080',
+        'high.m3u8',
+      ].join('\n'));
+    }
     if (url.pathname.endsWith('.m3u8')) {
       return new Response('#EXTM3U\n#EXTINF:5,\nsegment.ts\n#EXT-X-ENDLIST');
     }
@@ -212,6 +221,28 @@ try {
   assert.match(fixedQualityOption.label, /720P/, 'the stream picker retains its fixed-quality badge');
   assert.equal(fixedQualityOption.qualityOptions, 1);
   assert.equal(fixedQualityOption.qualityLadder, undefined);
+
+  // Manifest bitrate must survive request-local evidence, candidate selection,
+  // and the public response contract even when persistent liveness caching is off.
+  const measuredBitrate = await verifyAndFilterCandidatesDetailed([{
+    key: 'measured-bitrate',
+    url: 'https://audio-evidence.example/bitrate/master.m3u8',
+    type: 'hls',
+    quality: 'auto',
+    rank: 0,
+  }]);
+  const bitrateEvidence = candidateEvidence(measuredBitrate.candidates[0]);
+  assert.equal(bitrateEvidence?.maxBitrate, 7_350_000);
+  const selectedBitrate = selectPlaybackCandidates([
+    { adapter, candidate: measuredBitrate.candidates[0] },
+  ])[0].candidate;
+  assert.equal(selectedBitrate.maxBitrate, 7_350_000,
+    'candidate selection preserves manifest-measured peak bitrate');
+  const bitrateOption = registry.sealCandidate(adapter, selectedBitrate, 4, new Map(), '/api/v1/stream');
+  assert.equal(bitrateOption.maxBitrate, 7_350_000,
+    'serialized client options expose the measured peak bitrate');
+  assert.equal(JSON.parse(JSON.stringify(bitrateOption)).maxBitrate, 7_350_000,
+    'the response JSON contract retains manifest-measured bitrate');
 } finally {
   globalThis.fetch = originalFetch;
 }

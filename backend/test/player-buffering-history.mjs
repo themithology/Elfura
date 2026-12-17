@@ -103,6 +103,21 @@ try {
   assert.equal(player.chooseInitialSource(poor2160)?.id, poor2160.id,
     'an explicit source preference still wins over local buffering history');
 
+  // A clean ten-minute playback session halves the old evidence so a historical
+  // bad night does not keep the buffering badge indefinitely.
+  player.input.config.source = null;
+  listeners.get('playing')();
+  for (let second = 0; second < 600; second++) {
+    now += 1_000;
+    video.currentTime += 1;
+    player.recordSourceBufferingCleanProgress();
+  }
+  const decayed = player.sourceBufferingHistory.get('source-1');
+  assert.equal(decayed.stallCount, 1);
+  assert.equal(decayed.totalStallMs, 4_000);
+  assert.equal(player.isSourceBufferingProne('source-1'), false,
+    'one clean ten-minute session clears a two-stall warning');
+
   // User seeks and pauses are not counted as source stalls.
   player.input.config.source = null;
   player.sourceBufferingHistory.set('source-3', { stallCount: 0, totalStallMs: 0, updatedAt: now });

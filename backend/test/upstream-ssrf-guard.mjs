@@ -106,8 +106,22 @@ try {
   /* ------------------------------------------------------------------ */
   let entryRedirectTo = '';
   let targetHits = 0;
+  let transientSegmentAttempts = 0;
   const target = http.createServer((req, res) => {
     targetHits += 1;
+    if (req.url === '/transient.ts') {
+      transientSegmentAttempts += 1;
+      if (transientSegmentAttempts === 1) {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end('{"error":"edge temporarily unavailable"}');
+        return;
+      }
+      const segment = Buffer.alloc(564);
+      for (const offset of [0, 188, 376]) segment[offset] = 0x47;
+      res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': String(segment.length) });
+      res.end(segment);
+      return;
+    }
     const body = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg.ts\n#EXT-X-ENDLIST\n';
     res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': String(Buffer.byteLength(body)) });
     res.end(body);
@@ -198,6 +212,16 @@ try {
     const childPayload = openStreamTicket(secret, childTicket);
     assert.ok(childPayload?.u.startsWith(targetBase),
       `child URLs resolve against the final hop (${targetBase}), got ${childPayload?.u}`);
+
+    // 4a. A transient media-edge 502 retries once and returns the real segment;
+    // manifests intentionally keep their fail-fast behavior.
+    const transientTicket = sealStreamTicket(secret, {
+      u: `${targetBase}/transient.ts`, k: 'a', vb: expectedBinding, fp: 1,
+    });
+    const transientResponse = await requestRelay(transientTicket);
+    assert.equal(transientResponse.status, 200, 'a segment survives one transient upstream 502');
+    assert.equal((await transientResponse.arrayBuffer()).byteLength, 564);
+    assert.equal(transientSegmentAttempts, 2, 'retry is bounded to one extra upstream request');
 
     // 4b. A mapped-loopback redirect from the upstream is refused: 502 and
     //     zero requests to the target listener.

@@ -231,6 +231,8 @@ export interface UniformStreamOption {
   fourKCapable?: boolean;
   /** Measured quality-option count when available; a count alone is not a real ladder. */
   qualityOptions?: number;
+  /** Highest variant bandwidth measured from the manifest in bits per second; omitted when unknown. */
+  maxBitrate?: number;
   qualityLabelsUnreliable?: boolean;
   /** Opaque 12-char HMAC digest identifying shared upstream streams without leaking URLs */
   fingerprint?: string;

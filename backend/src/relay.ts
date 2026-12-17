@@ -1418,6 +1418,22 @@ export async function handleStreamRelay(
       }
     }
 
+    // Segment/CDN 5xx responses are often short edge blips. Retry only media
+    // tickets (never manifests, whose fast-fail budget protects source switching)
+    // with a small bounded backoff. 403 handling remains the explicit referer
+    // fallback above; do not disguise a provider authorization refusal.
+    for (let retry = 0; ticket.k !== 'm' && retry < 2 &&
+        (upstreamRes.status === 408 || upstreamRes.status === 425 || upstreamRes.status === 429 || upstreamRes.status >= 500); retry++) {
+      if (upstreamInit.signal instanceof AbortSignal && upstreamInit.signal.aborted) break;
+      await upstreamRes.body?.cancel().catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, retry === 0 ? 150 : 350));
+      if (upstreamInit.signal instanceof AbortSignal && upstreamInit.signal.aborted) break;
+      const retryInit: RequestInit = { ...upstreamInit, headers: ticketHeaders };
+      upstreamRes = ticket.ro
+        ? await restrictedFetchWithRedirects(ticket.u, retryInit, ticket.ro)
+        : await fetchWithSafeUpstreamRedirects(ticket.u, retryInit);
+    }
+
     const finalUrl = upstreamRes.url || ticket.u;
     if (!isSafeUpstreamUrl(finalUrl) || (ticket.ro && !matchesRestrictedOrigin(finalUrl, ticket.ro))) {
       setResponseCache('no-store');
