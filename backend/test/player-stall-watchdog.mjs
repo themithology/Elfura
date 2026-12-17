@@ -68,6 +68,23 @@ function makePlayer() {
   return { player, video };
 }
 
+// ── 0. Repeatedly stall-prone sources get a shorter post-playback budget ──
+{
+  const { player } = makePlayer();
+  player.sourceBufferingHistory = new Map([['a', {
+    stallCount: 3, totalStallMs: 18_000, updatedAt: Date.now(),
+  }]]);
+  assert.equal(player.stallWatchdogEpisodeMs(), 12_000,
+    'verified repeated stalls cap the next buffering episode at 12 seconds');
+  assert.equal(player.stallWatchdogInterval(), 5_000,
+    'known-prone sources are checked frequently enough to honor the shorter cap');
+  player.sourceBufferingHistory = new Map([['a', {
+    stallCount: 1, totalStallMs: 3_000, updatedAt: Date.now(),
+  }]]);
+  assert.equal(player.stallWatchdogEpisodeMs(), 45_000,
+    'one brief stall retains the patient recovery budget');
+}
+
 // ── 1. A wedged post-switch stall failovers after the startup budget ──────
 {
   const { player } = makePlayer();

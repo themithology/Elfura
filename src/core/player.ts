@@ -5430,15 +5430,26 @@ export class ElfuraPlayer {
    *
    * Arm on `waiting`, disarm on `playing`. A recent byte pulse (same 8 s
    * window the startup watchdog trusts) re-arms so a slow lane is not
-   * condemned, but only inside a hard 45 s deadline per buffering episode:
-   * slow is not dead, stuck is not forever.
+   * condemned. Clean-history lanes get the normal 45 s episode budget; sources
+   * already measured as stall-prone are capped at 12 s so repeat buffering
+   * cannot pin the viewer indefinitely.
    */
+  private stallWatchdogEpisodeMs(): number {
+    const sourceId = this.currentSource?.sourceId;
+    // Once a lane has accumulated repeated, measured stalls, stop granting it
+    // the full 45-second grace period on every subsequent buffering episode.
+    return sourceId && this.isSourceBufferingProne(sourceId) ? 12_000 : 45_000;
+  }
+
   private stallWatchdogInterval(): number {
-    // Recovery, not a join race: deliberately MORE patient than the startup
-    // watchdog so a slow-but-healthy post-loadeddata join (cold CI runners,
-    // slow relays) is never condemned — only a genuinely wedged lane, silent
-    // for 25 s+ (30 s on slow-manifest traits), reaches failover. Infinite
-    // buffering becomes bounded (one interval + the 45 s episode cap).
+    // Recovery, not a join race: give a source with a clean history the normal
+    // patient window. A lane already proven stall-prone gets a shorter check so
+    // its bounded episode budget can actually advance rather than re-arming for
+    // another 25–30 seconds after each HTTP/byte pulse.
+    const sourceId = this.currentSource?.sourceId;
+    if (sourceId && this.isSourceBufferingProne(sourceId)) {
+      return Math.min(this.stallWatchdogMs || 5_000, 5_000);
+    }
     return this.stallWatchdogMs ||
       Math.max(25_000, playbackTimeouts(this.currentSource?.traits).startup * 2);
   }
@@ -5451,7 +5462,7 @@ export class ElfuraPlayer {
     // for POST-playback wedges: the viewer was watching, switched
     // source/language/quality, and the new lane froze after delivering bytes.
     if (!this.lastPlayingAt) return;
-    if (!this.stallWatchdogDeadline) this.stallWatchdogDeadline = Date.now() + 45_000;
+    if (!this.stallWatchdogDeadline) this.stallWatchdogDeadline = Date.now() + this.stallWatchdogEpisodeMs();
     const seq = this.engineLoadSeq;
     const timeout = this.stallWatchdogInterval();
     this.stallWatchdogTimer = setTimeout(() => {

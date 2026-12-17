@@ -177,11 +177,12 @@ try{
       const bufferingFraction=buf.polls?+(buf.true/buf.polls).toFixed(2):0;
       const targetNetworkFailures=networkFailures.slice(networkStart);
       const stream403=targetNetworkFailures.some(f=>f.status===403&&f.path==='/api/v1/stream');
-      notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,
+      notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,endSource:end.source,
         waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction,
         bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
         maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches,networkFailures:targetNetworkFailures.slice(-16),console:consoleLines.slice(-6)});
-      if(target.sourceId==='source-5'&&(played<8||bufferingFraction>0.35||stream403))exitCode=1;
+      if(target.sourceId==='source-5'&&end.source==='source-5'&&
+          (played<8||bufferingFraction>0.35||stat.prone||stream403))exitCode=1;
     }
   }
 }catch(e){
