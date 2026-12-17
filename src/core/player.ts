@@ -2146,6 +2146,13 @@ export class ElfuraPlayer {
    */
   private confirmLoadedDurationMatchesTitle(v: HTMLMediaElement): void {
     if (this.destroyed || this.durationGateSettled || !this.currentSource) return;
+    // Past the opening seconds the viewer is already watching: a late-arriving
+    // runtime or duration must never cut a running stream mid-play. Settle and
+    // stop judging this load — the wrong-content rejection happens at t≈0.
+    if (typeof v.currentTime === 'number' && v.currentTime > 10) {
+      this.durationGateSettled = true;
+      return;
+    }
     const expectedMin = this.mediaInfo?.runtime;
     if (typeof expectedMin !== 'number' || !Number.isFinite(expectedMin) || expectedMin <= 0) return;
     const actual = v.duration;

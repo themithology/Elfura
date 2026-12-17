@@ -19,6 +19,7 @@ try {
   browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
   const page=await browser.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));const start=Date.now();let combined=0;let lateResponseScheduledAt=0;let resolveRetryCombined;
   const retryCombinedSeen=new Promise(resolve=>{resolveRetryCombined=resolve;});
+  await page.route('**/api/v1/art**',async route=>{const u=new URL(route.request().url());const type=u.searchParams.get('type')||'movie';const tmdb=u.searchParams.get('tmdb')||u.searchParams.get('tmdbId')||'';const season=u.searchParams.get('s')||u.searchParams.get('season');const episode=u.searchParams.get('e')||u.searchParams.get('episode');await route.fulfill({json:{ok:true,media:{type,tmdbId:tmdb,...(season?{season:Number(season)}:{}),...(episode?{episode:Number(episode)}:{}),runtime:1}}});});
   await page.route('**/api/v1/playback**',async route=>{
    const group=new URL(route.request().url()).searchParams.get('source');if(!group){combined++;if(mode==='retry-late-api'&&combined>=2)resolveRetryCombined();}
    if(mode==='retry-late-api'&&combined===1&&!group){lateResponseScheduledAt=Date.now();setTimeout(()=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,primary:stream,sources:[stream]})}).catch(()=>{}),25000);return;}

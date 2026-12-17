@@ -100,6 +100,18 @@ async function check(opts) {
   assert.equal(zero.failed, false, 'a not-yet-reported duration is not judged');
 }
 
+// A stream already being watched is never cut by a late judgement: past the
+// opening window the gate settles instead of failing over.
+{
+  const { player, video, state } = makePlayer({ runtime: 120, duration: 1800 });
+  video.currentTime = 30; // duration/runtime landed after the viewer settled in
+  player.confirmLoadedDurationMatchesTitle(video);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(player.failedSourceIds.size, 0, 'a running stream is never cut mid-play');
+  assert.equal(state.failovers, 0, 'no failover past the opening window');
+  assert.equal(player.durationGateSettled, true, 'the gate settles past the opening window');
+}
+
 // The gate never fires without a current source or after teardown.
 {
   const { player, video } = makePlayer({ runtime: 120, duration: 1800 });
