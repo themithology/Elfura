@@ -36,6 +36,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install the provider's pinned external runtime dependency
+        run: npm install --prefix "$RUNNER_TEMP" --no-save --no-package-lock --ignore-scripts crypto-js@4.2.0
       - name: Load reviewed provider as isolated CommonJS
         run: cp candidate/nuvio-in/providers/movieblast.js "$RUNNER_TEMP/movieblast.cjs"
       - name: Probe multilingual ID canaries and media ranges
