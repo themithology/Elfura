@@ -412,3 +412,12 @@ results.push(
   await fanoutYieldMatrix('fanout-healthy-onepiece-21', '21', 'tv', 1, 1, HEALTHY5),
 );
 chunked('FanoutHealthy', results);
+
+// The healthy five returned zero rows for the anime titles — sweep ALL
+// backends for JJK and One Piece before declaring the pool anime-incapable.
+results = [];
+results.push(
+  await fanoutYieldMatrix('fanout-all-jjk-142346', '142346', 'tv', 1, 1),
+  await fanoutYieldMatrix('fanout-all-onepiece-21', '21', 'tv', 1, 1),
+);
+chunked('FanoutAnime', results);
