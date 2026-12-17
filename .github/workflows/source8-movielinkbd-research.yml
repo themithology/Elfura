@@ -1,0 +1,52 @@
+name: Source 8 candidate — MovieLinkBD live probe
+
+# Research only; MovieLinkBD is not registered in production. The provider is
+# fetched from the same pinned MIT-licensed community commit as the other
+# candidate probes. Five low-rate TMDB canaries are traced through ID metadata,
+# exact title/year matching, HLS manifests, measured audio/quality, and a tiny
+# segment range. Output contains no URLs, hosts, headers, or response bodies.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/source8-movielinkbd-research.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source8-movielinkbd-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Shreesh-o/nuvio-in
+          ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+          path: candidate/nuvio-in
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Load reviewed provider as isolated CommonJS
+        run: cp candidate/nuvio-in/providers/movielinkbd.js "$RUNNER_TEMP/movielinkbd.cjs"
+      - name: Probe exact-ID title/TV canaries and HLS/media evidence
+        env:
+          SOURCE8_CANDIDATE: MovieLinkBD
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-movielinkbd-${{ github.run_id }}.json
+        run: node backend/test/source8-play4u-live-probe.mjs "$RUNNER_TEMP/movielinkbd.cjs"
+      - name: Upload sanitized research report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source8-movielinkbd-${{ github.run_id }}
+          path: ${{ runner.temp }}/source8-movielinkbd-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30
