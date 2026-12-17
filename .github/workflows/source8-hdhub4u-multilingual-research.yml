@@ -2,10 +2,11 @@ name: Source 8 candidate — HDHub4u multilingual probe
 
 # Language-first lead selected from the reviewed adapter's explicit 9-language
 # parser (English, Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali, Punjabi,
-# Marathi) and Multi Audio labeling. Research only. Four fixed movie TMDB IDs,
+# Marathi) and Multi Audio labeling. Research only. Six fixed movie TMDB IDs,
 # public HTTPS only, no secrets, 100-request cap, and sanitized language/media
-# evidence. Static lookup currently has a title-search fallback, so this run is
-# only a capability screen, not production qualification.
+# evidence. The adapter expects the host to inject Cheerio globally, which the
+# probe recreates. Static lookup has a title-search fallback, so this is only a
+# capability screen, not production qualification.
 on:
   workflow_dispatch:
   push:
@@ -37,13 +38,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install the provider's expected Cheerio runtime
+        run: npm install --prefix "$RUNNER_TEMP" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2
       - name: Load reviewed provider as isolated CommonJS
-        run: cp candidate/nuvio-in/providers/hdhub4u.js "$RUNNER_TEMP/hdhub4u.cjs"
+        run: |
+          cp candidate/nuvio-in/providers/hdhub4u.js "$RUNNER_TEMP/hdhub4u.cjs"
+          printf '%s\n' 'globalThis.cheerio = require("cheerio");' > "$RUNNER_TEMP/hdhub4u-preload.cjs"
       - name: Probe multilingual movie IDs and inspect media options
         env:
           SOURCE8_CANDIDATE: HDHub4u
           SOURCE8_CANARY_COUNT: '6'
           SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-hdhub4u-${{ github.run_id }}.json
+          NODE_OPTIONS: --require=${{ runner.temp }}/hdhub4u-preload.cjs
         run: node backend/test/source8-multilingual-live-probe.mjs "$RUNNER_TEMP/hdhub4u.cjs"
       - name: Upload sanitized research report
         if: always()
