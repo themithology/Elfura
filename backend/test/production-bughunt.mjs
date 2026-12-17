@@ -13,7 +13,16 @@ const browser=await chromium.launch({executablePath:await chromiumBinary.executa
 const page=await browser.newPage({viewport:{width:393,height:873},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});
 await page.route('**qz.eringosanfract.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
 const consoleLines=[];
-page.on('console',m=>{const t=m.text();if(/failover|duration|unavailable|source/i.test(t))consoleLines.push(t.slice(0,220));});
+const networkFailures=[];
+const keep=(list,value,max=40)=>{list.push(value);if(list.length>max)list.shift();};
+page.on('console',m=>{const t=m.text();if(/failover|duration|unavailable|source/i.test(t))keep(consoleLines,t.slice(0,220));});
+page.on('response',response=>{
+  if(response.status()<400)return;
+  try{const url=new URL(response.url());keep(networkFailures,{status:response.status(),host:url.hostname,path:url.pathname,resourceType:response.request().resourceType()});}catch{}
+});
+page.on('requestfailed',request=>{
+  try{const url=new URL(request.url());keep(networkFailures,{status:0,host:url.hostname,path:url.pathname,error:request.failure()?.errorText??null,resourceType:request.resourceType()});}catch{}
+});
 let injected=false;await page.route('**/assets/embed-*.js',route=>{injected=true;return route.fulfill({status:200,contentType:'application/javascript',body});});
 
 const notice=(title,obj)=>console.log(`::notice title=${title}::${JSON.stringify(obj)}`);
@@ -26,8 +35,8 @@ const attach=()=>page.evaluate(()=>{
   const p=window.__elfura?.player;if(!p)return false;
   if(!window.__hunt){
     window.__hunt={hlsErrors:[],switches:[],waitingTs:[],lastWait:null,waitMs:0};
-    p.on?.('server:switch',(d)=>window.__hunt.switches.push({at:Date.now(),to:d?.targetSourceId||d?.sourceId||null}));
-    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<60)window.__hunt.hlsErrors.push({details:d.details,fatal:!!d.fatal,at:Date.now()});});}};
+    p.on?.('server:switch',(d)=>window.__hunt.switches.push({at:Date.now(),from:p.currentSource?.sourceId||null,to:d?.targetSourceId||d?.sourceId||null,reason:d?.reason||null}));
+    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<60)window.__hunt.hlsErrors.push({details:d.details,type:d.type,fatal:!!d.fatal,status:d.response?.code||d.networkDetails?.status||null,url:d.frag?.url||d.url||null,at:Date.now()});});}};
     hook();window.__hunt.hook=hook;
     p.video.addEventListener('waiting',()=>{window.__hunt.lastWait=Date.now();window.__hunt.waitingTs.push(Date.now());});
     p.video.addEventListener('playing',()=>{if(window.__hunt.lastWait){window.__hunt.waitMs+=Date.now()-window.__hunt.lastWait;window.__hunt.lastWait=null;}});
@@ -49,6 +58,7 @@ const snapshot=()=>page.evaluate(()=>{
     failedSources:[...(p.failedSourceIds||[])],
     deadended:!!p.languageSearchDeadended,
     hlsErrors:(h?.hlsErrors||[]).slice(-6),switches:(h?.switches||[]).length,
+    sourceSwitches:(h?.switches||[]).slice(-8),
     waitMs:h?.waitMs||0,waitingTs:(h?.waitingTs||[]).length,
     buffering:document.querySelector('.elf-shell')?.dataset.buffering||'false',
   };
@@ -120,7 +130,7 @@ try{
         switchLanded:switched,before:{failed:before.failedSources.length,source:before.source,time:before.time},
         after:{failed:last.failedSources.length,source:last.source,time:last.time,unavailable:last.unavailable,deadended:last.deadended,
           hlsErrors:last.hlsErrors,switches:last.switches},
-        console:consoleLines.slice(-8)};
+        console:consoleLines.slice(-8),networkFailures:networkFailures.slice(-12)};
       notice('BughuntP2',result);
       if(last.unavailable==='true')exitCode=1;
       if(last.time<=before.time)exitCode=1;
@@ -151,7 +161,7 @@ try{
       notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,
         waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction:buf.polls?+(buf.true/buf.polls).toFixed(2):0,
         bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
-        maxBitrate:target.maxBitrate,console:consoleLines.slice(-6)});
+        maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches,networkFailures:networkFailures.slice(-16),console:consoleLines.slice(-6)});
     }
   }
 }catch(e){
