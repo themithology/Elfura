@@ -80,3 +80,22 @@ verification matrix, env flags, source notice, and shipped code. No unqualified
 substitute has been added. “No rate limiting” cannot be established by a few fast
 requests; candidate qualification now requires spaced repeated checks, recording
 429/403/5xx, and a later repeat round in GitHub Actions.
+
+### Current community-candidate evidence (research only)
+
+- **Play4u** (pinned `nuvio-in` revision `2d46b20a7cf2b2d47232b133b4f5c8119598a14c`, Actions run `50086216370`): the first run failure was the `.js`/ESM scope mismatch; loading a `.cjs` copy corrected it. The provider then returned **0 streams for all five canaries** (9 HTTP 200 / 1 HTTP 404 in its class; no manifest evidence). Not qualified.
+- **Bingr** (run `50086642352`): returned streams for 4/5 canaries, and 4 HLS manifests yielded a 1,024-byte range read; measured 2160p / 29.0 Mbps peak and two manifest audio languages (`en`, `hi`) on two movie samples. But only 2/5 canaries had any streams, there were **25 HTTP 403s / 57 requests**, and the evidence did not show ≥5 tracks across ≥3 languages, ≥90% advertised-option byte yield, browser playback, or multi-round reliability. Interesting quality ceiling, but **fails the current qualification bar**; keep Source 8 vacant.
+- **MovieLinkBD** (run `50087048712`): five metadata calls returned 200, but all five resolutions took ~9.6–9.8 s and produced zero streams; four network errors, no HLS or media bytes. Not qualified.
+
+### Delayed “Preparing your stream” report — investigation status
+
+No one-hour timer/deadline was found in the initial playback path. Relevant
+configured lifetimes are a 2-hour playback token and 4-hour relay ticket; the
+startup UI has a 120-second absolute cap, and startup/source watchdogs should
+fail over or surface an unavailable state rather than leave that label forever.
+The label is set when a source switch begins, so a stuck label alone does not
+identify whether resolution, source loading, or media readiness stalled. No
+incident trace or deterministic reproduction has been obtained yet; do not treat
+this as fixed. Next useful evidence is a sanitized client event trace for the
+failure (`sourceChange`, `playing/loadeddata`, `waiting`, engine errors, elapsed
+time, and API status), plus the embed page's load age and browser/app version.
