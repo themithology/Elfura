@@ -33,7 +33,7 @@ try {
   await page.route('**/api/v1/playback**',async route=>{
     const url=new URL(route.request().url());
     const season=Number(url.searchParams.get('s')||1), episode=Number(url.searchParams.get('e')||1);
-    playbackRequests.push({season,episode,anilistEpisode:url.searchParams.get('anilistEpisode'),source:url.searchParams.get('source')});
+    playbackRequests.push({season,episode,anilistEpisode:url.searchParams.get('anilistEpisode'),lang:url.searchParams.get('lang'),source:url.searchParams.get('source')});
     if(season===1 && episode===3) await sleep(900); // late prewarm, for race regression
     const source=(i)=>({id:`source-${i}:${season}:${episode}`,sourceId:`source-${i}`,label:`Source ${i}`,type:'hls',url:`/fixture/s${season}e${episode}/source${i}/movie.m3u8`,quality:'auto',fingerprint:`s${season}e${episode}-${i}`,audioLang:i===3?'en':'hi',availableAudioLangs:[i===3?'en':'hi'],audioTracks:[],subtitles:[]});
     const sources=[source(1),source(2),source(3)];
@@ -84,6 +84,8 @@ try {
   assert.equal(await page.evaluate(()=>window.playerMessages.filter(m=>m.name==='episodeChange').length),1,'same episode must not report a change');
   await frame.evaluate(()=>window.__elfura.player.setAudio('en'));
   await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.audioLang==='en'&&p.video.readyState>=2&&p.video.currentTime>=13},null,{timeout:30000});
+  const selectedAudio=await frame.evaluate(()=>({desired:window.__elfura.player.desiredAudioLang,current:window.__elfura.player.currentSource?.audioLang,urlLang:new URLSearchParams(location.search).get('lang')}));
+  assert.equal(selectedAudio.desired,'en','manual audio selection must replace the URL-only language preference in player state');
   // Start a slow prewarm for episode 3, then immediately choose episode 4.
   // A late response from episode 2 must not re-populate old prewarmed state.
   step='episode selector and stale prewarm';
@@ -96,7 +98,7 @@ try {
   await frame.locator('.elf-ep-wheel-item[data-ep="4"]').click({force:true});
   await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.episode===4&&p.currentSource?.url.includes('/s1e4/')&&p.video.readyState>=2},null,{timeout:30000});
   await frame.waitForTimeout(1100);
-  const fourth=await frame.evaluate(()=>({time:window.__elfura.player.video.currentTime,pre:window.__elfura.player.prewarmedNext?.episode,search:location.search,lang:window.__elfura.player.currentSource?.audioLang}));
+  const fourth=await frame.evaluate(()=>({time:window.__elfura.player.video.currentTime,pre:window.__elfura.player.prewarmedNext?.episode,search:location.search,lang:window.__elfura.player.currentSource?.audioLang,desired:window.__elfura.player.desiredAudioLang}));
   assert(fourth.time<5,`selected episode inherited time: ${JSON.stringify(fourth)}`);
   assert.equal(fourth.lang,'en','last selected language must beat the original embed language');
   assert.notEqual(fourth.pre,3,'stale prewarm must not win after navigation');
