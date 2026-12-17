@@ -6,17 +6,6 @@ const REF_ONLINE = 'https://embed.theogpiratebot.online/';
 const REF_TO = 'https://embed.theogpiratebot.to/';
 
 const probes = [
-  // source-6 VidSync: current adapter paths and plausible rotations
-  { name: 'vidsync-v5-movie-dune', url: 'https://r2.vidsync.pro/v5/movie/693134/1_1.json', headers: { 'User-Agent': UA, Referer: REF_ONLINE } },
-  { name: 'vidsync-v5-movie-noref', url: 'https://r2.vidsync.pro/v5/movie/693134/1_1.json', headers: { 'User-Agent': UA } },
-  { name: 'vidsync-v5-movie-ref-to', url: 'https://r2.vidsync.pro/v5/movie/693134/1_1.json', headers: { 'User-Agent': UA, Referer: REF_TO } },
-  { name: 'vidsync-v5-tv-119051', url: 'https://r2.vidsync.pro/v5/tv/119051/1_1.json', headers: { 'User-Agent': UA, Referer: REF_ONLINE } },
-  { name: 'vidsync-v5-anime-21', url: 'https://r2.vidsync.pro/v5/anime/21/1_1.json', headers: { 'User-Agent': UA, Referer: REF_ONLINE } },
-  { name: 'vidsync-v4-movie', url: 'https://r2.vidsync.pro/v4/movie/693134/1_1.json', headers: { 'User-Agent': UA, Referer: REF_ONLINE } },
-  { name: 'vidsync-v6-movie', url: 'https://r2.vidsync.pro/v6/movie/693134/1_1.json', headers: { 'User-Agent': UA, Referer: REF_ONLINE } },
-  { name: 'vidsync-r2-root', url: 'https://r2.vidsync.pro/', headers: { 'User-Agent': UA } },
-  { name: 'vidsync-site-root', url: 'https://vidsync.xyz/', headers: { 'User-Agent': UA } },
-  { name: 'vidsync-site-v5-movie', url: 'https://vidsync.xyz/v5/movie/693134/1_1.json', headers: { 'User-Agent': UA, Referer: REF_ONLINE } },
   // source-4 Vidly: failing titles vs a control title
   { name: 'vidly-fightclub-550', url: 'https://vidly.pro/watch/movie/550', headers: { 'User-Agent': UA, Accept: 'text/html' } },
   { name: 'vidly-got-1399', url: 'https://vidly.pro/watch/tv/1399/1/1', headers: { 'User-Agent': UA, Accept: 'text/html' } },
@@ -45,15 +34,104 @@ async function vidlyHostScan(name, url) {
   }
 }
 
-// VidSync domains went NXDOMAIN — cheap rotation guesses while the provider
-// prepares their announcement.
-const vidsyncDomainGuesses = ['vidsync.app', 'vidsync.tv', 'vidsync.net', 'vidsync.to', 'vidsync.io', 'www.vidsync.xyz', 'r2.vidsync.app'];
-
 let results = [];
-for (const d of vidsyncDomainGuesses) {
-  probes.push({ name: `vidsync-guess-${d}`, url: `https://${d}/`, headers: { 'User-Agent': UA } });
-}
 const UA_R = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
+
+/**
+ * Source-6 replacement bench: the per-backend yield matrix over source-1's own
+ * fan-out pool (`/api/providers` → `/api/provider?provider=…&id=…`). ID-solid
+ * by construction (TMDB id only, no title search). Per backend, per title:
+ * row count, latency, quality/language labels parsed from the provider's own
+ * `quality` field, then a ranged probe of the first manifest plus — when it
+ * answers — an audio-group census from the master playlist. This is the data
+ * that decides which backend (if any) earns the source-6 slot.
+ */
+async function fanoutYieldMatrix(name, tmdbId, type, season, episode) {
+  const REF = 'https://www.rivestream.app/';
+  const apiBase = 'https://scrapper.rivestream.app';
+  const bucket = String(Math.floor(Date.now() / 3000000));
+  const out = { name, results: [] };
+  let providers = [];
+  try {
+    const r = await fetch(`${apiBase}/api/providers`, {
+      headers: { 'User-Agent': UA_R, Referer: REF, Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    const j = await r.json().catch(() => null);
+    providers = (Array.isArray(j) ? j : (j && Array.isArray(j.data) ? j.data : []))
+      .map(String).filter((s) => /^[a-z0-9][a-z0-9_-]{0,39}$/i.test(s));
+    out.discovery = { status: r.status, n: providers.length };
+  } catch (e) {
+    out.discovery = { error: String(e?.cause?.code || e?.name || e).slice(0, 30) };
+  }
+  for (const p of providers.slice(0, 30)) {
+    const t0 = Date.now();
+    const url = `${apiBase}/api/provider?provider=${encodeURIComponent(p)}&id=${encodeURIComponent(tmdbId)}` +
+      (type === 'tv' ? `&season=${season}&episode=${episode}` : '') + `&cb=${bucket}`;
+    try {
+      const r = await fetch(url, {
+        headers: { 'User-Agent': UA_R, Referer: REF, Accept: 'application/json' },
+        signal: AbortSignal.timeout(8000),
+      });
+      const text = await r.text();
+      let rows = [];
+      try {
+        const j = JSON.parse(text);
+        if (Array.isArray(j)) rows = j;
+        else if (j && Array.isArray(j.data)) rows = j.data;
+        else if (j && j.data && Array.isArray(j.data.sources)) rows = j.data.sources;
+      } catch {}
+      const ms = Date.now() - t0;
+      if (!rows.length) {
+        out.results.push({ p, status: r.status, ms, rows: 0 });
+        continue;
+      }
+      const labels = rows.map((s) => String(s.quality || ''));
+      const langs = [...new Set(labels.map((l) => l.split('|')[1]?.trim()).filter(Boolean))];
+      const quals = [...new Set(labels.map((l) => l.split('|')[0]?.trim()).filter(Boolean))];
+      const row = { p, status: r.status, ms, rows: rows.length, quals: quals.slice(0, 8), langs: langs.slice(0, 8) };
+      const first = rows.find((s) => typeof s.url === 'string' && s.url.startsWith('https://'));
+      if (first) {
+        try {
+          const pr = await fetch(first.url, {
+            headers: { 'User-Agent': UA_R, Referer: REF, Range: 'bytes=0-65535' },
+            signal: AbortSignal.timeout(8000),
+          });
+          const body = await pr.text().catch(() => '');
+          row.probe = `${pr.status}:${(pr.headers.get('content-type') || '').split(';')[0]}`;
+          if (pr.ok && /#EXTM3U/.test(body)) {
+            const audioLines = body.split('\n').filter((l) => l.startsWith('#EXT-X-MEDIA:') && /TYPE=AUDIO/.test(l));
+            row.audioTracks = audioLines.length;
+            row.audioLangs = [...new Set(audioLines.map((l) => l.match(/LANGUAGE="([^"]+)"/)?.[1]).filter(Boolean))].slice(0, 8);
+            const variants = body.split('\n').filter((l) => l && !l.startsWith('#') && /\.m3u8/i.test(l));
+            row.variants = variants.length;
+          } else if (pr.ok) {
+            const seg = body.split('\n').find((l) => l && !l.startsWith('#') && /^https?:\/\//.test(l));
+            if (seg) {
+              const vr = await fetch(seg, {
+                headers: { 'User-Agent': UA_R, Referer: REF, Range: 'bytes=0-65535' },
+                signal: AbortSignal.timeout(8000),
+              });
+              const vbody = await vr.text().catch(() => '');
+              const audioLines = vbody.split('\n').filter((l) => l.startsWith('#EXT-X-MEDIA:') && /TYPE=AUDIO/.test(l));
+              if (audioLines.length) {
+                row.audioTracks = audioLines.length;
+                row.audioLangs = [...new Set(audioLines.map((l) => l.match(/LANGUAGE="([^"]+)"/)?.[1]).filter(Boolean))].slice(0, 8);
+              }
+              row.probe += ` -> ${vr.status}`;
+            }
+          }
+        } catch (e) {
+          row.probe = `ERR:${String(e?.cause?.code || e?.name || e).slice(0, 20)}`;
+        }
+      }
+      out.results.push(row);
+    } catch (e) {
+      out.results.push({ p, error: String(e?.cause?.code || e?.name || e).slice(0, 24), ms: Date.now() - t0 });
+    }
+  }
+  return out;
+}
 
 /**
  * Full URL census of a Vidly watch page — what the adapter's extraction could
@@ -309,3 +387,11 @@ results.push(
   await vidlyMediaChain('vidly-chain-got', 'https://vidly.pro/watch/tv/1399/1/1'),
 );
 chunked('SourceOutageDeep', results);
+
+// Source-6 replacement bench: fan-out backend yield matrix (ID-solid).
+results = [];
+results.push(
+  await fanoutYieldMatrix('fanout-movie-550', '550', 'movie'),
+  await fanoutYieldMatrix('fanout-anime-tv-119051', '119051', 'tv', 1, 1),
+);
+chunked('FanoutMatrix', results);
