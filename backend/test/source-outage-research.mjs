@@ -408,17 +408,19 @@ const HEALTHY5 = ['astron', 'asiacloud', 'fortress', 'primetime', 'primevids'];
 results = [];
 results.push(
   await fanoutYieldMatrix('fanout-healthy-dune-693134', '693134', 'movie', undefined, undefined, HEALTHY5),
-  await fanoutYieldMatrix('fanout-healthy-jjk-142346', '142346', 'tv', 1, 1, HEALTHY5),
-  await fanoutYieldMatrix('fanout-healthy-onepiece-21', '21', 'tv', 1, 1, HEALTHY5),
+  await fanoutYieldMatrix('fanout-healthy-jjk-e1', 'tmdb:95479|anilist:113415', 'tv', 1, 1, HEALTHY5),
+  await fanoutYieldMatrix('fanout-healthy-onepiece-e10', 'tmdb:37854|anilist:21', 'tv', 1, 10, HEALTHY5),
 );
 chunked('FanoutHealthy', results);
 
-// The healthy five returned zero rows for the anime titles — sweep ALL
-// backends for JJK and One Piece before declaring the pool anime-incapable.
+// The bare-id anime probes returned rows0 everywhere: the API resolves anime
+// under the COMPOSITE id our backend builds (index.ts:758:
+// `tmdb:<id>|anilist:<id>`). Probe with that — including the failing OP E10 —
+// across ALL backends to find every row-bearer for a pool expansion.
 results = [];
 results.push(
-  await fanoutYieldMatrix('fanout-all-jjk-142346', '142346', 'tv', 1, 1),
-  await fanoutYieldMatrix('fanout-all-onepiece-21', '21', 'tv', 1, 1),
+  await fanoutYieldMatrix('fanout-all-jjk-e1', 'tmdb:95479|anilist:113415', 'tv', 1, 1),
+  await fanoutYieldMatrix('fanout-all-onepiece-e10', 'tmdb:37854|anilist:21', 'tv', 1, 10),
 );
 chunked('FanoutAnime', results);
 

@@ -41,6 +41,12 @@ jobs:
             episode: '1'
             title: 'Fight Club'
             sources: 'source-1,source-4,combined'
+            # source-4 (vidly) declares a 20s discovery window; the default
+            # 5000/9000 budgets were killing the adapter mid-page on 6.5-7.5s
+            # pages (and instantly while the origin hangs).
+            resolveBudget: '20000'
+            resolveTimeout: '20500'
+            maxResolve: '21000'
           - name: game-of-thrones-s1e1-source-1-4-and-combined
             type: tv
             tmdb: '1399'
@@ -48,6 +54,9 @@ jobs:
             episode: '1'
             title: 'Game of Thrones S1E1'
             sources: 'source-1,source-4,combined'
+            resolveBudget: '20000'
+            resolveTimeout: '20500'
+            maxResolve: '21000'
           # Nxsha queries every dynamically advertised lane in parallel. Give
           # this explicit matrix case its declared 12s discovery window; all
           # other matrix cases keep the default 9s ceiling.
