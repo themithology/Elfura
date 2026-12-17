@@ -1,0 +1,54 @@
+name: Source 8 candidate — MovieBlast multilingual live probe
+
+# Fresh multilingual candidate: the pinned adapter exposes per-stream language
+# labels. This research-only probe measures those labels and bounded direct/HLS
+# media bytes; it is not production-eligible unless the independent title-search
+# path can be eliminated. Four fixed TMDB-ID canaries, no secrets, public HTTPS
+# only, and a 100-request cap; reports contain no URLs or bodies.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/source8-movieblast-research.yml'
+      - 'backend/test/source8-multilingual-live-probe.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source8-movieblast-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Shreesh-o/nuvio-in
+          ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+          path: candidate/nuvio-in
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Load reviewed provider as isolated CommonJS
+        run: cp candidate/nuvio-in/providers/movieblast.js "$RUNNER_TEMP/movieblast.cjs"
+      - name: Probe multilingual ID canaries and media ranges
+        env:
+          SOURCE8_CANDIDATE: MovieBlast
+          SOURCE8_CANARY_COUNT: '4'
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-movieblast-${{ github.run_id }}.json
+        run: node backend/test/source8-multilingual-live-probe.mjs "$RUNNER_TEMP/movieblast.cjs"
+      - name: Upload sanitized research report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source8-movieblast-${{ github.run_id }}
+          path: ${{ runner.temp }}/source8-movieblast-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30
