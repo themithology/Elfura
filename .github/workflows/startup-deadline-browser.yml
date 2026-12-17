@@ -2,6 +2,8 @@
 # id; backend/test/startup-deadline-browser.mjs stubs /api/v1/art with a
 # matching runtime so the duration gate does not (correctly) reject the
 # fixture as wrong content in CI, where TMDB is reachable via the fallback key.
+# Tests that must not depend on TMDB at all set process.env.TMDB_DISABLE_FALLBACK
+# (resolveTmdbEndpoints reads process.env directly, not the config).
 name: Startup deadline browser regression
 on:
   push:

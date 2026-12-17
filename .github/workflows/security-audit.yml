@@ -90,7 +90,8 @@ jobs:
           # the built-in fallback key, so fixture titles with numeric TMDB ids
           # resolve to real runtimes here while sandboxes cannot. Tests whose
           # synthetic streams intentionally disagree with any real runtime must
-          # set TMDB_DISABLE_FALLBACK (see wave-http-pressure.mjs), or the
+          # set process.env.TMDB_DISABLE_FALLBACK (see wave-http-pressure.mjs —
+          # resolveTmdbEndpoints reads process.env, not the config), or the
           # duration gate will — correctly — reject their fixture lanes.
           failed=0
           while IFS= read -r cmd; do
