@@ -188,13 +188,13 @@ async function inspectStream(stream) {
   try { manifestUrl = new URL(stream.url); } catch { return { ...result, invalidUrl: true }; }
   if (manifestUrl.searchParams.has('type')) manifestUrl.searchParams.set('type', '.m3u8');
   const headers = { ...(stream.headers || {}), Range: 'bytes=0-65535' };
-  let response, text;
+  let response, text, sampled;
   try {
     response = await globalThis.fetch(manifestUrl.href, { headers });
     result.manifestStatus = response.status;
     const contentType = String(response.headers.get('content-type') || '').split(';', 1)[0].trim().toLowerCase().slice(0, 80);
     const contentRange = response.headers.get('content-range') || '';
-    const sampled = await readLimitedBytes(response);
+    sampled = await readLimitedBytes(response);
     text = new TextDecoder().decode(sampled);
     result.directMediaType = contentType;
     result.directMediaRange = response.status === 206 && /^bytes\s+0-/i.test(contentRange);
