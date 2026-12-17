@@ -777,9 +777,9 @@ export class ElfuraPlayer {
   bridge!: PostMessageBridge;
 
   private fatalCount = 0;
-  /** Repeated HTTP access/rate-limit failures on the active HLS lane are a
-   * source-health signal even when hls.js marks each retry non-fatal. */
-  private recentHlsHttpFailures: number[] = [];
+  /** Repeated HTTP or playlist/fragment request failures on the active HLS
+   * lane are source-health signals even when hls.js marks retries non-fatal. */
+  private recentHlsRequestFailures: number[] = [];
   private engineLoadSeq = 0;
   /** Set when a language search dead-ends (nothing verified, and restoring a
    * fallback does not prove the requested language either). Without this,
@@ -5835,7 +5835,7 @@ export class ElfuraPlayer {
     }
 
     let startupFragErrors = 0;
-    this.recentHlsHttpFailures = [];
+    this.recentHlsRequestFailures = [];
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
       // Guard against HEVC-only levels on MSE engines without hardware HEVC support
       const hasPlayableCodec =
@@ -5934,7 +5934,7 @@ export class ElfuraPlayer {
       startupFragErrors = 0;
       // A successful media fragment proves the lane recovered; do not carry an
       // old burst of 403/429 responses into a later unrelated request.
-      this.recentHlsHttpFailures = [];
+      this.recentHlsRequestFailures = [];
     });
 
     // The truth behind "Auto": what ABR is really serving right now.
@@ -5971,8 +5971,8 @@ export class ElfuraPlayer {
 
       const responseCode = Number(data.response?.code ?? data.networkDetails?.status);
       if (!data.fatal && this.hasStartedPlayback && !this.activeProbe &&
-          this.shouldFailoverRepeatedHlsHttpFailure(responseCode)) {
-        this.recentHlsHttpFailures = [];
+          this.shouldFailoverRepeatedHlsRequestFailure(details, responseCode)) {
+        this.recentHlsRequestFailures = [];
         this.handleFatal(data.type, true);
         return;
       }
@@ -6400,15 +6400,17 @@ export class ElfuraPlayer {
     }
   }
 
-  private shouldFailoverRepeatedHlsHttpFailure(status: number, now = Date.now()): boolean {
-    // Authentication/permission, rate-limit and upstream server failures do not
-    // become recoverable merely because hls.js labels an individual retry
-    // non-fatal. Require a short burst of three such failures before leaving a
-    // source, and let any successfully loaded media fragment reset the window.
-    if (!(status === 401 || status === 403 || status === 429 || (status >= 500 && status <= 599))) return false;
-    this.recentHlsHttpFailures = this.recentHlsHttpFailures.filter(at => now - at <= 20_000);
-    this.recentHlsHttpFailures.push(now);
-    return this.recentHlsHttpFailures.length >= 3;
+  private shouldFailoverRepeatedHlsRequestFailure(details: string, status: number, now = Date.now()): boolean {
+    // Authentication/permission, rate-limit, upstream server and repeated
+    // playlist/fragment timeouts do not become healthy merely because hls.js
+    // labels each retry non-fatal. Ignore buffer/decoder and aborted-switch
+    // events; only count actual media request failures.
+    const requestFailure = /^(?:frag|level|audioTrack|key)Load(?:Error|TimeOut)$/i.test(details);
+    const httpFailure = status === 401 || status === 403 || status === 429 || (status >= 500 && status <= 599);
+    if (!requestFailure && !httpFailure) return false;
+    this.recentHlsRequestFailures = this.recentHlsRequestFailures.filter(at => now - at <= 20_000);
+    this.recentHlsRequestFailures.push(now);
+    return this.recentHlsRequestFailures.length >= 3;
   }
 
   private handleFatal(type: string, immediateFailover = false): void {
