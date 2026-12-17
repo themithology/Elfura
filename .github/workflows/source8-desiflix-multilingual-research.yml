@@ -28,17 +28,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: SA7ANI/cb-providers
-          ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
-          path: candidate/cb-providers
-          persist-credentials: false
+      - name: Fetch pinned provider source without submodule checkout
+        run: |
+          mkdir -p "$RUNNER_TEMP/cb-providers"
+          curl -fsSL --retry 2 'https://codeload.github.com/SA7ANI/cb-providers/tar.gz/0d196491036f51c5246185c37fc1a0c76bb1c9e1' \
+            | tar -xz -C "$RUNNER_TEMP/cb-providers" --strip-components=1
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Load reviewed provider as isolated CommonJS
-        run: cp candidate/cb-providers/providers/desiflix.js "$RUNNER_TEMP/desiflix.cjs"
+        run: cp "$RUNNER_TEMP/cb-providers/providers/desiflix.js" "$RUNNER_TEMP/desiflix.cjs"
       - name: Probe multilingual movie IDs and inspect real media
         env:
           SOURCE8_CANDIDATE: DesiFlix
