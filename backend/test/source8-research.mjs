@@ -67,6 +67,9 @@ const CANDIDATES = [
   {
     id: 'movy-direct',
     root: 'https://api.wecollege.net/seed?mediaId=550',
+    // Media URLs hotlink-protect: manifest/segment probes must carry the
+    // movy Referer (round5's bare-UA sniffs got403 html on every URL).
+    mediaHeaders: { Referer: 'https://www.movy.sx/', Origin: 'https://www.movy.sx' },
     // Full movy.sx direct protocol (kari internal/provider/movysx, ported):
     //   GET /seed?mediaId={tmdb} -> {seed}
     //   GET /{city}/sources?title&mediaType&year&tmdbId&imdbId&episodeId
@@ -135,17 +138,32 @@ const CANDIDATES = [
       // --- seed: ONE shared seed for the whole matrix. The cipher binds
       // seed+tmdbId at decrypt time, so a single issued seed encrypts every
       // id's payload; per-id seeding tripped the endpoint's429 in round4. ---
-      let seed = globalThis.__movySeed;
-      if (!seed) {
-        const seedRes = await fetch(`${BASE}/seed?mediaId=${c.id}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
-        if (!seedRes || !seedRes.ok) {
-          return { status: seedRes ? seedRes.status : 0, ms: Date.now() - t0, error: `seed${seedRes ? ':' + seedRes.status : ''}` };
-        }
-        const seedJson = await seedRes.json().catch(() => null);
-        seed = seedJson && seedJson.seed;
-        if (!seed) return { status: seedRes.status, ms: Date.now() - t0, error: 'seed-payload' };
-        globalThis.__movySeed = seed;
-      }
+      // Single-flight: six canaries raced /seed in round5 and tripped429.
+      const fetchSeed = async (force) => {
+        if (!force && globalThis.__movySeed) return globalThis.__movySeed;
+        if (globalThis.__movySeedInflight && !force) return globalThis.__movySeedInflight;
+        const job = (async () => {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            if (attempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+            const seedRes = await fetch(`${BASE}/seed?mediaId=${c.id}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
+            if (!seedRes) continue;
+            if (seedRes.status === 429) continue;
+            if (!seedRes.ok) continue;
+            const seedJson = await seedRes.json().catch(() => null);
+            if (seedJson && seedJson.seed) {
+              globalThis.__movySeed = seedJson.seed;
+              return seedJson.seed;
+            }
+          }
+          return null;
+        })();
+        globalThis.__movySeedInflight = job;
+        const out = await job;
+        globalThis.__movySeedInflight = null;
+        return out;
+      };
+      let seed = await fetchSeed(false);
+      if (!seed) return { status: 0, ms: Date.now() - t0, error: 'seed-exhausted' };
 
       // --- fan out all city shards, decrypt, merge ---
       const params = new URLSearchParams({
@@ -157,34 +175,54 @@ const CANDIDATES = [
         episodeId: String(Math.max(c.e || 1, 1)),
         seasonId: String(Math.max(c.s || 1, 1)),
         enc: '2',
-        seed,
       });
       let shardOk = 0, shardFail = 0, decryptFail = 0;
       const merged = new Map(); // url -> {url, quality}
       const audioHits = new Set();
       const shardCodes = {};
-      await Promise.all(SHARDS.map(async (city) => {
-        const r = await fetch(`${BASE}/${city}/sources?${params}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
-        if (!r) { shardFail++; return; }
-        if (r.status === 401) { shardCodes[city] = 401; shardFail++; return; } // seed rejected: round5 records, per-id refresh is the adapter's job
-        if (!r.ok) { shardCodes[city] = r.status; shardFail++; return; }
-        const body = (await r.text()).trim();
-        let plain;
-        try { plain = decryptPayload(body, seed, Number(c.id)); }
-        catch (e) { decryptFail++; shardCodes[city] = 'dec'; return; }
-        shardOk++;
-        try {
-          const payload = JSON.parse(plain);
-          for (const src of payload.sources || []) {
-            const u = src.url || src.file;
-            if (u) merged.set(u, { url: u, quality: src.quality || '' });
-          }
-          // audio/dub rows may arrive as labelled sources or a separate array
-          const blob = JSON.stringify(payload);
-          for (const m of blob.matchAll(/"label"\s*:\s*"([^"]{2,30})"/g)) audioHits.add(m[1]);
-          for (const m of blob.matchAll(/\b(Hindi|Tamil|Telugu|Malayalam|Kannada|English|Japanese|Spanish|French|Dual[- ]Audio|Multi[- ]Audio)\b/gi)) audioHits.add(m[1]);
-        } catch { /* non-json plaintext */ }
-      }));
+      const fanout = async (useSeed) => {
+        let ok = 0, unauthorized = 0;
+        const codes = {};
+        const hits = merged;
+        await Promise.all(SHARDS.map(async (city) => {
+          const u = new URL(`${BASE}/${city}/sources`);
+          for (const [k, v] of params.entries()) u.searchParams.set(k, v);
+          u.searchParams.set('seed', useSeed);
+          const r = await fetch(u.href, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
+          if (!r) { codes[city] = 'net'; return; }
+          if (r.status === 401) { codes[city] = 401; unauthorized++; return; }
+          if (!r.ok) { codes[city] = r.status; return; }
+          const body = (await r.text()).trim();
+          let plain;
+          try { plain = decryptPayload(body, useSeed, Number(c.id)); }
+          catch (e) { decryptFail++; codes[city] = 'dec'; return; }
+          ok++;
+          try {
+            const payload = JSON.parse(plain);
+            for (const src of payload.sources || []) {
+              const uu = src.url || src.file;
+              if (uu) hits.set(uu, { url: uu, quality: src.quality || '' });
+            }
+            const blob = JSON.stringify(payload);
+            for (const m of blob.matchAll(/"label"\s*:\s*"([^"]{2,30})"/g)) audioHits.add(m[1]);
+            for (const m of blob.matchAll(/\b(Hindi|Tamil|Telugu|Malayalam|Kannada|English|Japanese|Spanish|French|Dual[- ]Audio|Multi[- ]Audio)\b/gi)) audioHits.add(m[1]);
+          } catch { /* non-json plaintext */ }
+        }));
+        return { ok, unauthorized, codes };
+      };
+      let fr = await fetchSeed(false) === seed ? await fanout(seed) : await fanout(seed);
+      // Seed TTL is ~30s (kari seedTTLMS): if the matrix got ahead of it the
+      // shards answer401 — refresh once and retry, exactly like kari.
+      if (!fr.ok && fr.unauthorized >= 4) {
+        const fresh = await fetchSeed(true);
+        if (fresh && fresh !== seed) {
+          seed = fresh;
+          fr = await fanout(seed);
+        }
+      }
+      shardOk = fr.ok;
+      shardFail = SHARDS.length - fr.ok;
+      Object.assign(shardCodes, fr.codes);
 
       const sources = [...merged.values()];
       const text = JSON.stringify({
@@ -332,7 +370,7 @@ for (const cand of CANDIDATES) {
         row.urls = media.length;
         for (const mu of media) {
           const isMp4 = /\.mp4(\?|$)/i.test(mu);
-          const sn = await grab(mu, { range: true });
+          const sn = await grab(mu, { range: true, extra: cand.mediaHeaders || {} });
           tally(cand.id, sn.ms, sn.status);
           if (isMp4) {
             row.manifests.push({ kind: 'mp4', status: sn.status, ct: sn.ct.slice(0, 30) });
