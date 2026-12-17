@@ -46,7 +46,7 @@ const UA_R = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTM
  * answers — an audio-group census from the master playlist. This is the data
  * that decides which backend (if any) earns the source-6 slot.
  */
-async function fanoutYieldMatrix(name, tmdbId, type, season, episode) {
+async function fanoutYieldMatrix(name, tmdbId, type, season, episode, only) {
   const REF = 'https://www.rivestream.app/';
   const apiBase = 'https://scrapper.rivestream.app';
   const bucket = String(Math.floor(Date.now() / 3000000));
@@ -64,6 +64,7 @@ async function fanoutYieldMatrix(name, tmdbId, type, season, episode) {
   } catch (e) {
     out.discovery = { error: String(e?.cause?.code || e?.name || e).slice(0, 30) };
   }
+  if (Array.isArray(only) && only.length) providers = providers.filter((p) => only.includes(p));
   for (const p of providers.slice(0, 30)) {
     const t0 = Date.now();
     const url = `${apiBase}/api/provider?provider=${encodeURIComponent(p)}&id=${encodeURIComponent(tmdbId)}` +
@@ -93,6 +94,7 @@ async function fanoutYieldMatrix(name, tmdbId, type, season, episode) {
       const first = rows.find((s) => typeof s.url === 'string' && s.url.startsWith('https://'));
       if (first) {
         try {
+          row.host = new URL(first.url).host;
           const pr = await fetch(first.url, {
             headers: { 'User-Agent': UA_R, Referer: REF, Range: 'bytes=0-65535' },
             signal: AbortSignal.timeout(8000),
@@ -105,6 +107,9 @@ async function fanoutYieldMatrix(name, tmdbId, type, season, episode) {
             row.audioLangs = [...new Set(audioLines.map((l) => l.match(/LANGUAGE="([^"]+)"/)?.[1]).filter(Boolean))].slice(0, 8);
             const variants = body.split('\n').filter((l) => l && !l.startsWith('#') && /\.m3u8/i.test(l));
             row.variants = variants.length;
+            row.childHosts = [...new Set(variants.map((v) => { try { return new URL(v, first.url).host; } catch { return '?'; } }))].slice(0, 4);
+            const segLines = body.split('\n').filter((l) => l && !l.startsWith('#') && /\.(ts|m4s|mp4)(\?|$)/i.test(l));
+            row.segHosts = [...new Set(segLines.map((v) => { try { return new URL(v, first.url).host; } catch { return '?'; } }))].slice(0, 4);
           } else if (pr.ok) {
             const seg = body.split('\n').find((l) => l && !l.startsWith('#') && /^https?:\/\//.test(l));
             if (seg) {
@@ -395,3 +400,15 @@ results.push(
   await fanoutYieldMatrix('fanout-anime-tv-119051', '119051', 'tv', 1, 1),
 );
 chunked('FanoutMatrix', results);
+
+// Healthy-subset coverage of the exact titles the source-6 verify matrix
+// requires (Dune movie, JJK S1E1, One Piece S1E1) — promotion is conditional
+// on these having rows.
+const HEALTHY5 = ['astron', 'asiacloud', 'fortress', 'primetime', 'primevids'];
+results = [];
+results.push(
+  await fanoutYieldMatrix('fanout-healthy-dune-693134', '693134', 'movie', undefined, undefined, HEALTHY5),
+  await fanoutYieldMatrix('fanout-healthy-jjk-142346', '142346', 'tv', 1, 1, HEALTHY5),
+  await fanoutYieldMatrix('fanout-healthy-onepiece-21', '21', 'tv', 1, 1, HEALTHY5),
+);
+chunked('FanoutHealthy', results);
