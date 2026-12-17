@@ -1,29 +1,26 @@
 name: Release asset upload (zip → pterodactyl release)
 # The Arena sandbox currently cannot reach uploads.github.com, so the
-# deployment zip is built and attached from GitHub's own runners. The zip is
-# produced from the release tag's tree with the same scripts the sandbox ran
-# (build + smoke gate), then uploaded with --clobber (idempotent).
+# committed deployment zip is attached from GitHub's own runners. The zip in
+# the repository IS the shipped artifact (same convention as previous
+# releases); the runner only re-runs the smoke gate and uploads it verbatim.
 on:
   push:
-    paths: [.github/workflows/release-asset.yml]
+    paths: [.github/workflows/release-asset.yml, elfura-pterodactyl.zip]
   workflow_dispatch:
 permissions:
   contents: write
 jobs:
   upload:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: pterodactyl-8241ef0
       - uses: actions/setup-node@v4
         with: {node-version: 22, cache: npm}
       - run: npm ci
-      - run: npm run build
-      - run: python3 scripts/build-pterodactyl-zip.py
-      - run: python3 scripts/test-pterodactyl-zip.py
-      - name: Upload asset to the release
+      - name: Smoke-gate the committed zip
+        run: python3 scripts/test-pterodactyl-zip.py
+      - name: Upload the committed zip to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
