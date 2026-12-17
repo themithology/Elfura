@@ -32,12 +32,16 @@ const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 
 /**
- * Measured 2026-12-17 (research run 49947880876 + healthy-title follow-up):
- * rows + healthy manifest probes on both canary titles. Order = measured
- * quality (astron carried a 4K movie row and a multi-audio anime master
- * with [hi, en] groups).
+ * Measured 2026-12-17 (research runs 49947880876 + follow-ups): rows +
+ * healthy manifest probes on both canary titles. Order = measured quality
+ * (astron carried a 4K movie row and a multi-audio anime master with
+ * [hi, en] groups). citadel + kismet joined on run 49958357051 for the
+ * failing OP E10: citadel serves jjk e1 (7 rows, 206 m3u8) and OP e10
+ * (3 rows, 206) plus movie/TV rows; kismet serves OP e10 with a live HD
+ * Japanese manifest (200). arcturus stays out — its 12 OP-e10 rows came
+ * back application/octet-stream and every other title 403'd it.
  */
-const HEALTHY_PROVIDERS = ['astron', 'asiacloud', 'fortress', 'primetime', 'primevids'];
+const HEALTHY_PROVIDERS = ['astron', 'asiacloud', 'fortress', 'primetime', 'primevids', 'citadel', 'kismet'];
 
 /**
  * Per-lane kill switch, as recorded in THIRD-PARTY-NOTICES.md: each pool lane
