@@ -68,18 +68,21 @@ try{
 
   if(phases.includes('1')){
     const ladder=await page.evaluate(()=>{const p=window.__elfura.player;try{return p.getSources().map(s=>({id:s.id,sourceId:s.sourceId,rank:s.rank??null,maxBitrate:s.maxBitrate||0,label:s.label||s.sourceId}));}catch{return[];}});
-    const target=[...ladder].sort((a,b)=>(b.maxBitrate||0)-(a.maxBitrate||0))[0]||null;
+    const byBit=[...ladder].sort((a,b)=>(b.maxBitrate||0)-(a.maxBitrate||0));
+    const target=byBit[0]?.maxBitrate>0
+      ? byBit[0]
+      : (byBit.find(s=>/2160|4K|UHD/i.test(s.label||''))||byBit[0]||null);
     if(!target){notice('BughuntP1',{skipped:true,reason:'no-sources',ladder:ladder.length});exitCode=1;}
     else{
       await attach();
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
       const t0=Date.now();
-      const states=await poll(s=>s.time>8,30);
+      const states=await poll(s=>s.time>2,30);
       const first=states.find(s=>s.time>0.5)||null;
       const survived=states.at(-1);
       // The reported bug is the TAP on the high-bitrate rendition after start.
       let tap=null;
-      if(first&&first.time>8&&survived.unavailable!=='true'){
+      if(first&&first.time>2&&survived.unavailable!=='true'){
         tap=await page.evaluate(()=>{const p=window.__elfura.player;if(!p.hls?.levels?.length)return{skipped:true};
           const lvl=[...p.hls.levels].sort((a,b)=>(b.height||0)*(b.bitrate||0)-(a.height||0)*(a.bitrate||0))[0];
           p.setQuality('explicit',lvl.height,lvl.width,lvl.bitrate);
@@ -144,10 +147,10 @@ try{
         await page.waitForTimeout(2000);
       }
       const end=await snapshot();
-      const stalls=await page.evaluate((sid)=>{try{return window.__elfura.player.sourceBufferingHistory.filter(e=>e.sourceId===sid).length;}catch{return-1;}},target.sourceId).catch(()=>-1);
+      const stat=await page.evaluate((sid)=>{try{const p=window.__elfura.player;const v=p.sourceBufferingHistory?.get?.(sid);return{prone:!!p.isSourceBufferingProne?.(sid),stallCount:v?.stallCount??0,totalStallMs:v?.totalStallMs??0};}catch(e){return{error:String(e).slice(0,80)};}},target.sourceId).catch(()=>({error:'eval'}));
       notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,
         waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction:buf.polls?+(buf.true/buf.polls).toFixed(2):0,
-        stallHistoryEntries:stalls,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
+        bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
         maxBitrate:target.maxBitrate,console:consoleLines.slice(-6)});
     }
   }

@@ -1271,6 +1271,21 @@ export class ElfuraPlayer {
     return changed;
   }
 
+  /**
+   * Raise the LIVE fragment load budget once the engine has MEASURED the
+   * lane's peak bitrate from its own levels (BANDWIDTH/Representation — never
+   * inferred). Construction-time config only saw the backend's value, which
+   * production often serves as0; the first heavy4K fragment loads after
+   * MANIFEST_PARSED, so this is the authentic moment to widen the budget.
+   * Only ever raises — a backend-provided budget is never shrunk here.
+   */
+  private syncFragLoadBudget(hls: { config?: { fragLoadPolicy?: { default?: { maxLoadTimeMs?: number } } } } | null | undefined, peakBps: number): void {
+    const def = hls?.config?.fragLoadPolicy?.default;
+    if (!def || !Number.isFinite(peakBps) || peakBps <= 0) return;
+    const wanted = fragLoadBudgetMs(playbackTimeouts(this.currentSource?.traits).fragment, peakBps);
+    if (Number.isFinite(def.maxLoadTimeMs ?? 0) && (def.maxLoadTimeMs ?? 0) < wanted) def.maxLoadTimeMs = wanted;
+  }
+
   private recordSourceManifestMetadata(opt: SourceOption, metadata: SourceManifestMetadata): boolean {
     const audioChanged = metadata.audioLangs?.length
       ? this.recordDiscoveredAudioLangs(opt, metadata.audioLangs)
@@ -4033,6 +4048,15 @@ export class ElfuraPlayer {
         : null;
     const savedTime = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
     const wasPlaying = !this.video.paused;
+    // A manual audio pick must never leave the viewer worse off than before the
+    // tap: if the requested language cannot be satisfied, the source that was
+    // already playing keeps playing. Production trace: picking "Bangla" from
+    // the startup picker tore the healthy source down, dead-ended the search
+    // and churned failovers — one audio tap reported as "all sources fail".
+    // Automatic language searches (boot preferences) keep the fallback path.
+    const manualPreserve = manualRequest && prevWorkingSource
+      ? { source: prevWorkingSource, time: savedTime, playing: wasPlaying }
+      : null;
 
     const matchesOrCanCarryLang = (source: SourceOption): boolean => {
       if (targetLang === 'und') {
@@ -4308,6 +4332,33 @@ export class ElfuraPlayer {
 
     const cleanName = displayLabel || languageLabel(targetLang);
     const unavailableMessage = `No ${cleanName} audio was found in the available sources.`;
+
+    if (manualPreserve) {
+      // Unsatisfiable manual pick: keep the viewer exactly where they were.
+      const intact =
+        !attachedViaProbe.has(manualPreserve.source.id) &&
+        this.currentSource?.id === manualPreserve.source.id &&
+        !this.isCandidateFailed(this.currentSource!);
+      if (intact) {
+        this.shell.dataset.buffering = 'false';
+        this.emit(this.video.paused ? 'pause' : 'play');
+      } else {
+        await this.activateSourceOption(manualPreserve.source, manualPreserve.time > 0.5);
+        if (manualPreserve.time > 0.5 && manualPreserve.playing) {
+          void this.play();
+        } else {
+          this.emit(this.video.paused ? 'pause' : 'play');
+        }
+      }
+      this.emit('audio:unavailable', {
+        lang: targetLang,
+        label: cleanName,
+        triedSources: candidates.length,
+        message: unavailableMessage,
+        manual: true,
+      });
+      return false;
+    }
 
     // Restore playable video so the player does not remain on a dead/unloaded screen
     const fallbackOpt =
@@ -5726,7 +5777,10 @@ export class ElfuraPlayer {
         const heights = [...new Set(this.qualityLevels.map(level => level.height).filter(height => height > 0))];
         this.recordDiscoveredQualityEvidence(this.currentSource, heights, heights.length);
         const peak = this.qualityLevels.reduce((max, level) => Math.max(max, level.bitrate || 0), 0);
-        if (peak > 0) this.recordDiscoveredMaxBitrate(this.currentSource, peak);
+        if (peak > 0) {
+          this.recordDiscoveredMaxBitrate(this.currentSource, peak);
+          this.syncFragLoadBudget(this.hls, peak);
+        }
       }
       this.emit('qualityLevels', this.qualityLevels);
       this.applyQualityCap();
@@ -5851,7 +5905,10 @@ export class ElfuraPlayer {
       const heights = [...new Set(this.qualityLevels.map(level => level.height).filter(height => height > 0))];
       this.recordDiscoveredQualityEvidence(this.currentSource, heights, heights.length);
       const peak = this.qualityLevels.reduce((max, level) => Math.max(max, level.bitrate || 0), 0);
-      if (peak > 0) this.recordDiscoveredMaxBitrate(this.currentSource, peak);
+      if (peak > 0) {
+        this.recordDiscoveredMaxBitrate(this.currentSource, peak);
+        this.syncFragLoadBudget(this.hls, peak);
+      }
     }
     this.emit('qualityLevels', this.qualityLevels);
   }
