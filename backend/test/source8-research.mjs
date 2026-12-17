@@ -16,6 +16,14 @@
 // ID-solid by construction: TMDB id lookups only, never title search.
 // One ::notice per4 rows (annotation size cap) + a decision-table summary.
 //
+// Round4 = movy-direct: the full movy.sx source infrastructure protocol
+// (seed ->16 city shards -> stream-cipher decrypt), ported from kari's
+// internal/provider/movysx. This is the candidate that matches every axis:
+// TMDB-id keyed (cipher seeded with tmdbID), direct CDN URLs, quality labels
+// 360p..2160p, and dub rows (en/hi/ta/te/es/fr). The bench validates the
+// cipher port (bad magic = visible decrypt failures) and measures yield,
+// quality ceiling, audio labels, latency, and shard health per canary.
+//
 // Round2 (after round1 killed autoembed 403 / movyx HTML / vaplayer blind404):
 // candidates mined from TMDB-Embed-API's live providers (2026-10 audit:10 alive):
 //   netmirror  net27.cc/api/embed-tmdb/{tmdb} -> {ok, streams[{url,resolution}]}
@@ -57,100 +65,138 @@ const CANARIES = [
 // endpoint URL for one canary; `expect` documents the contract we hope for.
 const CANDIDATES = [
   {
-    id: 'netmirror',
-    root: 'https://net27.cc/api/embed-tmdb/550',
-    headers: { Referer: 'https://net27.cc/', Accept: 'application/json, text/plain, */*' },
-    build: (c) =>
-      `https://net27.cc/api/embed-tmdb/${c.id}` +
-      (c.type === 'tv' ? `?type=tv&se=${c.s}&ep=${c.e}` : ''),
-  },
-  {
-    id: 'castletv',
-    root: 'https://api.hlowb.com/v0.1/system/getSecurityKey/1?channel=IndiaA&clientType=1&lang=en-US',
-    // Full chain, round3: security key -> details (decrypt) -> if the id
-    // contract holds, getVideo2 (decrypt) for a real stream URL.
+    id: 'movy-direct',
+    root: 'https://api.wecollege.net/seed?mediaId=550',
+    // Full movy.sx direct protocol (kari internal/provider/movysx, ported):
+    //   GET /seed?mediaId={tmdb} -> {seed}
+    //   GET /{city}/sources?title&mediaType&year&tmdbId&imdbId&episodeId
+    //       &seasonId&enc=2&seed={seed} -> custom stream-cipher payload
+    //   decrypt: FNV-seeded 61-slot word generator, XOR keystream, "mvm1" magic
+    // ID-solid: the cipher is seeded with tmdbID; title/year are auxiliary
+    // metadata params (fetched by id upstream, never user-supplied search).
     custom: async (c) => {
       const H = {
-        'User-Agent': 'okhttp/4.9.3',
-        Accept: 'application/json',
+        'User-Agent': UA,
+        Referer: 'https://www.movy.sx/',
+        Origin: 'https://www.movy.sx',
         'Accept-Language': 'en-US,en;q=0.9',
-        Referer: 'https://api.hlowb.com',
+        Accept: 'application/json, text/plain, */*',
+      };
+      const BASE = 'https://api.wecollege.net';
+      const SHARDS = ['miami','boise','chicago','reno','oakland','seattle','phoenix','atlanta','portland','austin','munich','paris','delhi','cancun','vegas','berlin'];
+      const TITLES = {
+        'movie-550': 'Fight Club', 'movie-693134': 'Dune: Part Two', 'movie-157336': 'Interstellar',
+        'tv-1399-s1e1': 'Game of Thrones', 'tv-46260-s1e1': 'Naruto', 'tv-95479-s1e1': 'Jujutsu Kaisen',
+        'tv-37854-s1e1': 'One Piece', 'tv-37854-s1e2': 'One Piece', 'tv-37854-s1e10': 'One Piece',
+        'tv-119051-s1e1': '',
       };
       const t0 = Date.now();
-      const dec = (cipherText, securityKey) => {
-        const keyBytes = Buffer.from(securityKey, 'base64');
-        const combined = Buffer.concat([keyBytes, Buffer.from('T!BgJB', 'utf8')]);
-        const key = combined.length < 16
-          ? Buffer.concat([combined, Buffer.alloc(16 - combined.length, 0)])
-          : combined.subarray(0, 16);
-        const d = createDecipheriv('aes-128-cbc', key, key);
-        d.setAutoPadding(true);
-        return Buffer.concat([d.update(Buffer.from(cipherText, 'base64')), d.final()]).toString('utf8');
+
+      // --- cipher port (Go direct.go, JS uint32 semantics) ---
+      const rotl32 = (x, n) => { n &= 31; x = x >>> 0; return n ? ((x << n) | (x >>> (32 - n))) >>> 0 : x; };
+      const mixHash = (l) => { l = l >>> 0; l = (l ^ (l >>> 16)) >>> 0; l = Math.imul(l, 2246822507) >>> 0; l = (l ^ (l >>> 13)) >>> 0; l = Math.imul(l, 3266489909) >>> 0; return (l ^ (l >>> 16)) >>> 0; };
+      const fnvSeed = (str) => { let o = 2166136261; for (let i = 0; i < str.length; i++) o = Math.imul(o ^ str.charCodeAt(i), 16777619) >>> 0; return mixHash(o); };
+      const keystream = (seed, tmdbID, n) => {
+        const slots = new Uint32Array(61); const present = new Uint8Array(61);
+        let i = mixHash(fnvSeed(seed) ^ mixHash((tmdbID ^ 2654435769) >>> 0));
+        for (let r = 0; r < 8; r++) {
+          const idx = i % 61;
+          i = rotl32((i + 2654435769) >>> 0, 7 + (r & 7));
+          slots[idx] = (i ^ mixHash(i)) >>> 0; present[idx] = 1;
+          i = mixHash((i + idx) >>> 0);
+        }
+        let acc = mixHash((i ^ 2779096485) >>> 0);
+        const out = []; let offset = 0;
+        while (out.length < n) {
+          const r = acc % 61;
+          const neg = present[r] ? 0 : 0xFFFFFFFF;
+          const u = slots[r];
+          const d = Math.imul(2654435769, offset + 1) >>> 0;
+          let g = (((acc ^ (u ^ d)) | (acc & (u ^ d) & neg)) >>> 0);
+          g = (rotl32((g + acc) >>> 0, r) ^ rotl32(acc, (r * 7) & 31)) >>> 0;
+          acc = mixHash((g + 2654435769) >>> 0);
+          slots[r] = acc; present[r] = 1; offset++;
+          for (let k = 0; k < 4 && out.length < n; k++) out.push((acc >>> (8 * k)) & 0xFF);
+        }
+        return out;
       };
-      const keyRes = await fetch(
-        'https://api.hlowb.com/v0.1/system/getSecurityKey/1?channel=IndiaA&clientType=1&lang=en-US',
-        { headers: H, signal: AbortSignal.timeout(8000) }
-      ).catch(() => null);
-      if (!keyRes || !keyRes.ok) return { status: keyRes ? keyRes.status : 0, ms: Date.now() - t0, error: 'securityKey' };
-      const keyJson = await keyRes.json().catch(() => null);
-      const secKey = keyJson && keyJson.code === 200 ? keyJson.data : null;
-      if (!secKey) return { status: keyRes.status, ms: Date.now() - t0, error: 'securityKey-payload' };
-      const dRes = await fetch(
-        `https://api.hlowb.com/film-api/v1.9.9/movie?channel=IndiaA&clientType=1&lang=en-US&movieId=${c.id}&packageName=com.external.castle`,
-        { headers: H, signal: AbortSignal.timeout(8000) }
-      ).catch(() => null);
-      if (!dRes) return { status: 0, ms: Date.now() - t0, error: 'details-network' };
-      const raw = (await dRes.text()).trim();
-      let details;
-      try {
-        const maybe = raw.replace(/([:{[,]\s*)(\d{16,})/g, '$1"\$2"');
-        details = JSON.parse(dec(raw, secKey) || maybe);
-      } catch (e) {
-        return { status: dRes.status, ms: Date.now() - t0, error: 'decrypt:' + String(e.message).slice(0, 40), head: raw.slice(0, 80) };
+      const decryptPayload = (enc, seed, tmdbID) => {
+        let b64 = enc.replace(/-/g, '+').replace(/_/g, '/');
+        if (b64.length % 4) b64 += '='.repeat(4 - (b64.length % 4));
+        const raw = Buffer.from(b64, 'base64');
+        const ks = keystream(seed, tmdbID, raw.length);
+        for (let i = 0; i < raw.length; i++) raw[i] ^= ks[i];
+        if (raw.length < 4 || raw[0] !== 109 || raw[1] !== 118 || raw[2] !== 109 || raw[3] !== 49) {
+          throw new Error('bad magic (seed/mismatch)');
+        }
+        return raw.subarray(4).toString('utf8');
+      };
+
+      // --- seed ---
+      const seedRes = await fetch(`${BASE}/seed?mediaId=${c.id}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
+      if (!seedRes || !seedRes.ok) {
+        return { status: seedRes ? seedRes.status : 0, ms: Date.now() - t0, error: 'seed' };
       }
-      const row = { status: dRes.status, ms: Date.now() - t0, json: true, text: JSON.stringify(details), urls: 0, manifests: [] };
-      // Structure report for the decision: does the id contract hold?
-      const body = details && typeof details === 'object' && details.data && typeof details.data === 'object' ? details.data : details;
-      row.ckey = ['code', 'title', 'name', 'movieName', 'videoUrl', 'videos', 'languages', 'languageList', 'episodeList', 'episodes']
-        .filter((k) => body && body[k] !== undefined)
-        .join(',');
-      // Try getVideo2 with the first plausible episode/language ids.
-      try {
-        const eps = Array.isArray(body.episodes) && body.episodes.length ? body.episodes : Array.isArray(body.episodeList) ? body.episodeList : [];
-        const langs = Array.isArray(body.languages) && body.languages.length ? body.languages : Array.isArray(body.languageList) ? body.languageList : [];
-        const epId = eps[0] && (eps[0].episodeId || eps[0].id || eps[0].episodeID);
-        const langId = langs[0] && (langs[0].languageId || langs[0].id || langs[0].langId);
-        if (epId && langId) {
-          const vRes = await fetch(
-            `https://api.hlowb.com/film-api/v2.0.1/movie/getVideo2?clientType=1&packageName=com.external.castle&channel=IndiaA&lang=en-US`,
-            {
-              method: 'POST',
-              headers: { ...H, 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                mode: '1', appMarket: 'GuanWang', clientType: '1', woolUser: 'false',
-                apkSignKey: 'ED0955EB04E67A1D9F3305B95454FED485261475', androidVersion: '13',
-                movieId: c.id, episodeId: epId, languageId: langId, resolution: '3',
-                packageName: 'com.external.castle',
-              }),
-              signal: AbortSignal.timeout(8000),
-            }
-          ).catch(() => null);
-          if (vRes && vRes.ok) {
-            const vRaw = (await vRes.text()).trim();
-            try { row.video = JSON.stringify(JSON.parse(dec(vRaw, secKey))).slice(0, 400); }
-            catch (e) { row.videoErr = 'decrypt:' + String(e.message).slice(0, 30); }
-          } else if (vRes) row.videoStatus = vRes.status;
-        } else row.noIds = `ep=${epId ?? '-'} lang=${langId ?? '-'}`;
-      } catch (e) { row.videoErr = String(e.message).slice(0, 40); }
-      return row;
+      const seedJson = await seedRes.json().catch(() => null);
+      const seed = seedJson && seedJson.seed;
+      if (!seed) return { status: seedRes.status, ms: Date.now() - t0, error: 'seed-payload' };
+
+      // --- fan out all city shards, decrypt, merge ---
+      const params = new URLSearchParams({
+        title: TITLES[c.key] || '',
+        mediaType: c.type === 'tv' ? 'tv' : 'movie',
+        year: '',
+        tmdbId: c.id,
+        imdbId: '',
+        episodeId: String(Math.max(c.e || 1, 1)),
+        seasonId: String(Math.max(c.s || 1, 1)),
+        enc: '2',
+        seed,
+      });
+      let shardOk = 0, shardFail = 0, decryptFail = 0;
+      const merged = new Map(); // url -> {url, quality}
+      const audioHits = new Set();
+      const shardCodes = {};
+      await Promise.all(SHARDS.map(async (city) => {
+        const r = await fetch(`${BASE}/${city}/sources?${params}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
+        if (!r) { shardFail++; return; }
+        if (r.status === 401) { shardCodes[city] = 401; shardFail++; return; }
+        if (!r.ok) { shardCodes[city] = r.status; shardFail++; return; }
+        const body = (await r.text()).trim();
+        let plain;
+        try { plain = decryptPayload(body, seed, Number(c.id)); }
+        catch (e) { decryptFail++; shardCodes[city] = 'dec'; return; }
+        shardOk++;
+        try {
+          const payload = JSON.parse(plain);
+          for (const src of payload.sources || []) {
+            const u = src.url || src.file;
+            if (u) merged.set(u, { url: u, quality: src.quality || '' });
+          }
+          // audio/dub rows may arrive as labelled sources or a separate array
+          const blob = JSON.stringify(payload);
+          for (const m of blob.matchAll(/"label"\s*:\s*"([^"]{2,30})"/g)) audioHits.add(m[1]);
+          for (const m of blob.matchAll(/\b(Hindi|Tamil|Telugu|Malayalam|Kannada|English|Japanese|Spanish|French|Dual[- ]Audio|Multi[- ]Audio)\b/gi)) audioHits.add(m[1]);
+        } catch { /* non-json plaintext */ }
+      }));
+
+      const sources = [...merged.values()];
+      const text = JSON.stringify({
+        sources: sources.map((x) => ({ url: x.url, quality: x.quality })),
+        audioLabels: [...audioHits],
+        shards: `${shardOk}/${SHARDS.length}`,
+        decryptFail,
+        shardCodes: Object.keys(shardCodes).length ? shardCodes : undefined,
+      });
+      return {
+        status: shardOk ? 200 : 0,
+        ms: Date.now() - t0,
+        ct: 'application/json',
+        json: true,
+        text,
+        error: shardOk ? undefined : `all-shards-fail(${JSON.stringify(shardCodes).slice(0, 60)})`,
+      };
     },
-  },
-  {
-    id: 'vaplayer',
-    root: 'https://stream-provider.vercel.app/health',
-    build: (c) =>
-      `https://stream-provider.vercel.app/?tmdbId=${c.id}` +
-      (c.type === 'tv' ? `&season=${c.s}&episode=${c.e}` : ''),
   },
 ];
 
