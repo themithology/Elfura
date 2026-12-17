@@ -65,6 +65,8 @@ Object.assign(player, {
   markSourceLivenessVerified() {},
   maybeUpgradeToBetterLateSource() {},
   clearLateSourceUpgradeInFlight() {},
+  failoverCalls: 0,
+  failover() { this.failoverCalls += 1; },
 });
 
 const originalNow = Date.now;
@@ -85,8 +87,11 @@ try {
   listeners.get('waiting')();
   now += 4_000;
   listeners.get('playing')();
+  await Promise.resolve();
   assert.equal(player.isSourceBufferingProne('source-1'), true,
     'repeated multi-second stalls identify a buffering-prone provider');
+  assert.equal(player.failoverCalls, 1,
+    'once a playing source accumulates repeated severe stalls, the player promptly tries an alternative');
   assert.deepEqual(player.sources.map(source => source.id), ['healthy-1080', 'poor-2160'],
     'a known buffering-prone provider moves below healthy alternatives');
   assert(events.some(event => event.name === 'sourcesUpdated'),
@@ -119,6 +124,24 @@ try {
     'clean playback clears the badge within ten minutes');
   assert(events.filter(event => event.name === 'sourcesUpdated').length >= 2,
     'the source picker receives an update when clean playback clears the stale badge');
+
+  // A replacement source's seek back to the outgoing playhead is still part of
+  // the new lane's startup/buffering health, unlike an ordinary viewer scrub.
+  const transitionSource = { ...healthy1080, id: 'transition', sourceId: 'source-4' };
+  player.currentSource = transitionSource;
+  player.sourceBufferingHistory.set('source-4', { stallCount: 0, totalStallMs: 0, updatedAt: now });
+  player.sourceSwitchBufferingGraceOptionId = 'transition';
+  video.seeking = true;
+  player.beginSourceBufferingObservation();
+  assert.ok(player.sourceBufferingObservation,
+    'a buffering wait while the replacement source seeks to the old playhead is observed');
+  assert.equal(player.sourceSwitchBufferingGraceOptionId, null,
+    'the replacement-seek exception is consumed once');
+  now += 3_000;
+  video.seeking = false;
+  player.finishSourceBufferingObservation();
+  assert.equal(player.sourceBufferingHistory.get('source-4').stallCount, 1);
+  assert.equal(player.sourceBufferingHistory.get('source-4').totalStallMs, 3_000);
 
   // User seeks and pauses are not counted as source stalls.
   player.input.config.source = null;

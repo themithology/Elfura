@@ -722,6 +722,9 @@ export class ElfuraPlayer {
   /** Local browser history of sources that have repeatedly stalled during playback. */
   private sourceBufferingHistory = loadSourceBufferingHistory();
   private sourceBufferingObservation: SourceBufferingObservation | null = null;
+  /** Permit one real buffering observation while a replacement source seeks
+   * back to the outgoing playhead; ordinary viewer scrubs remain excluded. */
+  private sourceSwitchBufferingGraceOptionId: string | null = null;
   private sourceBufferingCleanSession: SourceBufferingCleanSession | null = null;
   private audioTracks: AudioTrack[] = [];
   private currentAudio: AudioTrack | null = null;
@@ -1140,7 +1143,10 @@ export class ElfuraPlayer {
 
   private beginSourceBufferingObservation(): void {
     const source = this.currentSource;
-    if (!source?.sourceId || this.video.paused || this.video.ended || this.video.seeking) return;
+    const replacementSeek = !!source && this.sourceSwitchBufferingGraceOptionId === source.id;
+    if (!source?.sourceId || this.video.paused || this.video.ended ||
+        (this.video.seeking && !replacementSeek)) return;
+    if (replacementSeek) this.sourceSwitchBufferingGraceOptionId = null;
     if (this.sourceBufferingObservation?.loadSeq === this.engineLoadSeq) return;
     this.sourceBufferingObservation = {
       sourceId: source.sourceId,
@@ -1254,9 +1260,26 @@ export class ElfuraPlayer {
     }
     persistSourceBufferingHistory(history);
 
-    if (wasBufferingProne !== isSourceBufferingProne(stat, now)) {
+    const isBufferingProneNow = isSourceBufferingProne(stat, now);
+    if (wasBufferingProne !== isBufferingProneNow) {
       this.sortSourcesForDisplay();
       this.emit('sourcesUpdated', this.sources);
+    }
+    // Repeated stalls are stronger evidence than one long silent wait: leave a
+    // lane once it crosses the measured-prone threshold, after playback resumes,
+    // instead of waiting for another 25–45s watchdog episode to complete.
+    if (!wasBufferingProne && isBufferingProneNow && this.hasStartedPlayback &&
+        !this.destroyed && !this.activeProbe && this.currentSource?.sourceId === sourceId &&
+        !this.video.paused && !this.video.ended) {
+      const hasAlternative = this.sources.some(option =>
+        option.id !== this.currentSource?.id && !this.isCandidateFailed(option),
+      );
+      if (hasAlternative) queueMicrotask(() => {
+        if (!this.destroyed && !this.activeProbe && !this.video.paused && !this.video.ended &&
+            this.currentSource?.sourceId === sourceId && this.isSourceBufferingProne(sourceId)) {
+          this.failover();
+        }
+      });
     }
   }
 
@@ -3523,6 +3546,7 @@ export class ElfuraPlayer {
     const episodeGeneration = this.episodeGeneration;
     const prevTime = preservePosition && Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
     const wasPlaying = preservePosition && !this.video.paused;
+    this.sourceSwitchBufferingGraceOptionId = prevTime > 0.5 ? opt.id : null;
 
     this.currentSource = opt;
     cfg.src = opt.url;
@@ -7025,6 +7049,9 @@ export class ElfuraPlayer {
     });
     v.addEventListener('playing', () => {
       this.finishSourceBufferingObservation();
+      if (this.sourceSwitchBufferingGraceOptionId === this.currentSource?.id) {
+        this.sourceSwitchBufferingGraceOptionId = null;
+      }
       this.beginSourceBufferingCleanSession();
       this.clearStartupWatchdog();
       this.clearStallWatchdog();
