@@ -10,7 +10,8 @@
  *   source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies; sampled live
  *   movie/TV identity and sealed-relay media-byte gates passed), source-3 (Nxsha),
  *   source-4 (Vidly), source-5 (qualified anime episodes), and source-6
- *   (R2 manifest lane). IDs 3–5 remain unchanged.
+ *   (measured healthy provider pool behind the RiveStream API; replaces the
+ *   retired VidSync R2 lane). IDs 3–5 remain unchanged.
  * Adapters read their own env via sourceEnv() (backend/src/sources/index.ts),
  * so BackendConfig has NO per-source keys — adding a source never touches here.
  */

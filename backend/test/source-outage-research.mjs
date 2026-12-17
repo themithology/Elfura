@@ -421,3 +421,5 @@ results.push(
   await fanoutYieldMatrix('fanout-all-onepiece-21', '21', 'tv', 1, 1),
 );
 chunked('FanoutAnime', results);
+
+// Re-trigger note: run 49950168097 (full anime sweep) was cancelled mid-flight; this push re-runs it.

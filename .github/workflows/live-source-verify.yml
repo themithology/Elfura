@@ -185,7 +185,7 @@ jobs:
           RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '9000' }}
           TMDB_TIMEOUT_MS: '8000'
           ELFURA_ANIMESALT_ENABLED: '1'
-          ELFURA_VIDSYNC_R2_ENABLED: '1'
+          ELFURA_PROVIDER_POOL_ENABLED: '1'
           ELFURA_MULTIMOVIES_ENABLED: ${{ matrix.enableSource2 || '0' }}
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}

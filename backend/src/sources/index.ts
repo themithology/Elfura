@@ -43,7 +43,7 @@ import { createMultimoviesAdapter } from './multimovies.js';
 import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
 import { createAnimesaltAdapter } from './animesalt.js';
-import { createVidsyncProAdapter } from './vidsyncpro.js';
+import { createProviderPoolAdapter } from './provider-pool.js';
 import { createAnixoAdapter } from './anixo.js';
 /**
  * What a source may read: `process.env`, already carrying the `.env` overlay.
@@ -140,18 +140,20 @@ export const APPROVED_SOURCES = [
     },
     {
         id: 'source-6',
-        envFlag: 'ELFURA_VIDSYNC_R2_ENABLED',
-        // Static manifest lane used with permission granted to TheOGPirateBot
-        // websites (represented by the operator; see THIRD-PARTY-NOTICES.md).
-        // Sampled live from GitHub runners on 2026-11-26: the movie (Dune:
-        // Part Two, TMDB 693134), TV (TMDB 119051 S1E1) and anime (AniList 21,
-        // One Piece E1) manifests all returned HTTP 200 with verifiedStrict
-        // entries. This is evidence for those cases, not a promise for every
-        // title; availability depends on the manifest being refreshed for it.
-        create: (fetchImpl?: typeof fetch) => createVidsyncProAdapter({ fetchImpl }),
-        website: { name: 'VidSync', url: 'https://vidsync.xyz' },
+        envFlag: 'ELFURA_PROVIDER_POOL_ENABLED',
+        // Measured healthy provider pool behind the RiveStream discovery API
+        // (lane list from the API's own /api/providers, matrix run 49947880876
+        // on 2026-12-17): astron, asiacloud, fortress, primetime, primevids —
+        // the only backends that both returned rows and served recognizable
+        // manifest bytes across titles. ID-solid (TMDB id only). Each lane
+        // ships behind its own kill switch (ELFURA_POOL_<NAME>_ENABLED) as
+        // recorded in THIRD-PARTY-NOTICES.md. Replaces the retired VidSync R2
+        // lane. Declared probes are the measured coverage canaries.
+        create: (fetchImpl?: typeof fetch) => createProviderPoolAdapter({ fetchImpl }),
+        website: { name: 'RiveStream Pool', url: 'https://www.rivestream.app/' },
         probes: [
             { type: 'movie', tmdbId: '693134' },
+            { type: 'movie', tmdbId: '550' },
             { type: 'tv', tmdbId: '119051', season: 1, episode: 1 },
         ],
     },
