@@ -201,6 +201,22 @@ function sourceHasRealQualityLadder(source: SourceOption): boolean {
   return sourceMeasuredQualityHeights(source).length > 1;
 }
 
+/**
+ * Title-duration gate — twin of backend/src/sources/duration.ts.
+ * The backend excludes streams whose measured length disagrees with the title;
+ * this same rule runs again in the player against the element's real duration,
+ * so an unmeasured wrong-content lane (random movie behind the right id) is
+ * rejected the moment metadata arrives — before any of it is watched.
+ */
+const DURATION_TOLERANCE_SEC: Record<'movie' | 'tv', number> = { movie: 20 * 60, tv: 5 * 60 };
+function playbackDurationToleranceSec(type: 'movie' | 'tv', expectedSec: number): number {
+  const base = DURATION_TOLERANCE_SEC[type] ?? DURATION_TOLERANCE_SEC.movie;
+  // Short content is judged on its own scale (a4-minute short is not a
+  // "movie that failed ±20 min"), mirroring the backend rule exactly.
+  if (expectedSec < 600) return Math.max(60, Math.round(expectedSec / 2));
+  return base;
+}
+
 /** Provider claims stay distinct from measured tracks, but may be source choices when no measured language exists. */
 function reportedSourceLanguages(source: Pick<SourceOption, 'audioLang' | 'availableAudioLangs' | 'reportedAudioLangs'>): string[] {
   if (sourceHasMeasuredAudioLanguage(source)) return [];
@@ -640,6 +656,8 @@ export class ElfuraPlayer {
   /** Any deliberate source pick pins that source against automatic upgrades until the episode changes. */
   private manualSourceAutoUpgradeBlocked = false;
   private failedSourceIds = new Set<string>();
+  /** False while the current load still owes the title a duration confirmation. */
+  private durationGateSettled = true;
   private failedFingerprints = new Set<string>();
   private measuredRttByFp = new Map<string, number>();
   /** Local browser history of sources that have repeatedly stalled during playback. */
@@ -2115,6 +2133,40 @@ export class ElfuraPlayer {
   private markCandidateFailed(opt: SourceOption): void {
     this.failedSourceIds.add(opt.id);
     if (opt.fingerprint) this.failedFingerprints.add(opt.fingerprint);
+  }
+
+  /**
+   * The stream must confirm its duration against the title before the viewer
+   * sees any of it. The backend never returns a measured mismatch, but an
+   * unmeasured wrong-content lane can still reach playback — the moment the
+   * media element reports a finite length that disagrees with the title
+   * runtime (same tolerances as the backend guard), the source is failed and
+   * the player failovers instead of playing the wrong video. Live streams
+   * report Infinity (skipped); an unknown title runtime cannot be checked.
+   */
+  private confirmLoadedDurationMatchesTitle(v: HTMLMediaElement): void {
+    if (this.destroyed || this.durationGateSettled || !this.currentSource) return;
+    const expectedMin = this.mediaInfo?.runtime;
+    if (typeof expectedMin !== 'number' || !Number.isFinite(expectedMin) || expectedMin <= 0) return;
+    const actual = v.duration;
+    if (!Number.isFinite(actual) || actual <= 0) return; // live edge or not reported yet
+    const type = this.mediaInfo?.type === 'tv' ? 'tv' : 'movie';
+    const expectedSec = expectedMin * 60;
+    const toleranceSec = playbackDurationToleranceSec(type, expectedSec);
+    if (Math.abs(actual - expectedSec) <= toleranceSec) {
+      this.durationGateSettled = true; // confirmed — stop re-checking this load
+      return;
+    }
+    this.durationGateSettled = true;
+    const source = this.currentSource;
+    console.warn(
+      `[elfura-player] duration mismatch: ${source.sourceId} reports ${Math.round(actual / 60)}min, ` +
+      `title expects ${expectedMin}min ±${Math.round(toleranceSec / 60)}min — rejecting source, wrong content never plays`,
+    );
+    this.markCandidateFailed(source);
+    queueMicrotask(() => {
+      if (!this.destroyed && this.currentSource?.id === source.id) this.failover();
+    });
   }
 
   /**
@@ -6756,8 +6808,11 @@ export class ElfuraPlayer {
     v.addEventListener('loadedmetadata', () => {
       this.captureSubtitleStreamDuration();
       void this.fetchBackgroundSkipMarkers();
+      this.durationGateSettled = false;
+      this.confirmLoadedDurationMatchesTitle(v);
     });
     v.addEventListener('durationchange', () => {
+      if (!this.durationGateSettled) this.confirmLoadedDurationMatchesTitle(v);
       this.emit('durationchange', { duration: v.duration });
       if (this.subtitleDurationLoadSeq === this.engineLoadSeq) this.captureSubtitleStreamDuration();
       this.emit('segments:invalidate', {});

@@ -970,12 +970,8 @@ export class SourceRegistry {
         // Lanes the runtime guard rejected stay rejected: the coverage pass below
         // must not smuggle a wrong-length clip back into the list.
         const blockedByRuntime = new Set();
-        // Streams whose measured duration does not match, kept as a last-resort rail
-        // rather than deleted (see the guard below).
-        const wrongRuntime = [];
         /** Lanes this request probed and confirmed dead (see verifyAndFilterCandidatesDetailed). */
         const probedDeadHere = verifiedBatch.probedDead;
-        const allLiveCandidates = [];
         // Escape hatch for an operator who would rather see a wrong-length stream
         // than no stream at all.
         const runtimeGuardEnabled = process.env.ELFURA_RUNTIME_GUARD !== '0';
@@ -991,18 +987,13 @@ export class SourceRegistry {
             if (!media.imdbId && result.metaHint?.imdbId)
                 media.imdbId = result.metaHint.imdbId;
             for (const cand of liveCandidates) {
-                allLiveCandidates.push({ adapter, candidate: cand });
                 // This request measured the runtime a moment ago; the cache may be off.
                 const measuredSec = cand.measuredThisRequest?.durationSec ?? cachedCandidateEvidence(cand)?.durationSec ?? null;
                 if (runtimeGuardEnabled && !durationFits(measuredSec, expectedRuntimeSec, runtimeToleranceSec)) {
-                    // Wrong length is a reason to rank a stream last, not to hide it.
-                    // A trailer that plays is more useful to a viewer than an empty list,
-                    // and the measurement itself is a guess: live-edge VOD windows, a
-                    // playlist that mentions a duration for only one variant, and provider
-                    // metadata being wrong all produce a mismatch on a perfectly good
-                    // stream. Recorded here, sorted behind the correct-length lanes below.
-                    droppedByRuntime.push({ id: adapter.id, measuredSec: measuredSec ?? 0 });
-                    wrongRuntime.push({ adapter, candidate: cand });
+                    // Measured wrong length = the wrong video. It is excluded
+                    // outright — no fallback rail, no rescue: viewers would
+                    // rather see "no sources" than a random movie playing for
+                    // the title they clicked (operator directive,2026-12-18).
                     // The coverage pass must not smuggle this URL back in as a
                     // raw unverified twin (see blockedByRuntime's declaration).
                     blockedByRuntime.add(cand.url);
@@ -1014,20 +1005,10 @@ export class SourceRegistry {
                 }
             }
         }
-        // A filter must never be able to empty the list. If the runtime guard would
-        // remove every verified stream, the measurement or the expected runtime is
-        // wrong — keep them all and say so, because "no sources" is never better.
-        if (droppedByRuntime.length && !candidateEntries.length && allLiveCandidates.length) {
-            console.warn(`[elfura-resolve] runtime guard DISABLED for ${params.type}/${params.tmdbId}: it would have ` +
-                `removed every verified stream (expected ${Math.round((expectedRuntimeSec ?? 0) / 60)}min ` +
-                `±${Math.round(runtimeToleranceSec / 60)}min; measured ` +
-                `${droppedByRuntime.map((row) => `${Math.round(row.measuredSec / 60)}min`).join(',') || 'none'}). ` +
-                `Keeping them all.`);
-            for (const entry of allLiveCandidates)
-                candidateEntries.push(entry);
-            droppedByRuntime.length = 0;
-            blockedByRuntime.clear();
-        }
+        // The runtime guard may empty the list and that is the correct outcome:
+        // an all-mismatched title resolves to "no sources" instead of shipping
+        // wrong content (see the guard above). Wait for subtitles before taking
+        // the coverage snapshot, not after sealing
         // Wait for subtitles before taking the coverage snapshot, not after sealing
         // sources. This is the same existing 100ms window, but adapters finishing
         // during it can now join the first list rather than being needlessly late.
@@ -1035,17 +1016,6 @@ export class SourceRegistry {
         if (shouldResolveOpenSubtitles && !subtitleState.value && remaining() > 0 &&
             slots.some(slot => Boolean(slot?.result.candidates.length))) {
             await Promise.race([earlyOpenSubsPromise, wait(Math.min(100, remaining()))]);
-        }
-        // Close the list with wrong-length streams: they are real, they play, and
-        // they are better than nothing when every correctly-timed lane is blocked.
-        // This must run BEFORE the coverage pass: coverage dedups against
-        // candidateEntries, so a raw unverified twin of the same URL added there
-        // would shadow the measured copy and the re-add below would skip it —
-        // the viewer then saw the lane without its measured ladder or languages.
-        for (const entry of wrongRuntime) {
-            if (!candidateEntries.some((existing) => existing.candidate.url === entry.candidate.url)) {
-                candidateEntries.push(entry);
-            }
         }
         // Freeze the slots used for this response. A source completing after this
         // point must remain pending even if the live slots or stash change before
@@ -1152,7 +1122,7 @@ export class SourceRegistry {
             uniformOptions.push(option);
         }
         if (droppedByRuntime.length) {
-            console.warn(`[elfura-resolve] runtime mismatch: ${droppedByRuntime.length} stream(s) considered as fallback before deduplication/selection for ` +
+            console.warn(`[elfura-resolve] runtime mismatch: ${droppedByRuntime.length} stream(s) excluded (measured length disagrees with the title) for ` +
                 `${params.type}/${params.tmdbId} (expected ${Math.round((expectedRuntimeSec ?? 0) / 60)}min ±` +
                 `${Math.round(runtimeToleranceSec / 60)}min) :: ` +
                 droppedByRuntime.map((row) => `${row.id}@${Math.round(row.measuredSec / 60)}min`).join(' '));
