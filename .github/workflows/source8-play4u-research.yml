@@ -35,6 +35,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
       - name: Build Elfura backend guards
         run: npm run build:backend
       - name: Probe Play4u ID lookups, HLS, variants, languages, and media bytes
