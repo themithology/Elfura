@@ -1,0 +1,22 @@
+name: Source8 candidate research
+# Full-research-mode bench for source-8 candidates: direct-JSON endpoints only
+# (the source-1 shape), the verify matrix's ten canaries, quality/audio/5xx
+# metrics. Runs on GitHub Actions because the agent sandbox cannot reach these
+# hosts. Nothing ships to the product from this workflow — it only measures.
+on:
+  push:
+    paths:
+      - 'backend/test/source8-research.mjs'
+      - '.github/workflows/source8-research.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: node backend/test/source8-research.mjs
