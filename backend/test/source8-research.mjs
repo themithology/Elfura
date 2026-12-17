@@ -24,6 +24,15 @@
 //              quality map 480/720/1080/4K — probed for whether movieId takes
 //              TMDB ids directly (their own code path title-searches = banned)
 //   vaplayer   kept with body-head diagnostics (json404 last round)
+//
+// Round3 verdicts folded in: netmirror = CF520 origin (retest), vaplayer =
+// clean NO_HLS_STREAM (upstream empty, OUT), autoembed/movyx/dahmer OUT
+// (403 / HTML / title-derived paths). castletv answered200x10 with RAW
+// CIPHER — this round decrypts (aes-128-cbc, key=base64(secKey)+'T!BgJB'
+// padded to16, iv=key) and walks details -> getVideo2 for the real
+// ID-solid verdict + language surface.
+
+import { createDecipheriv } from 'node:crypto';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
@@ -58,9 +67,8 @@ const CANDIDATES = [
   {
     id: 'castletv',
     root: 'https://api.hlowb.com/v0.1/system/getSecurityKey/1?channel=IndiaA&clientType=1&lang=en-US',
-    // Custom3-step probe: security key -> movie details by (hopefully TMDB) id.
-    // getVideo2 needs episodeId+languageId from details; phase A proves the
-    // id contract and captures the language surface.
+    // Full chain, round3: security key -> details (decrypt) -> if the id
+    // contract holds, getVideo2 (decrypt) for a real stream URL.
     custom: async (c) => {
       const H = {
         'User-Agent': 'okhttp/4.9.3',
@@ -69,13 +77,21 @@ const CANDIDATES = [
         Referer: 'https://api.hlowb.com',
       };
       const t0 = Date.now();
+      const dec = (cipherText, securityKey) => {
+        const keyBytes = Buffer.from(securityKey, 'base64');
+        const combined = Buffer.concat([keyBytes, Buffer.from('T!BgJB', 'utf8')]);
+        const key = combined.length < 16
+          ? Buffer.concat([combined, Buffer.alloc(16 - combined.length, 0)])
+          : combined.subarray(0, 16);
+        const d = createDecipheriv('aes-128-cbc', key, key);
+        d.setAutoPadding(true);
+        return Buffer.concat([d.update(Buffer.from(cipherText, 'base64')), d.final()]).toString('utf8');
+      };
       const keyRes = await fetch(
         'https://api.hlowb.com/v0.1/system/getSecurityKey/1?channel=IndiaA&clientType=1&lang=en-US',
         { headers: H, signal: AbortSignal.timeout(8000) }
       ).catch(() => null);
-      if (!keyRes || !keyRes.ok) {
-        return { status: keyRes ? keyRes.status : 0, ms: Date.now() - t0, error: 'securityKey' };
-      }
+      if (!keyRes || !keyRes.ok) return { status: keyRes ? keyRes.status : 0, ms: Date.now() - t0, error: 'securityKey' };
       const keyJson = await keyRes.json().catch(() => null);
       const secKey = keyJson && keyJson.code === 200 ? keyJson.data : null;
       if (!secKey) return { status: keyRes.status, ms: Date.now() - t0, error: 'securityKey-payload' };
@@ -83,10 +99,50 @@ const CANDIDATES = [
         `https://api.hlowb.com/film-api/v1.9.9/movie?channel=IndiaA&clientType=1&lang=en-US&movieId=${c.id}&packageName=com.external.castle`,
         { headers: H, signal: AbortSignal.timeout(8000) }
       ).catch(() => null);
-      const ms = Date.now() - t0;
-      if (!dRes) return { status: 0, ms, error: 'details-network' };
-      const text = await dRes.text();
-      return { status: dRes.status, ms, ct: dRes.headers.get('content-type') || '', text, secKey: true };
+      if (!dRes) return { status: 0, ms: Date.now() - t0, error: 'details-network' };
+      const raw = (await dRes.text()).trim();
+      let details;
+      try {
+        const maybe = raw.replace(/([:{[,]\s*)(\d{16,})/g, '$1"\$2"');
+        details = JSON.parse(dec(raw, secKey) || maybe);
+      } catch (e) {
+        return { status: dRes.status, ms: Date.now() - t0, error: 'decrypt:' + String(e.message).slice(0, 40), head: raw.slice(0, 80) };
+      }
+      const row = { status: dRes.status, ms: Date.now() - t0, json: true, text: JSON.stringify(details), urls: 0, manifests: [] };
+      // Structure report for the decision: does the id contract hold?
+      const body = details && typeof details === 'object' && details.data && typeof details.data === 'object' ? details.data : details;
+      row.ckey = ['code', 'title', 'name', 'movieName', 'videoUrl', 'videos', 'languages', 'languageList', 'episodeList', 'episodes']
+        .filter((k) => body && body[k] !== undefined)
+        .join(',');
+      // Try getVideo2 with the first plausible episode/language ids.
+      try {
+        const eps = Array.isArray(body.episodes) && body.episodes.length ? body.episodes : Array.isArray(body.episodeList) ? body.episodeList : [];
+        const langs = Array.isArray(body.languages) && body.languages.length ? body.languages : Array.isArray(body.languageList) ? body.languageList : [];
+        const epId = eps[0] && (eps[0].episodeId || eps[0].id || eps[0].episodeID);
+        const langId = langs[0] && (langs[0].languageId || langs[0].id || langs[0].langId);
+        if (epId && langId) {
+          const vRes = await fetch(
+            `https://api.hlowb.com/film-api/v2.0.1/movie/getVideo2?clientType=1&packageName=com.external.castle&channel=IndiaA&lang=en-US`,
+            {
+              method: 'POST',
+              headers: { ...H, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                mode: '1', appMarket: 'GuanWang', clientType: '1', woolUser: 'false',
+                apkSignKey: 'ED0955EB04E67A1D9F3305B95454FED485261475', androidVersion: '13',
+                movieId: c.id, episodeId: epId, languageId: langId, resolution: '3',
+                packageName: 'com.external.castle',
+              }),
+              signal: AbortSignal.timeout(8000),
+            }
+          ).catch(() => null);
+          if (vRes && vRes.ok) {
+            const vRaw = (await vRes.text()).trim();
+            try { row.video = JSON.stringify(JSON.parse(dec(vRaw, secKey))).slice(0, 400); }
+            catch (e) { row.videoErr = 'decrypt:' + String(e.message).slice(0, 30); }
+          } else if (vRes) row.videoStatus = vRes.status;
+        } else row.noIds = `ep=${epId ?? '-'} lang=${langId ?? '-'}`;
+      } catch (e) { row.videoErr = String(e.message).slice(0, 40); }
+      return row;
     },
   },
   {
