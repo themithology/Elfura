@@ -86,6 +86,12 @@ jobs:
           # and a bare `npm test` exit code hides which test broke.
           # The test script is a flat `&&` chain of `node …` commands, so
           # splitting it on `&&` is safe (verified: no quoted && inside).
+          # NOTE (duration guard): CI runners reach api.themoviedb.org through
+          # the built-in fallback key, so fixture titles with numeric TMDB ids
+          # resolve to real runtimes here while sandboxes cannot. Tests whose
+          # synthetic streams intentionally disagree with any real runtime must
+          # set TMDB_DISABLE_FALLBACK (see wave-http-pressure.mjs), or the
+          # duration gate will — correctly — reject their fixture lanes.
           failed=0
           while IFS= read -r cmd; do
             [ -z "$cmd" ] && continue
