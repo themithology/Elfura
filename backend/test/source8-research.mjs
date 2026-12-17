@@ -139,19 +139,23 @@ const CANDIDATES = [
       // seed+tmdbId at decrypt time, so a single issued seed encrypts every
       // id's payload; per-id seeding tripped the endpoint's429 in round4. ---
       // Single-flight: six canaries raced /seed in round5 and tripped429.
+      // Seed lifecycle: single-flight, reused while fresh (TTL ~30s), and
+      // REFRESHED PROACTIVELY at25s age — round6's reactive refresh raced the
+      // endpoint's429 and left the anime canaries with mass401s.
       const fetchSeed = async (force) => {
-        if (!force && globalThis.__movySeed) return globalThis.__movySeed;
+        const fresh = globalThis.__movySeed;
+        const age = Date.now() - (globalThis.__movySeedAt || 0);
+        if (!force && fresh && age < 25000) return fresh;
         if (globalThis.__movySeedInflight && !force) return globalThis.__movySeedInflight;
         const job = (async () => {
-          for (let attempt = 0; attempt < 3; attempt++) {
-            if (attempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+          for (let attempt = 0; attempt < 4; attempt++) {
+            if (attempt) await new Promise((r) => setTimeout(r, 2000 * attempt));
             const seedRes = await fetch(`${BASE}/seed?mediaId=${c.id}`, { headers: H, signal: AbortSignal.timeout(8000) }).catch(() => null);
-            if (!seedRes) continue;
-            if (seedRes.status === 429) continue;
-            if (!seedRes.ok) continue;
+            if (!seedRes || !seedRes.ok) continue;
             const seedJson = await seedRes.json().catch(() => null);
             if (seedJson && seedJson.seed) {
               globalThis.__movySeed = seedJson.seed;
+              globalThis.__movySeedAt = Date.now();
               return seedJson.seed;
             }
           }
@@ -164,6 +168,7 @@ const CANDIDATES = [
       };
       let seed = await fetchSeed(false);
       if (!seed) return { status: 0, ms: Date.now() - t0, error: 'seed-exhausted' };
+      const seedAge = Date.now() - (globalThis.__movySeedAt || 0);
 
       // --- fan out all city shards, decrypt, merge ---
       const params = new URLSearchParams({
@@ -210,7 +215,11 @@ const CANDIDATES = [
         }));
         return { ok, unauthorized, codes };
       };
-      let fr = await fetchSeed(false) === seed ? await fanout(seed) : await fanout(seed);
+      if (seedAge > 25000) {
+        const newer = await fetchSeed(true);
+        if (newer) seed = newer;
+      }
+      let fr = await fanout(seed);
       // Seed TTL is ~30s (kari seedTTLMS): if the matrix got ahead of it the
       // shards answer401 — refresh once and retry, exactly like kari.
       if (!fr.ok && fr.unauthorized >= 4) {
@@ -218,6 +227,8 @@ const CANDIDATES = [
         if (fresh && fresh !== seed) {
           seed = fresh;
           fr = await fanout(seed);
+        } else if (!fresh) {
+          Object.assign(shardCodes, { seedRefresh: 'failed' });
         }
       }
       shardOk = fr.ok;
@@ -226,6 +237,8 @@ const CANDIDATES = [
 
       const sources = [...merged.values()];
       const text = JSON.stringify({
+        count: sources.length,
+        seedAgeMs: seedAge,
         sources: sources.map((x) => ({ url: x.url, quality: x.quality })),
         audioLabels: [...audioHits],
         shards: `${shardOk}/${SHARDS.length}`,
