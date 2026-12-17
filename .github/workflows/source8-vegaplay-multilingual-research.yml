@@ -1,0 +1,55 @@
+name: Source 8 candidate — VegaPlay multilingual probe
+
+# Language-first candidate from the independent cb-providers project. Static
+# review shows ID-derived IMDb page paths, HLS variants and per-stream language
+# arrays (including Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali, Japanese
+# and Korean). Research only; six fixed movie IDs, public HTTPS, no secrets,
+# 100-request cap, sanitized report. Any title-search fallback must be separately
+# checked against the production ID-solid gate.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/source8-vegaplay-multilingual-research.yml'
+      - 'backend/test/source8-multilingual-live-probe.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source8-vegaplay-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: SA7ANI/cb-providers
+          ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+          path: candidate/cb-providers
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Load reviewed provider as isolated CommonJS
+        run: cp candidate/cb-providers/providers/vegaplay.js "$RUNNER_TEMP/vegaplay.cjs"
+      - name: Probe multilingual movie IDs and inspect actual HLS tracks
+        env:
+          SOURCE8_CANDIDATE: VegaPlay
+          SOURCE8_CANARY_COUNT: '6'
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-vegaplay-${{ github.run_id }}.json
+        run: node backend/test/source8-multilingual-live-probe.mjs "$RUNNER_TEMP/vegaplay.cjs"
+      - name: Upload sanitized research report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source8-vegaplay-${{ github.run_id }}
+          path: ${{ runner.temp }}/source8-vegaplay-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30
