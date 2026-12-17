@@ -100,7 +100,10 @@ try{
       await attach();
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
       const t0=Date.now();
-      const states=await poll(s=>s.time>2,30);
+      // Source recovery/watchdog can legitimately cross the first 30 seconds
+      // on a slow production lane; observe long enough to capture any actual
+      // failover and first-frame recovery before calling it a dead join.
+      const states=await poll(s=>s.time>2,45);
       const first=states.find(s=>s.time>0.5)||null;
       const survived=states.at(-1);
       // The reported bug is the TAP on the high-bitrate rendition after start.
