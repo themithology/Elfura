@@ -15,10 +15,18 @@ await page.route('**qz.eringosanfract.com/**',route=>route.fulfill({status:200,c
 const consoleLines=[];
 const networkFailures=[];
 const keep=(list,value,max=40)=>{list.push(value);if(list.length>max)list.shift();};
-page.on('console',m=>{const t=m.text();if(/failover|duration|unavailable|source/i.test(t))keep(consoleLines,t.slice(0,220));});
-page.on('response',response=>{
+const safeEndpoint=(raw)=>{try{const url=new URL(raw);return `${url.origin}${url.pathname}`;}catch{return null;}};
+page.on('console',m=>{const t=m.text();if(/failover|duration|unavailable|source/i.test(t))keep(consoleLines,t.replace(/https?:\/\/[^\s"'<>]+/g,raw=>safeEndpoint(raw)||'[url]').slice(0,220));});
+page.on('response',async response=>{
   if(response.status()<400)return;
-  try{const url=new URL(response.url());keep(networkFailures,{status:response.status(),host:url.hostname,path:url.pathname,resourceType:response.request().resourceType()});}catch{}
+  try{
+    const url=new URL(response.url());
+    const record={status:response.status(),host:url.hostname,path:url.pathname,resourceType:response.request().resourceType()};
+    if(url.pathname==='/api/v1/stream'){
+      try{const text=(await response.text()).slice(0,512);try{const body=JSON.parse(text);record.cause=String(body.error||body.message||body.code||'').slice(0,160);}catch{record.cause=text.replace(/https?:\/\/[^\s"']+/g,'[url]').slice(0,160);}}catch{}
+    }
+    keep(networkFailures,record);
+  }catch{}
 });
 page.on('requestfailed',request=>{
   try{const url=new URL(request.url());keep(networkFailures,{status:0,host:url.hostname,path:url.pathname,error:request.failure()?.errorText??null,resourceType:request.resourceType()});}catch{}
@@ -34,9 +42,10 @@ const route=type==='tv'?`tv/${id}/1/1`:`movie/${id}`;
 const attach=()=>page.evaluate(()=>{
   const p=window.__elfura?.player;if(!p)return false;
   if(!window.__hunt){
-    window.__hunt={hlsErrors:[],switches:[],waitingTs:[],lastWait:null,waitMs:0};
-    p.on?.('server:switch',(d)=>window.__hunt.switches.push({at:Date.now(),from:p.currentSource?.sourceId||null,to:d?.targetSourceId||d?.sourceId||null,reason:d?.reason||null}));
-    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<60)window.__hunt.hlsErrors.push({details:d.details,type:d.type,fatal:!!d.fatal,status:d.response?.code||d.networkDetails?.status||null,url:d.frag?.url||d.url||null,at:Date.now()});});}};
+    window.__hunt={hlsErrors:[],switches:[],waitingTs:[],lastWait:null,waitMs:0,lastSource:p.currentSource?.sourceId||null};
+    p.on?.('server:switch',(d)=>window.__hunt.switches.push({at:Date.now(),from:window.__hunt.lastSource,to:d?.targetSourceId||d?.sourceId||null,reason:d?.reason||null}));
+    p.on?.('sourceChange',(d)=>{window.__hunt.switches.push({at:Date.now(),from:window.__hunt.lastSource,to:d?.sourceId||null,reason:'sourceChange'});window.__hunt.lastSource=d?.sourceId||window.__hunt.lastSource;});
+    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<60)window.__hunt.hlsErrors.push({details:d.details,type:d.type,fatal:!!d.fatal,status:d.response?.code||d.networkDetails?.status||null,url:(()=>{try{const u=new URL(d.frag?.url||d.url||'');return u.origin+u.pathname}catch{return null}})(),at:Date.now()});});}};
     hook();window.__hunt.hook=hook;
     p.video.addEventListener('waiting',()=>{window.__hunt.lastWait=Date.now();window.__hunt.waitingTs.push(Date.now());});
     p.video.addEventListener('playing',()=>{if(window.__hunt.lastWait){window.__hunt.waitMs+=Date.now()-window.__hunt.lastWait;window.__hunt.lastWait=null;}});
@@ -122,18 +131,19 @@ try{
       const pick=tracks.find(t=>t.id!==current)||tracks[0];
       await attach();
       const before=await snapshot();
-      await page.evaluate((tid)=>window.__elfura.player.setAudio(tid),pick.id);
+      const setAudioResult=await page.evaluate((tid)=>window.__elfura.player.setAudio(tid),pick.id);
       const after=await poll(()=>false,15);
       const last=after.at(-1)||before;
-      const switched=await page.evaluate((tid)=>window.__elfura.player.hls?.audioTrack===tid,pick.id);
-      const result={phase:2,id,type,trackCount:tracks.length,pick:{id:pick.id,label:pick.label||pick.name||''},currentBefore:current,
-        switchLanded:switched,before:{failed:before.failedSources.length,source:before.source,time:before.time},
+      const audioState=await page.evaluate(()=>{const p=window.__elfura.player;return{current:p.currentAudio?{id:p.currentAudio.id,lang:p.currentAudio.lang,kind:p.currentAudio.kind,reported:!!p.currentAudio.reported}:null,hlsTrack:p.hls?.audioTrack??null};});
+      const switchLanded=!!setAudioResult&&!!audioState.current&&String(audioState.current.lang||'').split('-')[0]===String(pick.lang||'').split('-')[0];
+      const result={phase:2,id,type,trackCount:tracks.length,pick:{id:pick.id,label:pick.label||pick.name||'',lang:pick.lang||null},currentBefore:current,
+        switchLanded,setAudioResult,audioState,before:{failed:before.failedSources.length,source:before.source,time:before.time},
+
         after:{failed:last.failedSources.length,source:last.source,time:last.time,unavailable:last.unavailable,deadended:last.deadended,
           hlsErrors:last.hlsErrors,switches:last.switches},
         console:consoleLines.slice(-8),networkFailures:networkFailures.slice(-12)};
       notice('BughuntP2',result);
-      if(last.unavailable==='true')exitCode=1;
-      if(last.time<=before.time)exitCode=1;
+      if(last.unavailable==='true'||last.time<=before.time||!switchLanded)exitCode=1;
     }
   }
 
@@ -142,8 +152,9 @@ try{
     const targets=['source-5','source-3'].map(sid=>ladder.find(s=>s.sourceId===sid)).filter(Boolean);
     if(!targets.length){notice('BughuntP3',{skipped:true,reason:'target-sources-not-in-ladder',ladder:ladder.map(s=>s.sourceId)});}
     for(const target of targets){
+      const networkStart=networkFailures.length;
       await attach();
-      await page.evaluate(()=>{const h=window.__hunt;h.waitingTs=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=0;});
+      await page.evaluate(()=>{const h=window.__hunt;h.waitingTs=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;});
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
       let played=0,loadFailed=false;
       const buf={polls:0,true:0};
@@ -158,10 +169,14 @@ try{
       }
       const end=await snapshot();
       const stat=await page.evaluate((sid)=>{try{const p=window.__elfura.player;const v=p.sourceBufferingHistory?.get?.(sid);return{prone:!!p.isSourceBufferingProne?.(sid),stallCount:v?.stallCount??0,totalStallMs:v?.totalStallMs??0};}catch(e){return{error:String(e).slice(0,80)};}},target.sourceId).catch(()=>({error:'eval'}));
+      const bufferingFraction=buf.polls?+(buf.true/buf.polls).toFixed(2):0;
+      const targetNetworkFailures=networkFailures.slice(networkStart);
+      const stream403=targetNetworkFailures.some(f=>f.status===403&&f.path==='/api/v1/stream');
       notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,
-        waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction:buf.polls?+(buf.true/buf.polls).toFixed(2):0,
+        waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction,
         bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
-        maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches,networkFailures:networkFailures.slice(-16),console:consoleLines.slice(-6)});
+        maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches,networkFailures:targetNetworkFailures.slice(-16),console:consoleLines.slice(-6)});
+      if(target.sourceId==='source-5'&&(played<8||bufferingFraction>0.35||stream403))exitCode=1;
     }
   }
 }catch(e){
