@@ -42,7 +42,11 @@ jobs:
       - name: Probe Play4u ID lookups, HLS, variants, languages, and media bytes
         env:
           SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-play4u-${{ github.run_id }}.json
-        run: node backend/test/source8-play4u-live-probe.mjs candidate/nuvio-in/providers/play4u.js
+        run: |
+          # The upstream plugin is a CommonJS file without its own package.json;
+          # copy to .cjs so Elfura's surrounding type=module scope cannot reinterpret it.
+          cp candidate/nuvio-in/providers/play4u.js "$RUNNER_TEMP/play4u.cjs"
+          node backend/test/source8-play4u-live-probe.mjs "$RUNNER_TEMP/play4u.cjs"
       - name: Upload sanitized research report
         if: always()
         uses: actions/upload-artifact@v4
