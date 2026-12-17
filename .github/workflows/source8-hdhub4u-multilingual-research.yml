@@ -2,17 +2,17 @@ name: Source 8 candidate — HDHub4u multilingual probe
 
 # Language-first lead selected from the reviewed adapter's explicit 9-language
 # parser (English, Hindi, Tamil, Telugu, Malayalam, Kannada, Bengali, Punjabi,
-# Marathi) and Multi Audio labeling. Research only. Six fixed movie TMDB IDs,
+# Marathi) and Multi Audio labeling. Research only. Two fixed movie TMDB IDs,
 # public HTTPS only, no secrets, 100-request cap, and sanitized language/media
-# evidence. The adapter expects the host to inject Cheerio globally, which the
-# probe recreates. Static lookup has a title-search fallback, so this is only a
-# capability screen, not production qualification.
+# evidence classified by provider/catalog/extractor/media stage. The adapter
+# expects a host-injected Cheerio global, recreated here. Static lookup has a
+# title-search fallback, so this diagnostic is not production qualification.
 on:
   workflow_dispatch:
   push:
     paths:
       - '.github/workflows/source8-hdhub4u-multilingual-research.yml'
-      - 'backend/test/source8-multilingual-live-probe.mjs'
+      - 'backend/test/source8-hdhub4u-diagnostic.mjs'
 
 permissions:
   contents: read
@@ -47,10 +47,10 @@ jobs:
       - name: Probe multilingual movie IDs and inspect media options
         env:
           SOURCE8_CANDIDATE: HDHub4u
-          SOURCE8_CANARY_COUNT: '6'
+          SOURCE8_CANARY_COUNT: '2'
           SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-hdhub4u-${{ github.run_id }}.json
           NODE_OPTIONS: --require=${{ runner.temp }}/hdhub4u-preload.cjs
-        run: node backend/test/source8-multilingual-live-probe.mjs "$RUNNER_TEMP/hdhub4u.cjs"
+        run: node backend/test/source8-hdhub4u-diagnostic.mjs "$RUNNER_TEMP/hdhub4u.cjs"
       - name: Upload sanitized research report
         if: always()
         uses: actions/upload-artifact@v4
