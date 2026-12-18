@@ -88,8 +88,13 @@ function titleMatch(candidate, sample) {
   const candidateYear = yearMatch?.[0] || '';
   const core = yearMatch ? raw.slice(0, yearMatch.index) : stripType(raw);
   const clean = normalizeTitle(stripType(core));
-  const yearOk = !sample.year || !candidateYear || candidateYear === String(sample.year);
+  const yearOk = sample.type === 'tv' || !sample.year || !candidateYear || candidateYear === String(sample.year);
   return wanted.has(clean) && yearOk;
+}
+function seasonMatch(candidate, sample) {
+  if (sample.type !== 'tv') return true;
+  const matches = [...String(candidate || '').matchAll(/\b(?:season\s*|s)0*(\d{1,3})\b/gi)].map((x) => Number(x[1]));
+  return matches.length > 0 && matches.every((season) => season === sample.season);
 }
 function linksIn(html, baseUrl) {
   const $ = cheerio.load(html);
@@ -103,11 +108,31 @@ function linksIn(html, baseUrl) {
 }
 function caseList() {
   return [
-    { provider: 'MoviesDrive (TojiX)', base: 'https://new3.moviesdrive.cyou', search: (base, title) => `${base}/search/${encodeURIComponent(title).replace(/%20/g, '+')}`, selector: 'div.movies-grid a[href]', titleSelector: 'p.poster-title', movie: { type: 'movie', title: 'Inception', originalTitle: 'Inception', year: '2010' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
-    { provider: 'MoviesMod (TojiX)', base: 'https://moviesmod.fi', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}%20`, selector: 'article.latestPost.excerpt', titleSelector: 'h2.title a', movie: { type: 'movie', title: 'Inception', originalTitle: 'Inception', year: '2010' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
-    { provider: 'DesireMovies (TojiX)', base: 'https://1desiremovies.xyz', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}`, selector: 'article, .movie, .post', titleSelector: 'h2 a, h3 a, .title a', movie: { type: 'movie', title: 'Jawan', originalTitle: 'Jawan', year: '2023' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
-    { provider: 'KatMovieHD (TojiX)', base: 'https://new.katmoviehd.top', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}`, selector: 'article, .movie, .post', titleSelector: 'h2 a, h3 a, .title a', movie: { type: 'movie', title: 'Jawan', originalTitle: 'Jawan', year: '2023' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
-    { provider: 'Movies4u (TojiX)', base: 'https://movies4u.gp', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}`, selector: 'article, .movie, .post', titleSelector: 'h2 a, h3 a, .title a', movie: { type: 'movie', title: 'Jawan', originalTitle: 'Jawan', year: '2023' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
+    { provider: 'MoviesDrive (TojiX)', base: 'https://new3.moviesdrive.cyou', search: (base, title) => `${base}/search/${encodeURIComponent(title).replace(/%20/g, '+')}`, selector: 'div.movies-grid a[href]', titleSelector: 'p.poster-title', movie: { type: 'movie', title: 'Inception', originalTitle: 'Inception', year: '2010' }, tv: [
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 2 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 2, episode: 1 },
+    ] },
+    { provider: 'MoviesMod (TojiX)', base: 'https://moviesmod.fi', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}%20`, selector: 'article.latestPost.excerpt', titleSelector: 'h2.title a', movie: { type: 'movie', title: 'Inception', originalTitle: 'Inception', year: '2010' }, tv: [
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 2 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 2, episode: 1 },
+    ] },
+    { provider: 'DesireMovies (TojiX)', base: 'https://1desiremovies.xyz', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}`, selector: 'article, .movie, .post', titleSelector: 'h2 a, h3 a, .title a', movie: { type: 'movie', title: 'Jawan', originalTitle: 'Jawan', year: '2023' }, tv: [
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 2 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 2, episode: 1 },
+    ] },
+    { provider: 'KatMovieHD (TojiX)', base: 'https://new.katmoviehd.top', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}`, selector: 'article, .movie, .post', titleSelector: 'h2 a, h3 a, .title a', movie: { type: 'movie', title: 'Jawan', originalTitle: 'Jawan', year: '2023' }, tv: [
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 2 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 2, episode: 1 },
+    ] },
+    { provider: 'Movies4u (TojiX)', base: 'https://movies4u.gp', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}`, selector: 'article, .movie, .post', titleSelector: 'h2 a, h3 a, .title a', movie: { type: 'movie', title: 'Jawan', originalTitle: 'Jawan', year: '2023' }, tv: [
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 2 },
+      { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 2, episode: 1 },
+    ] },
   ];
 }
 async function resolveLinks(rawLinks) {
@@ -147,35 +172,40 @@ async function probe(site, sample) {
     });
     result.matched_pages = rows.length;
     result.search_titles = rows.slice(0, 8).map((row) => row.title.slice(0, 100));
-    const matches = rows.filter((row) => titleMatch(row.title, sample));
+    const matches = rows.filter((row) => titleMatch(row.title, sample) && seasonMatch(row.title, sample));
     result.identity_matches = matches.length;
     for (const match of matches.slice(0, 2)) {
       const detail = await page(match.url);
       if (!detail) continue;
       const $detail = cheerio.load(detail.html);
       const detailTitle = $detail('h1.entry-title, h1.title.single-title.entry-title, title').first().text().trim();
-      if (!titleMatch(detailTitle, sample)) continue;
+      if (!titleMatch(detailTitle, sample) || !seasonMatch(`${detailTitle} ${match.url}`, sample)) continue;
       result.detail_identity_matches += 1;
       const detailLinks = linksIn(detail.html, detail.url);
       let candidateLinks = [];
       if (sample.type === 'tv') {
-        let activeSeason = 0;
         const $detail = cheerio.load(detail.html);
-        const nodes = [];
-        $detail('h1,h2,h3,h4,h5,h6,a').each((_, node) => nodes.push({ tag: node.tagName.toLowerCase(), text: $detail(node).text().trim(), href: $detail(node).attr('href') }));
-        for (const node of nodes) {
-          if (/^h[1-6]$/.test(node.tag)) {
-            const sm = /\b(?:season|s)\s*0*(\d{1,3})\b/i.exec(node.text);
-            if (sm) activeSeason = Number(sm[1]);
-          } else if (node.href) {
-            const seasonMatch = /\bs\s*0*(\d{1,3})\s*e\s*0*(\d{1,4})\b/i.exec(node.text);
-            const episodeMatch = /\b(?:episode|ep)\s*0*(\d{1,4})\b/i.exec(node.text);
-            const targetSeason = seasonMatch ? Number(seasonMatch[1]) : activeSeason;
-            const targetEpisode = seasonMatch ? Number(seasonMatch[2]) : episodeMatch ? Number(episodeMatch[1]) : 0;
-            if (targetSeason === sample.season && targetEpisode === sample.episode) {
-              result.episode_matches += 1;
-              candidateLinks.push({ href: new URL(node.href, detail.url).toString(), text: node.text });
-            }
+        let currentQuality = '';
+        for (const heading of $detail('h5').toArray()) {
+          const section = $detail(heading);
+          const text = section.text().replace(/\s+/g, ' ').trim();
+          const link = section.find('a[href]').first();
+          const href = link.attr('href') || '';
+          if (!href && /\b\d{3,4}p\b/i.test(text) && /\b(?:MB|GB)\/E\b/i.test(text)) currentQuality = text;
+          if (!/mdrive\.lol\/archive\//i.test(href) || !/single episode/i.test(link.text())) continue;
+          const archive = await page(href);
+          if (!archive || archive.error) continue;
+          const $archive = cheerio.load(archive.html);
+          let episode = 0;
+          for (const item of $archive('h5').toArray()) {
+            const row = $archive(item);
+            const rowText = row.text().replace(/\s+/g, ' ').trim();
+            const matchEp = /^(?:EP|Episode)\s*0*(\d+)\s*[–-]/i.exec(rowText);
+            if (matchEp) { episode = Number(matchEp[1]); continue; }
+            const serverHref = row.find('a[href]').first().attr('href') || '';
+            if (episode !== sample.episode || !/(?:hubcloud\.|gdflix\.vip\/file\/|only-apis\.com\/file\/)/i.test(serverHref)) continue;
+            result.episode_matches += 1;
+            candidateLinks.push({ href: new URL(serverHref, archive.url).toString(), text: `${currentQuality} ${row.text()}`.trim() });
           }
         }
       } else {
@@ -192,7 +222,7 @@ async function probe(site, sample) {
 const sites = caseList();
 const results = [];
 for (const site of sites) {
-  for (const sample of [site.movie, site.tv]) results.push(await probe(site, sample));
+  for (const sample of [site.movie, ...site.tv]) results.push(await probe(site, sample));
 }
 const qualified = [...new Set(results.filter((x) => x.direct_mkv_bytes > 0).map((x) => x.provider))];
 const report = { researched_repository: 'https://github.com/sezkc16/TojiX', source_commit: process.env.TOJIX_RESEARCH_REF || 'unknown', tested_at: new Date().toISOString(), title_cases: results.length, providers_with_mkv_bytes: qualified, requests: requestTally, results };

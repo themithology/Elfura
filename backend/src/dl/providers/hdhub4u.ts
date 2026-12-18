@@ -264,4 +264,4 @@ export function createHdhub4uSource(options: { baseUrl?: string; fetchImpl?: typ
   };
 }
 
-export const hdhub4uInternals = { catalogMatch, releaseTitle, parseEpisode, episodeLinkBlocks, movieLinkBlocks, allowedMirror };
+export const hdhub4uInternals = { catalogMatch, releaseTitle, parseEpisode, episodeLinkBlocks, movieLinkBlocks, allowedMirror, searchCatalog };
