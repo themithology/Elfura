@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DlCandidate, DlMetadata, DlQuery, DlSource } from './types.js';
 import { dedupeCandidates } from './helpers.js';
 import { createFourKHdHubSource } from './providers/fourkhdhub.js';
-import { createDramachiSource } from './providers/dramachi.js';
+import { createMoviesDriveSource } from './providers/moviesdrive.js';
 
 export interface DlApiOptions {
   apiKeys: string;
@@ -158,8 +158,9 @@ export function createDlApi(options: DlApiOptions) {
 export function createDefaultDlSources() {
   // Keep the standalone download catalog isolated from Elfura's playback registry.
   // MovieBox itself is intentionally not listed here: the prior live probe found
-  // its signed MP4 links HTTP 426 and no accessible MKV body. The TUI's regional
-  // BDIX providers are also omitted: one uses private LAN addresses and the other
-  // is HTTP-only, unsuitable for a public HTTPS API.
-  return [createFourKHdHubSource(), createDramachiSource()] as DlSource[];
+  // its signed MP4 links HTTP 426 and no accessible MKV body. Dramachi was removed
+  // from production after the multilingual live matrix returned zero usable MKVs.
+  // The TUI's regional BDIX providers are also omitted: one uses private LAN
+  // addresses and the other is HTTP-only, unsuitable for a public HTTPS API.
+  return [createFourKHdHubSource(), createMoviesDriveSource()] as DlSource[];
 }

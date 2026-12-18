@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createDlApi } from '../../dist/backend/dl/index.js';
+import { createDefaultDlSources, createDlApi } from '../../dist/backend/dl/index.js';
 import { createFourKHdHubSource, fourkhdhubInternals } from '../../dist/backend/dl/providers/fourkhdhub.js';
 import { createDramachiSource } from '../../dist/backend/dl/providers/dramachi.js';
 import { createHdhub4uSource } from '../../dist/backend/dl/providers/hdhub4u.js';
 import { createMoviesDriveSource, moviesDriveInternals } from '../../dist/backend/dl/providers/moviesdrive.js';
 import { createBackendServer } from '../../dist/backend/index.js';
+
+assert.deepEqual(createDefaultDlSources().map(({ id }) => id), ['4khdhub', 'moviesdrive']);
 
 const query = { type: 'movie', tmdbId: '123', season: undefined, episode: undefined };
 const metadata = { title: 'Example Film', originalTitle: 'Example Film', year: '2020', imdbId: 'tt1234567' };
