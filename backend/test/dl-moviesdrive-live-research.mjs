@@ -42,7 +42,10 @@ for (const probe of probes) {
 }
 const report = { provider: 'MoviesDrive candidate (not registered)', host: 'new3.moviesdrive.cyou', tested_at: new Date().toISOString(), results };
 if (process.env.DL_MOVIESDRIVE_REPORT) await writeFile(process.env.DL_MOVIESDRIVE_REPORT, `${JSON.stringify(report, null, 2)}\n`);
-const summary = { provider: report.provider, rows: results.map(({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages, error }) => ({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages: stages.map(({ stage, response, identity_matches, identity_match, archive_pages, matched_mirrors, mirror_hosts }) => ({ stage, response, identity_matches, identity_match, archive_pages, matched_mirrors, mirror_hosts })), error })) };
+const rows = results.map(({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages, error }) => ({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages: stages.map(({ stage, response, identity_matches, identity_match, archive_pages, matched_mirrors, mirror_hosts }) => ({ stage, response, identity_matches, identity_match, archive_pages, matched_mirrors, mirror_hosts })), error }));
+const summary = { provider: report.provider, rows };
 console.log(JSON.stringify(summary, null, 2));
-const encoded = JSON.stringify(summary).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-console.log(`::warning title=MoviesDrive strict title and MKV-byte probe::${encoded}`);
+for (const row of rows) {
+  const encoded = JSON.stringify(row).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  console.log(`::warning title=MoviesDrive probe ${row.title}::${encoded}`);
+}
