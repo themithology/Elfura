@@ -279,4 +279,18 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   const { appendFile } = await import('node:fs/promises');
   await appendFile(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
 }
+for (const canary of report.canaries) {
+  const evidence = {
+    title: canary.title,
+    anilistId: canary.anilistId,
+    replicas: canary.replicas.map(({ apiReplica, status, elapsedMs, outcome, sourceCount, providers }) =>
+      ({ apiReplica, status, elapsedMs, outcome, sourceCount, providers })),
+    selectedProvider: canary.selectedProvider || null,
+    selectedFormatHint: canary.selectedFormatHint || null,
+    providerReportedHindiHint: canary.providerReportedHindiHint ?? null,
+    proxyManifest: canary.proxyManifest,
+  };
+  console.log(`::notice title=HindiAnime-${canary.anilistId}::${JSON.stringify(evidence)}`);
+}
+console.log(`::notice title=HindiAnime-summary::${JSON.stringify(report.summary)}`);
 console.log(JSON.stringify(report, null, 2));
