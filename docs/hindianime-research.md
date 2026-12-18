@@ -14,6 +14,12 @@ The reviewed frontend uses four public API replica bases on Render and requests 
 
 A bounded GitHub Actions probe is defined in `.github/workflows/hindianime-live-qualification.yml`. It checks three fixed AniList IDs across the four published replicas, and makes at most one bounded proxy-manifest request per title. It records only status/timing, provider name, response format, and HLS audio metadata; stream URLs and response bodies are omitted from artifacts. It does not enable or integrate the source.
 
+### First live screen — Actions run `50241027358`
+
+The probe sent 12 ID-addressed episode requests: three fixed AniList IDs (`20`, `101922`, `113415`) across the four API replicas. For **each** title, replicas 1, 2, and 4 returned HTTP 503, while replica 3 returned HTTP 401. There were **0 supported provider rows**, so no proxy-manifest requests were made and no Hindi track or playback was verified. Request times ranged about 0.25–0.97 seconds; this was not a long cold-start wait.
+
+**Result: not qualified; do not integrate.** This run establishes that the published API pool was unavailable/unauthorized from the Actions vantage at that time—not that the repo's code lacks Hindi streams. No retries or alternate endpoint guesses were made. Before spending another probe, obtain from the owner a currently supported public endpoint or authorized self-hosting instructions for the Hindi API backend. Do not bypass the 401 or use credentials that were not intentionally issued for Elfura.
+
 ## Evidence gate before integration
 
 1. Correct AniList identity and season/episode resolution for multiple anime.
