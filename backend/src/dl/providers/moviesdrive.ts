@@ -13,6 +13,7 @@ function brandHost(host: string, brand: string): boolean {
 }
 function decodeHtml(value: string): string {
   return value.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&ndash;/gi, '–').replace(/&mdash;/gi, '—').replace(/&nbsp;/gi, ' ')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (_m, n: string) => String.fromCodePoint(Math.min(0x10ffff, Number(n))))
     .replace(/&#x([\da-f]+);/gi, (_m, n: string) => String.fromCodePoint(Math.min(0x10ffff, Number.parseInt(n, 16))));
 }
@@ -159,7 +160,7 @@ function episodeMirrors(html: string, base: URL, query: DlQuery, quality: string
     for (const anchor of anchors(h5)) {
       let url: URL;
       try { url = new URL(anchor.href, base); } catch { continue; }
-      if (brandHost(url.hostname, 'hubcloud')) found.push({ href: url.toString(), label: `${quality} ${text} ${anchor.text}`.trim() });
+      if (brandHost(url.hostname, 'hubcloud') && url.pathname.startsWith('/drive/')) found.push({ href: url.toString(), label: `${quality} ${text} ${anchor.text}`.trim() });
       if (/\.mkv(?:$|[?#])/i.test(url.href)) found.push({ href: url.toString(), label: `${quality} ${text} ${anchor.text}`.trim() });
       if (url.hostname === 'mdrive.lol' && url.pathname.startsWith('/archive/')) found.push({ href: url.toString(), label: `${quality} ${text}`.trim() });
     }

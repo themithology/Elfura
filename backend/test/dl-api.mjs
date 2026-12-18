@@ -107,10 +107,10 @@ const moviesDriveFetch = async (input, init = {}) => {
     return new Response('<h5><a href="https://cdn.example/files/example-film-2020.mkv">Direct MKV 1080p</a></h5>', { headers: { 'content-type': 'text/html' } });
   }
   if (url.hostname === 'mdrive.lol' && url.pathname === '/archive/series-s01/') {
-    return new Response('<h5>EP01 – 720p [175MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e01.mkv">Episode 1 MKV</a></h5><h5>EP02 – 720p [180MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e02.mkv">Episode 2 MKV</a></h5><h5>EP10 – 720p [190MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e10.mkv">Episode 10 MKV</a></h5>', { headers: { 'content-type': 'text/html' } });
+    return new Response('<h5>EP01 &ndash; 720p [175MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e01.mkv">Episode 1 MKV</a></h5><h5>EP02 &ndash; 720p [180MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e02.mkv">Episode 2 MKV</a></h5><h5>EP10 &ndash; 720p [190MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e10.mkv">Episode 10 MKV</a></h5>', { headers: { 'content-type': 'text/html' } });
   }
   if (url.hostname === 'mdrive.lol' && url.pathname === '/archive/series-s02/') {
-    return new Response('<h5>EP01 – 720p [175MB]</h5><h5><a href="https://cdn.example/files/example-series-s02e01.mkv">Episode 1 MKV</a></h5>', { headers: { 'content-type': 'text/html' } });
+    return new Response('<h5>EP01 &ndash; 720p [175MB]</h5><h5><a href="https://cdn.example/files/example-series-s02e01.mkv">Episode 1 MKV</a></h5>', { headers: { 'content-type': 'text/html' } });
   }
   throw new Error(`unexpected MoviesDrive fixture route ${url.hostname}${url.pathname}`);
 };
