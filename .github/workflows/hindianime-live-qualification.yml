@@ -1,0 +1,44 @@
+name: HindiAnime Hindi-dub research qualification
+
+# Owner-authorized, fixed AniList-ID probe. It is intentionally research-only:
+# it neither registers a production provider nor treats an HLS label as proof
+# of spoken Hindi. All live egress stays on GitHub-hosted runners.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/test/hindianime-live-qualification.mjs'
+      - '.github/workflows/hindianime-live-qualification.yml'
+      - 'docs/hindianime-research.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hindianime-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-probe:
+    name: fixed AniList IDs, Hindi API replicas, and bounded HLS proxy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Probe authorized HindiAnime endpoints
+        env:
+          HINDIANIME_REPORT_PATH: ${{ runner.temp }}/hindianime-${{ github.run_id }}.json
+        run: node backend/test/hindianime-live-qualification.mjs
+      - name: Upload sanitized report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hindianime-research-${{ github.run_id }}
+          path: ${{ runner.temp }}/hindianime-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30
