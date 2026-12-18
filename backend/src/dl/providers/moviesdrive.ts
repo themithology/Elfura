@@ -166,13 +166,17 @@ function episodeMirrors(html: string, base: URL, query: DlQuery, quality: string
   }
   return found.slice(0, 24);
 }
-async function resolveArchive(raw: string, query: DlQuery, quality: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<Array<{ href: string; label: string }>> {
+async function resolveArchive(raw: string, query: DlQuery, quality: string, fetchImpl: typeof fetch, signal?: AbortSignal, onResearch?: (event: Record<string, unknown>) => void): Promise<Array<{ href: string; label: string }>> {
   const archiveUrl = safePublicHttpsUrl(raw);
   if (!archiveUrl || archiveUrl.hostname !== 'mdrive.lol' || !archiveUrl.pathname.startsWith('/archive/')) return [];
   const archive = await fetchPage(archiveUrl.toString(), fetchImpl, (url) => isPageHost(url, archiveUrl.hostname), signal);
-  if (!archive) return [];
-  if (query.type === 'tv') return episodeMirrors(archive.html, archive.url, query, quality);
-  return anchors(archive.html).flatMap((anchor) => {
+  if (!archive) { onResearch?.({ stage: 'archive', type: query.type, season: query.season, episode: query.episode, response: 'unavailable' }); return []; }
+  if (query.type === 'tv') {
+    const mirrors = episodeMirrors(archive.html, archive.url, query, quality);
+    onResearch?.({ stage: 'archive', type: query.type, season: query.season, episode: query.episode, response: 'ok', matched_mirrors: mirrors.length, mirror_hosts: [...new Set(mirrors.map((item) => new URL(item.href).hostname))] });
+    return mirrors;
+  }
+  const mirrors = anchors(archive.html).flatMap((anchor) => {
     try {
       const url = new URL(anchor.href, archive.url);
       if (brandHost(url.hostname, 'hubcloud') && url.pathname.startsWith('/drive/')) return [{ href: url.toString(), label: anchor.text || quality }];
@@ -180,9 +184,11 @@ async function resolveArchive(raw: string, query: DlQuery, quality: string, fetc
       return [];
     } catch { return []; }
   }).slice(0, 24);
+  onResearch?.({ stage: 'archive', type: query.type, response: 'ok', matched_mirrors: mirrors.length, mirror_hosts: [...new Set(mirrors.map((item) => new URL(item.href).hostname))] });
+  return mirrors;
 }
 
-export function createMoviesDriveSource(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}): DlSource {
+export function createMoviesDriveSource(options: { baseUrl?: string; fetchImpl?: typeof fetch; onResearch?: (event: Record<string, unknown>) => void } = {}): DlSource {
   const base = safePublicHttpsUrl(options.baseUrl || process.env.ELFURA_DL_MOVIESDRIVE_BASE || DEFAULT_BASE);
   const fetchImpl = options.fetchImpl ?? fetch;
   return {
@@ -191,15 +197,21 @@ export function createMoviesDriveSource(options: { baseUrl?: string; fetchImpl?:
     async resolve(query: DlQuery, metadata: DlMetadata, signal?: AbortSignal): Promise<DlCandidate[]> {
       if (!base || !brandHost(base.hostname, 'moviesdrive')) return [];
       const search = await fetchPage(searchUrl(base, metadata.title).toString(), fetchImpl, (url) => isPageHost(url, base.hostname), signal);
-      if (!search) return [];
-      const rows = searchRows(search.html, search.url).filter((row) => catalogMatch(row.title, row.url, query, metadata)).slice(0, 3);
+      const baseEvent = { type: query.type, year: metadata.year, season: query.season, episode: query.episode };
+      if (!search) { options.onResearch?.({ ...baseEvent, stage: 'search', response: 'unavailable' }); return []; }
+      const allRows = searchRows(search.html, search.url);
+      const rows = allRows.filter((row) => catalogMatch(row.title, row.url, query, metadata)).slice(0, 3);
+      options.onResearch?.({ ...baseEvent, stage: 'search', response: 'ok', result_count: allRows.length, identity_matches: rows.length });
       const output: DlCandidate[] = [];
       for (const row of rows) {
         const detail = await fetchPage(row.url.toString(), fetchImpl, (url) => isPageHost(url, base.hostname), signal);
-        if (!detail || !catalogMatch(detailTitle(detail.html), row.url, query, metadata)) continue;
+        if (!detail) { options.onResearch?.({ ...baseEvent, stage: 'detail', response: 'unavailable', page_host: row.url.hostname }); continue; }
+        const matchedTitle = catalogMatch(detailTitle(detail.html), row.url, query, metadata);
+        if (!matchedTitle) { options.onResearch?.({ ...baseEvent, stage: 'detail', response: 'identity_mismatch', page_host: row.url.hostname }); continue; }
         const pages = linksFromDetail(detail.html, detail.url, query);
+        options.onResearch?.({ ...baseEvent, stage: 'detail', response: 'ok', identity_match: true, archive_pages: pages.length });
         for (const archive of pages) {
-          const mirrors = await resolveArchive(archive.href, query, archive.label, fetchImpl, signal);
+          const mirrors = await resolveArchive(archive.href, query, archive.label, fetchImpl, signal, options.onResearch);
           for (const mirror of mirrors.slice(0, MAX_MIRRORS)) {
             const safeMirror = safePublicHttpsUrl(mirror.href);
             if (!safeMirror) continue;
