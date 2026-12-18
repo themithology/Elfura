@@ -29,6 +29,24 @@ const fileSignals = ['.mkv', 'matroska', 'pixeldrain', 'hubcloud', 'hubdrive', '
 const multilingualSignals = ['hindi', 'tamil', 'telugu', 'malayalam', 'kannada', 'bengali', 'punjabi', 'marathi', 'urdu', 'english', 'japanese', 'korean', 'spanish', 'french', 'arabic'];
 const titleSignals = ['tmdb', 'imdb', 'release year', 'season', 'episode', 'original title', 'search title'];
 const found = new Map();
+const curatedRepos = [
+  'SA7ANI/cb-providers', 'Shreesh-o/nuvio-in', 'sezkc16/TojiX',
+  'Inside4ndroid/TMDB-Embed-API', 'kartik01001/ad-skid',
+  'mesamirh/MovieBox-Tui', 'ManmeetSingh122/4khdhub-scraper',
+  'jatt-bot/OTT-Poster-Scraper', 'Useid7009/vegamovies-cloudstream-repo',
+  'ueer5575/movies', 'xrce/mls',
+];
+for (const fullName of curatedRepos) {
+  try {
+    const repo = await github(`${api}/repos/${fullName}`);
+    if (repo.full_name && !repo.archived && !repo.disabled) found.set(repo.full_name, {
+      full_name: repo.full_name, html_url: repo.html_url,
+      description: String(repo.description || '').slice(0, 240), default_branch: repo.default_branch,
+      stars: repo.stargazers_count, pushed_at: repo.pushed_at, license: repo.license?.spdx_id || null,
+      queries: ['curated independent source/provider lead'],
+    });
+  } catch (error) { failures.push({ stage: 'curated-repository', repo: fullName, error: error.message }); }
+}
 for (const query of queries) {
   try {
     const data = await github(`${api}/search/repositories?q=${encodedQuery(query)}&per_page=30&sort=updated`);
@@ -53,7 +71,7 @@ const candidates = [...found.values()].sort((a, b) => b.stars - a.stars || Strin
 for (const repo of candidates) {
   try {
     const tree = await github(`${api}/repos/${repo.full_name}/git/trees/${encodeURIComponent(repo.default_branch)}?recursive=1`);
-    const paths = (tree.tree || []).filter((entry) => entry.type === 'blob' && /\.(?:js|cjs|mjs|ts|py|kt|rs|go|java)$/i.test(entry.path) && /(provider|scrap|extract|download|movie|film|source|resolver)/i.test(entry.path));
+    const paths = (tree.tree || []).filter((entry) => entry.type === 'blob' && /\.(?:js|cjs|mjs|ts|py|kt|rs|go|java)$/i.test(entry.path) && /(provider|scrap|extract|download|movie|film|source|resolver)/i.test(entry.path)).sort((a, b) => { const score = (p) => (/(provider|extract|download|scrap)/i.test(p) ? 4 : 0) + (/(movie|film|source|resolver)/i.test(p) ? 2 : 0); return score(b.path) - score(a.path) || a.path.localeCompare(b.path); });
     repo.code_paths = paths.slice(0, 60).map((entry) => entry.path);
     repo.code_scan = { scanned_files: 0, file_delivery_signal_count: 0, multilingual_signal_count: 0, title_identity_signal_count: 0, language_hits: [], file_hits: [], identity_hits: [] };
     const selected = paths.slice(0, 4);
@@ -108,4 +126,10 @@ const summary = [
   ...candidates.slice(0, 30).map((repo) => `| [${repo.full_name}](${repo.html_url}) | ${repo.stars} | ${repo.license || 'unknown'} | ${repo.code_scan?.file_hits?.join(', ') || '—'} | ${repo.code_scan?.language_hits?.join(', ') || '—'} | ${repo.code_scan?.identity_hits?.join(', ') || '—'} | ${repo.pushed_at?.slice(0, 10) || '—'} |`),
 ].join('\n') + '\n';
 if (process.env.GITHUB_STEP_SUMMARY) await writeFile(process.env.GITHUB_STEP_SUMMARY, summary);
-console.log(JSON.stringify({ queries: queries.length, unique_repositories_considered: found.size, repositories_static_scanned: candidates.length, top_candidates: candidates.slice(0, 15).map(({ full_name, html_url, stars, license, code_scan }) => ({ full_name, html_url, stars, license, code_scan })), failure_count: failures.length }, null, 2));
+const publicTop = candidates.slice(0, 20).map(({ full_name, html_url, stars, license, code_scan, code_paths }) => ({ full_name, html_url, stars, license, file_hits: code_scan?.file_hits || [], language_hits: code_scan?.language_hits || [], title_hits: code_scan?.identity_hits || [], sample_paths: (code_paths || []).slice(0, 3) }));
+const summaryPayload = { queries: queries.length, unique_repositories_considered: found.size, repositories_static_scanned: candidates.length, top_candidates: publicTop, failure_count: failures.length };
+console.log(JSON.stringify(summaryPayload, null, 2));
+for (const item of publicTop) {
+  const body = JSON.stringify(item).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  console.log(`::warning title=GitHub lead ${item.full_name}::${body}`);
+}
