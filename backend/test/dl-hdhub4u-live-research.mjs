@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { createHdhub4uSource, hdhub4uInternals } from '../../dist/backend/dl/providers/hdhub4u.js';
-import { hasExactIdentity, normalizeTitle, safePublicHttpsUrl } from '../../dist/backend/dl/helpers.js';
+import { hasExactIdentity, languageFromName, normalizeTitle, safePublicHttpsUrl } from '../../dist/backend/dl/helpers.js';
 
 const baseUrl = process.env.ELFURA_DL_HDHUB4U_BASE || 'https://new17.hdhub4u.cl/';
 const base = safePublicHttpsUrl(baseUrl);
@@ -158,7 +158,9 @@ for (const probe of probes) {
     return {
       generated_label: String(candidate.name || '').slice(0, 220),
       quality: candidate.quality || '', language: candidate.language || '',
-      host: candidateUrl?.hostname || '', actual_file_names: actualNames,
+      host: candidateUrl?.hostname || '', actual_file_names: actualNames.slice(0, 3),
+      filename_languages: [...new Set(actualNames.map(languageFromName).filter(Boolean))],
+      language_verified_by_filename: Boolean(candidate.language && actualNames.some((filename) => normalizeTitle(languageFromName(filename)) === normalizeTitle(candidate.language))),
       range_responses: matchingProbes.slice(0, 3).map(({ status, content_type, actual_filename }) => ({ status, content_type, actual_filename })),
       release_filename_identity_verified: filenameIdentity,
     };
