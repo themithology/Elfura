@@ -55,7 +55,7 @@ function catalogMatch(row: Record<string, unknown>, query: DlQuery, metadata: Dl
   if (!hasExactIdentity(core, year, query, metadata)) return null;
   const category = Array.isArray(row.category) ? row.category.join(' ') : String(row.category || row.categories || '');
   const permalink = String(row.permalink || row.link || '');
-  const categoryHasTv = /\b(?:tv|series|season|episode|web series)\b/i.test(`${category} ${rawTitle} ${permalink}`);
+  const categoryHasTv = /\b(?:tv|series|season|episode|web series)\b/i.test(`${category} ${rawTitle}`);
   if (query.type === 'tv' && !categoryHasTv) return null;
   if (query.type === 'movie' && categoryHasTv) return null;
   const url = safePublicHttpsUrl(permalink);
