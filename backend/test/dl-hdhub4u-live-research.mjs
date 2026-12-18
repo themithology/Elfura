@@ -4,7 +4,27 @@ import { hasExactIdentity, normalizeTitle, safePublicHttpsUrl } from '../../dist
 
 const baseUrl = process.env.ELFURA_DL_HDHUB4U_BASE || 'https://new17.hdhub4u.cl/';
 const base = safePublicHttpsUrl(baseUrl);
-const source = createHdhub4uSource({ baseUrl });
+const counts = { phases: Object.create(null) };
+let activePhase = 'catalog_diagnostics';
+function phaseCounts() {
+  return counts.phases[activePhase] ||= { requests: 0, statuses: {}, routes: {} };
+}
+function routeBucket(url) {
+  if (url.hostname === 'search.pingora.fyi') return 'catalog-search';
+  if (base && url.hostname === base.hostname) return `provider-page/${url.pathname.split('/').filter(Boolean)[0] || 'root'}`;
+  return `mirror/${url.hostname}`;
+}
+const trackedFetch = async (input, init = {}) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  const phase = phaseCounts();
+  phase.requests += 1;
+  const route = routeBucket(url);
+  phase.routes[route] = (phase.routes[route] || 0) + 1;
+  const response = await fetch(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000) });
+  phase.statuses[response.status] = (phase.statuses[response.status] || 0) + 1;
+  return response;
+};
+const source = createHdhub4uSource({ baseUrl, fetchImpl: trackedFetch });
 const probes = [
   { label: 'Inception movie 2010', query: { type: 'movie', tmdbId: '27205' }, metadata: { title: 'Inception', originalTitle: 'Inception', year: '2010', imdbId: 'tt1375666' } },
   { label: 'Jawan movie 2023', query: { type: 'movie', tmdbId: '872906' }, metadata: { title: 'Jawan', originalTitle: 'जवान', year: '2023', imdbId: 'tt15354916' } },
@@ -12,15 +32,6 @@ const probes = [
   { label: 'Mirzapur season 1 episode 1', query: { type: 'tv', tmdbId: '83100', season: 1, episode: 1 }, metadata: { title: 'Mirzapur', originalTitle: 'मिर्ज़ापुर', year: '2018', imdbId: 'tt6473300' } },
   { label: 'Game of Thrones season 1 episode 1', query: { type: 'tv', tmdbId: '1399', season: 1, episode: 1 }, metadata: { title: 'Game of Thrones', originalTitle: 'Game of Thrones', year: '2011', imdbId: 'tt0944947' } },
 ];
-const counts = { requests: 0, statuses: {}, hosts: {} };
-const trackedFetch = async (input, init = {}) => {
-  const url = new URL(input instanceof Request ? input.url : String(input));
-  counts.requests += 1;
-  counts.hosts[url.hostname] = (counts.hosts[url.hostname] || 0) + 1;
-  const response = await fetch(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000) });
-  counts.statuses[response.status] = (counts.statuses[response.status] || 0) + 1;
-  return response;
-};
 const results = [];
 for (const probe of probes) {
   let docs = [];
@@ -71,8 +82,10 @@ for (const probe of probes) {
   });
   let candidates = [];
   let resolveError = '';
+  activePhase = 'source_resolve';
   try { candidates = await source.resolve(probe.query, probe.metadata, AbortSignal.timeout(45_000)); }
   catch (error) { resolveError = error?.name || 'Error'; }
+  finally { activePhase = 'catalog_diagnostics'; }
   results.push({
     title: probe.label,
     type: probe.query.type,
@@ -86,11 +99,19 @@ for (const probe of probes) {
     resolve_error: resolveError,
     catalog_samples: catalog,
     candidate_hosts: [...new Set(candidates.map((candidate) => safePublicHttpsUrl(candidate.downloadUrl)?.hostname || '').filter(Boolean))],
+    candidate_evidence: candidates.slice(0, 8).map((candidate) => ({ name: String(candidate.name || '').slice(0, 220), quality: candidate.quality || '', language: candidate.language || '', host: safePublicHttpsUrl(candidate.downloadUrl)?.hostname || '' })),
   });
 }
-const report = { provider: 'HDHub4u candidate (not registered)', base_host: base?.hostname || '', tested_at: new Date().toISOString(), request_summary: counts, results };
+const report = { provider: 'HDHub4u candidate (not registered)', base_host: base?.hostname || '', tested_at: new Date().toISOString(), request_summary: counts.phases, results };
 if (process.env.DL_HDHUB4U_REPORT) await writeFile(process.env.DL_HDHUB4U_REPORT, `${JSON.stringify(report, null, 2)}\n`);
-const summary = { provider: report.provider, base_host: report.base_host, requests: counts.requests, status_counts: counts.statuses, rows: results.map(({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, catalog_samples }) => ({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, diagnostic_rows: catalog_samples.slice(0, 5).map(({ title, year, category, host, type_ok, title_ok, year_ok, identity_ok, rejected_reason, field_keys }) => ({ title, year, category, host, type_ok, title_ok, year_ok, identity_ok, rejected_reason, field_keys })) })) };
+const summary = {
+  provider: report.provider,
+  base_host: report.base_host,
+  phases: counts.phases,
+  rows: results.map(({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, candidate_hosts, candidate_evidence }) => ({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, candidate_hosts, candidate_evidence })),
+};
 console.log(JSON.stringify(summary, null, 2));
-const encoded = JSON.stringify(summary).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-console.log(`::warning title=HDHub4u isolated live qualification::${encoded}`);
+for (const row of summary.rows) {
+  const message = JSON.stringify({ provider: report.provider, ...row }).replaceAll('%', '%25').replaceAll('\\r', '%0D').replaceAll('\\n', '%0A');
+  console.log(`::notice title=HDHub4u title-stage evidence::${message}`);
+}
