@@ -42,10 +42,11 @@ for (const probe of probes) {
 }
 const report = { provider: 'MoviesDrive candidate (not registered)', host: 'new3.moviesdrive.cyou', tested_at: new Date().toISOString(), results };
 if (process.env.DL_MOVIESDRIVE_REPORT) await writeFile(process.env.DL_MOVIESDRIVE_REPORT, `${JSON.stringify(report, null, 2)}\n`);
-const rows = results.map(({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages, error }) => ({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages: stages.map(({ stage, response, identity_matches, identity_match, archive_pages, matched_mirrors, mirror_hosts }) => ({ stage, response, identity_matches, identity_match, archive_pages, matched_mirrors, mirror_hosts })), error }));
+const rows = results.map(({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages, error }) => ({ title, type, season, episode, result, candidate_count, verified_file_hosts, search_identity_matches: stages.find((stage) => stage.stage === 'search')?.identity_matches || 0, detail_identity_matches: stages.filter((stage) => stage.stage === 'detail' && stage.identity_match).length, matched_archive_mirrors: stages.reduce((sum, stage) => sum + (stage.matched_mirrors || 0), 0), error }));
 const summary = { provider: report.provider, rows };
 console.log(JSON.stringify(summary, null, 2));
-for (const row of rows) {
-  const encoded = JSON.stringify(row).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-  console.log(`::warning title=MoviesDrive probe ${row.title}::${encoded}`);
+for (let start = 0; start < rows.length; start += 5) {
+  const group = { provider: report.provider, rows: rows.slice(start, start + 5) };
+  const encoded = JSON.stringify(group).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  console.log(`::warning title=MoviesDrive live probes ${start + 1}-${Math.min(start + 5, rows.length)}::${encoded}`);
 }
