@@ -218,7 +218,7 @@ async function mirrorLinks(raw: string, fetchImpl: typeof fetch, signal?: AbortS
 }
 
 export function createHdhub4uSource(options: { baseUrl?: string; fetchImpl?: typeof fetch } = {}): DlSource {
-  const base = safePublicHttpsUrl(options.baseUrl || process.env.ELFURA_DL_HDHUB4U_BASE || DEFAULT_BASE);
+  const base = safePublicHttpsUrl(options.baseUrl || DEFAULT_BASE);
   const fetchImpl = options.fetchImpl ?? fetch;
   return {
     id: 'hdhub4u',
