@@ -116,11 +116,19 @@ function languageEvidence(stream) {
 function normalizeIdentity(value) { return String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' '); }
 function identityEvidence(row, sample) {
   const labels = [row?.name, row?.title, row?.filename, row?.fileName].filter((value) => typeof value === 'string').join(' ');
-  const norm = normalizeIdentity(labels);
+  const fileField = [row?.filename, row?.fileName, row?.file_name, row?.releaseFilename].find((value) => typeof value === 'string' && value.trim());
+  const fileLine = /📄\s*([^\n]+)/u.exec(labels)?.[1] || '';
+  const fileEvidence = String(fileField || fileLine).trim();
+  const evidence = fileEvidence || labels;
+  const norm = normalizeIdentity(evidence);
   const wanted = normalizeIdentity(sample.type === 'tv' ? sample.title.replace(/\s+S\d{2}E\d{2}$/i, '') : sample.title);
   const titleMatch = Boolean(wanted && norm.includes(wanted));
-  const episodeMatch = sample.type !== 'tv' || new RegExp(`(?:s0*${sample.season}e0*${sample.episode}|season\s*0*${sample.season}\s*episode\s*0*${sample.episode}|\b${sample.season}x0*${sample.episode}\b)`, 'i').test(labels);
-  return { verified: titleMatch && episodeMatch, title_match: titleMatch, episode_match: episodeMatch, evidence: labels.slice(0, 160) };
+  const yearMatch = new RegExp(`\\b${sample.year}\\b`).test(evidence);
+  const episodeMatch = sample.type !== 'tv' || new RegExp(`(?:s0*${sample.season}e0*${sample.episode}|season\\s*0*${sample.season}\\s*episode\\s*0*${sample.episode}|\\b${sample.season}x0*${sample.episode}\\b)`, 'i').test(evidence);
+  const explicitType = String(row?.type || row?.mediaType || row?.media_type || '').toLowerCase();
+  const looksLikeTv = /(?:s\d{1,3}e\d{1,4}|season\s*\d+\s*episode\s*\d+)/i.test(evidence);
+  const typeMatch = explicitType ? explicitType === sample.type : sample.type === 'tv' ? episodeMatch : !looksLikeTv;
+  return { verified: titleMatch && yearMatch && episodeMatch && typeMatch, title_match: titleMatch, year_match: yearMatch, type_match: typeMatch, episode_match: episodeMatch, evidence: evidence.slice(0, 160) };
 }
 async function readMkvPrefix(raw) {
   let response;
@@ -283,5 +291,9 @@ const verifiedCount = results.filter((row) => row.result === 'verified_direct_mk
 const bytesOnlyCount = results.filter((row) => row.result === 'mkv_bytes_identity_unverified').length;
 const report = { provider: providerName, tested_at: new Date().toISOString(), title_count: canaries.length, verified_title_count: verifiedCount, mkv_bytes_without_identity_count: bytesOnlyCount, verified_direct_mkv: verifiedCount > 0, requests: requestCounts, results };
 console.log(JSON.stringify(report, null, 2));
-console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify({ verified_title_count: verifiedCount, mkv_bytes_without_identity_count: bytesOnlyCount, requests: requestCounts.count, results: results.map(({ title, result, stream_count, checked }) => ({ title, result, stream_count, verified_bytes: checked?.some((item) => item.verification.verified) || false, identity_verified: checked?.some((item) => item.identity.verified && item.verification.verified) || false, identity_signals: [...new Set((checked || []).map((item) => `${item.identity.title_match ? 'title' : ''}${item.identity.episode_match ? '+episode' : ''}`))], resolver_stages: [...new Set((checked || []).map((item) => item.verification.stage))], media_types: [...new Set((checked || []).flatMap((item) => [item.verification.primary?.contentType, ...(item.verification.final_checks || []).map((check) => check.verification.contentType)]).filter(Boolean))], http_results: [...new Set((checked || []).flatMap((item) => [item.verification.primary?.result, ...(item.verification.final_checks || []).map((check) => check.verification.result)]).filter(Boolean))], languages: [...new Set((checked || []).flatMap((item) => item.language_evidence))] })) }).replaceAll('%', '%25').replaceAll('\\r', '%0D').replaceAll('\\n', '%0A')}`);
+console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify({ verified_title_count: verifiedCount, mkv_bytes_without_identity_count: bytesOnlyCount, requests: requestCounts.count, results: results.map(({ title, result, stream_count, checked }) => ({ title, result, stream_count, verified_bytes: checked?.some((item) => item.verification.verified) || false, identity_verified: checked?.some((item) => item.identity.verified && item.verification.verified) || false, identity_signals: [...new Set((checked || []).map((item) => `${item.identity.title_match ? 'title' : ''}${item.identity.year_match ? '+year' : ''}${item.identity.type_match ? '+type' : ''}${item.identity.episode_match ? '+episode' : ''}`))], resolver_stages: [...new Set((checked || []).map((item) => item.verification.stage))], media_types: [...new Set((checked || []).flatMap((item) => [item.verification.primary?.contentType, ...(item.verification.final_checks || []).map((check) => check.verification.contentType)]).filter(Boolean))], http_results: [...new Set((checked || []).flatMap((item) => [item.verification.primary?.result, ...(item.verification.final_checks || []).map((check) => check.verification.result)]).filter(Boolean))], languages: [...new Set((checked || []).flatMap((item) => item.language_evidence))] })) }).replaceAll('%', '%25').replaceAll('\\r', '%0D').replaceAll('\\n', '%0A')}`);
+for (const row of results) {
+  const evidence = { provider: providerName, title: row.title, year: row.year, type: row.type, season: row.season || null, episode: row.episode || null, result: row.result, candidates: (row.checked || []).map((item) => ({ name: item.name, title_match: item.identity.title_match, year_match: item.identity.year_match, type_match: item.identity.type_match, episode_match: item.identity.episode_match, file_evidence: item.identity.evidence, mkv_bytes: item.verification.verified, resolver_stage: item.verification.stage, primary_result: item.verification.primary?.result || '', language: item.language_evidence })) };
+  console.log(`::notice title=DL candidate title evidence::${JSON.stringify(evidence).replaceAll('%', '%25').replaceAll('\\r', '%0D').replaceAll('\\n', '%0A')}`);
+}
 if (process.env.DL_CANDIDATE_REPORT) await writeFile(process.env.DL_CANDIDATE_REPORT, `${JSON.stringify(report, null, 2)}\n`);
