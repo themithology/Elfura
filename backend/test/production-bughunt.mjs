@@ -35,7 +35,12 @@ await page.addInitScript(() => {
   prototype.open = function(method, rawUrl, ...rest) {
     try {
       const url = new URL(String(rawUrl), location.href);
-      this.__elfuraProbeUrl = { origin: url.origin, path: url.pathname };
+      let kind=null;
+      if(url.origin===location.origin&&url.pathname==='/api/v1/stream'){
+        const h=window.__hunt,now=Date.now(),queue=h?.pendingHlsKinds||[];
+        for(let i=queue.length-1;i>=0;i--){if(now-queue[i].at>1000)break;if(!queue[i].used){kind=queue[i].kind;queue[i].used=true;break;}}
+      }
+      this.__elfuraProbeUrl = { origin: url.origin, path: url.pathname, hlsRequestKind: kind };
       this.__elfuraProbeMethod = String(method).toUpperCase();
     } catch { this.__elfuraProbeUrl = null; }
     return originalOpen.call(this, method, rawUrl, ...rest);
@@ -52,6 +57,7 @@ await page.addInitScript(() => {
       sourceAtStart: player?.currentSource?.sourceId || null,
       optionAtStart: player?.currentSource?.id || null,
       targetSource: window.__hunt?.targetSourceId || null,
+      hlsRequestKind: target.hlsRequestKind || null,
       startedAt: Date.now(),
     };
     this.addEventListener('loadend', () => {
@@ -110,7 +116,7 @@ const attach=()=>page.evaluate(()=>{
     window.__hunt={hlsErrors:[],switches:[],waitingTs:[],waitingSpans:[],lastWait:null,waitMs:0,lastSource:p.currentSource?.sourceId||null,targetSourceId:null};
     p.on?.('server:switch',(d)=>window.__hunt.switches.push({at:Date.now(),from:window.__hunt.lastSource,to:d?.targetSourceId||d?.sourceId||null,reason:d?.reason||null}));
     p.on?.('sourceChange',(d)=>{window.__hunt.switches.push({at:Date.now(),from:window.__hunt.lastSource,to:d?.sourceId||null,reason:'sourceChange'});window.__hunt.lastSource=d?.sourceId||window.__hunt.lastSource;});
-    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<120)window.__hunt.hlsErrors.push({sourceId:window.__hunt.targetSourceId||p.currentSource?.sourceId||null,details:d.details,contextType:d.context?.type||null,type:d.type,fatal:!!d.fatal,status:d.response?.code||d.networkDetails?.status||null,url:(()=>{try{const u=new URL(d.frag?.url||d.url||'');return u.origin+u.pathname}catch{return null}})(),at:Date.now()});});}};
+    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;for(const[event,kind]of[['hlsManifestLoading','master-playlist'],['hlsLevelLoading','variant-playlist'],['hlsAudioTrackLoading','audio-playlist'],['hlsFragLoading','media-fragment'],['hlsKeyLoading','encryption-key']])p.hls.on(event,(_e,d)=>{window.__hunt.pendingHlsKinds??=[];window.__hunt.pendingHlsKinds.push({kind:event==='hlsFragLoading'?`media-fragment:${d?.frag?.type||'unknown'}`:kind,at:Date.now(),used:false});if(window.__hunt.pendingHlsKinds.length>40)window.__hunt.pendingHlsKinds.shift();});p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<120)window.__hunt.hlsErrors.push({sourceId:p.currentSource?.sourceId||window.__hunt.targetSourceId||null,details:d.details,contextType:d.context?.type||null,type:d.type,fatal:!!d.fatal,status:d.response?.code||d.networkDetails?.status||null,url:(()=>{try{const u=new URL(d.frag?.url||d.url||'');return u.origin+u.pathname}catch{return null}})(),at:Date.now()});});}};
     hook();window.__hunt.hook=hook;
     p.video.addEventListener('waiting',()=>{if(!window.__hunt.lastWait){const at=Date.now();window.__hunt.lastWait=at;window.__hunt.waitingTs.push(at);window.__hunt.waitingSpans.push({sourceId:p.currentSource?.sourceId||null,at,durationMs:null});}});
     p.video.addEventListener('playing',()=>{if(window.__hunt.lastWait){const durationMs=Date.now()-window.__hunt.lastWait;window.__hunt.waitMs+=durationMs;const span=window.__hunt.waitingSpans.at(-1);if(span)span.durationMs=durationMs;window.__hunt.lastWait=null;}});
@@ -128,7 +134,7 @@ const snapshot=()=>page.evaluate(()=>{
     unavailable:document.querySelector('.elf-shell')?.dataset.unavailable||'false',
     loading:document.querySelector('.elf-loading-screen')?.dataset.visible||'false',
     levels:(p.hls?.levels||[]).map(l=>({h:l.height,w:l.width,br:l.bitrate})).slice(0,12),
-    audioTrack:p.hls?.audioTrack??null,
+    audioTrack:p.hls?.audioTrack??null,activeProbe:!!p.activeProbe,hasStartedPlayback:!!p.hasStartedPlayback,
     failedSources:[...(p.failedSourceIds||[])],
     deadended:!!p.languageSearchDeadended,
     hlsErrors:(h?.hlsErrors||[]).slice(-12),switches:(h?.switches||[]).length,
@@ -224,9 +230,8 @@ try{
     if(process.env.SOURCE5_ONLY==='1')targets=targets.filter(target=>target.sourceId==='source-5');
     if(!targets.length){notice('BughuntP3',{skipped:true,reason:'target-sources-not-in-ladder',ladder:ladder.map(s=>s.sourceId)});}
     for(const target of targets){
-      const networkStart=networkFailures.length;
       await attach();
-      await page.evaluate((sid)=>{const h=window.__hunt,p=window.__elfura.player;h.targetSourceId=sid;h.waitingTs=[];h.waitingSpans=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;window.__elfuraRelayProbe=[];},target.sourceId);
+      await page.evaluate((sid)=>{const h=window.__hunt,p=window.__elfura.player;h.targetSourceId=sid;h.waitingTs=[];h.waitingSpans=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;h.pendingHlsKinds=[];window.__elfuraRelayProbe=[];},target.sourceId);
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
       let played=0,loadFailed=false,maxPlayed=0,lastMediaAdvanceAt=Date.now();
       const buf={polls:0,true:0};
@@ -248,22 +253,22 @@ try{
       const stat=await page.evaluate((sid)=>{try{const p=window.__elfura.player;const v=p.sourceBufferingHistory?.get?.(sid);const failed=[...(p.failedSourceIds||[])];const alternatives=p.getSources().filter(source=>source.id!==p.currentSource?.id&&!failed.includes(source.id)).map(source=>({id:source.id,sourceId:source.sourceId}));return{prone:!!p.isSourceBufferingProne?.(sid),stallCount:v?.stallCount??0,totalStallMs:v?.totalStallMs??0,failedSources:failed,eligibleAlternatives:alternatives.slice(0,8)};}catch(e){return{error:String(e).slice(0,80)};}},target.sourceId).catch(()=>({error:'eval'}));
       const bufferingFraction=buf.polls?+(buf.true/buf.polls).toFixed(2):0;
       const mediaFreezeMs=Math.max(0,Date.now()-lastMediaAdvanceAt);
-      const targetNetworkFailures=networkFailures.slice(networkStart);
-      const sourceRelayEvents=end.relayRequests.filter(request=>request.targetSource===target.sourceId);
-      const stream403Observed=sourceRelayEvents.some(request=>request.status===403)||targetNetworkFailures.some(f=>f.status===403&&f.path==='/api/v1/stream');
+      const sourceRelayEvents=end.relayRequests.filter(request=>request.sourceAtStart===target.sourceId);
+      const stream403Observed=sourceRelayEvents.some(request=>request.status===403);
       const sourceStatuses=sourceRelayEvents.reduce((counts,request)=>{const status=String(request.status||0);counts[status]=(counts[status]||0)+1;return counts;},{});
       const relayTypes=sourceRelayEvents.reduce((counts,request)=>{const type=request.contentType||'(none)';counts[type]=(counts[type]||0)+1;return counts;},{});
+      const relayHlsKinds=sourceRelayEvents.reduce((counts,request)=>{if(!request.hlsRequestKind)return counts;const key=`${request.hlsRequestKind}|${request.status||0}|${request.contentType||'(none)'}`;counts[key]=(counts[key]||0)+1;return counts;},{});
       const importantTimes=[...end.waitingSpans.map(span=>span.at),...end.hlsErrors.map(error=>error.at)];
       const relayAnomalies=sourceRelayEvents
         .filter(request=>request.status!==200||request.elapsedMs>=4000)
         .map(request=>({...request,nearbyMs:importantTimes.length?Math.min(...importantTimes.map(at=>Math.abs(at-(request.startedAt+request.elapsedMs)))):null}))
-        .sort((a,b)=>(b.status!==200?1:0)-(a.status!==200?1:0)||b.elapsedMs-a.elapsedMs)
+        .sort((a,b)=>{const rank=request=>request.status>=400?0:request.status===0?1:2;return rank(a)-rank(b)||b.elapsedMs-a.elapsedMs;})
         .slice(0,8)
-        .map(({startedAt,status,elapsedMs,contentType,relayCause,nearbyMs})=>({at:startedAt,status,ms:elapsedMs,contentType,relayCause,nearbyMs}));
-      notice('BughuntP3',{phase:3,id,type,target,playedSec:played,maxPlayedSec:maxPlayed,mediaFreezeMs,loadFailed,endSource:end.source,endTime:end.time,endReady:end.ready,
+        .map(({startedAt,status,elapsedMs,contentType,relayCause,nearbyMs,hlsRequestKind})=>({at:startedAt,status,ms:elapsedMs,contentType,relayCause,kind:hlsRequestKind,nearbyMs}));
+      notice('BughuntP3',{phase:3,id,type,target,playedSec:played,maxPlayedSec:maxPlayed,mediaFreezeMs,loadFailed,endSource:end.source,endTime:end.time,endReady:end.ready,activeProbe:end.activeProbe,hasStartedPlayback:end.hasStartedPlayback,
         waitEvents:end.waitingTs,waitMs:end.waitMs,waitingSpans:end.waitingSpans.slice(-6),bufferingFraction,stream403Observed,
-        bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-5),
-        relayStatusCounts:sourceStatuses,relayContentTypes:relayTypes,relayRequestsObserved:sourceRelayEvents.length,relayAnomalies,
+        bufferStat:stat,audioTrack:end.audioTrack,hlsLevels:end.levels,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-5),
+        relayStatusCounts:sourceStatuses,relayContentTypes:relayTypes,relayHlsKinds,relayRequestsObserved:sourceRelayEvents.length,relayAnomalies,
         maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches.slice(-4)});
       // A transient 403 remains visible in sanitized evidence, but is not by
       // itself proof that playback failed: the same run can recover and play

@@ -1266,10 +1266,11 @@ export class ElfuraPlayer {
       this.sortSourcesForDisplay();
       this.emit('sourcesUpdated', this.sources);
     }
-    // Repeated stalls are stronger evidence than one long silent wait: leave a
-    // lane once it crosses the measured-prone threshold, after playback resumes,
-    // instead of waiting for another 25–45s watchdog episode to complete.
-    if (!wasBufferingProne && isBufferingProneNow && this.hasStartedPlayback &&
+    // Repeated stalls are stronger evidence than one long silent wait. Leave a
+    // lane once it crosses the measured-prone threshold; if an earlier episode
+    // already established that threshold, any subsequent real stall should also
+    // trigger failover instead of waiting for another 12–45s watchdog window.
+    if (isBufferingProneNow && this.hasStartedPlayback &&
         !this.destroyed && !this.activeProbe && this.currentSource?.sourceId === sourceId &&
         !this.video.paused && !this.video.ended) {
       const hasAlternative = this.sources.some(option =>
@@ -6426,16 +6427,21 @@ export class ElfuraPlayer {
   }
 
   private shouldFailoverRepeatedHlsRequestFailure(details: string, status: number, now = Date.now()): boolean {
-    // Authentication/permission, rate-limit, upstream server and repeated
-    // playlist/fragment timeouts do not become healthy merely because hls.js
-    // labels each retry non-fatal. Ignore buffer/decoder and aborted-switch
-    // events; only count actual media request failures.
+    // Authentication/permission, missing segments, rate-limit, upstream server
+    // and repeated playlist/fragment timeouts do not become healthy merely
+    // because hls.js labels each retry non-fatal. Ignore buffer/decoder and
+    // aborted-switch events; only count actual media request failures.
     const requestFailure = /^(?:frag|level|audioTrack|key)Load(?:Error|TimeOut)$/i.test(details);
     const httpFailure = status === 401 || status === 403 || status === 429 || (status >= 500 && status <= 599);
     if (!requestFailure && !httpFailure) return false;
     this.recentHlsRequestFailures = this.recentHlsRequestFailures.filter(at => now - at <= 20_000);
     this.recentHlsRequestFailures.push(now);
-    return this.recentHlsRequestFailures.length >= 3;
+    // Production Source 5 evidence shows repeated 404 media-fragment responses
+    // during a stall. One missing fragment may be an isolated edge blip; two
+    // within the same 20s window are enough to abandon the stale lane, instead
+    // of burning a third retry cycle before failover.
+    const threshold = status === 404 ? 2 : 3;
+    return this.recentHlsRequestFailures.length >= threshold;
   }
 
   private handleFatal(type: string, immediateFailover = false): void {

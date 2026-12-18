@@ -191,7 +191,21 @@ try {
   assert.equal(player.failoverCalls, failoversBeforeSource5 + 1,
     'the player promptly leaves Source 5 after the observed repeated-wait pattern');
 
-  console.log('✓ player buffering history: cumulative repeated waits trigger failover; isolated stalls do not');
+  // Production can enter a later episode with persisted history already above
+  // the prone threshold. The old edge-only transition guard never retried
+  // failover in that state, so each recovered stall could leave playback on the
+  // same known-bad source indefinitely.
+  player.currentSource = source5Option;
+  player.sourceBufferingHistory.set('source-5', { stallCount: 2, totalStallMs: 8_000, updatedAt: now });
+  const failoversBeforeKnownProneStall = player.failoverCalls;
+  listeners.get('waiting')();
+  now += 700;
+  listeners.get('playing')();
+  await Promise.resolve();
+  assert.equal(player.failoverCalls, failoversBeforeKnownProneStall + 1,
+    'a new real stall on a source already known to be prone also triggers failover');
+
+  console.log('✓ player buffering history: repeated stalls trigger failover even when the source was already known-prone');
 } finally {
   Date.now = originalNow;
 }

@@ -119,6 +119,11 @@ function makePlayer({ audioTracks, hls = null, dash = null, HlsClass = null, Das
   assert.equal(player.shouldFailoverRepeatedHlsRequestFailure('fragLoadError', 403, 3_000), true,
     'three repeated forbidden media responses in the rolling window demote the source');
   player.recentHlsRequestFailures = [];
+  assert.equal(player.shouldFailoverRepeatedHlsRequestFailure('fragLoadError', 404, 1_000), false,
+    'one missing media fragment stays below the fast-fail threshold');
+  assert.equal(player.shouldFailoverRepeatedHlsRequestFailure('fragLoadError', 404, 2_000), true,
+    'a repeated missing media fragment triggers fast source failover');
+  player.recentHlsRequestFailures = [];
   assert.equal(player.shouldFailoverRepeatedHlsRequestFailure('subtitleTrackLoadError', 404, 1_000), false,
     'a missing optional resource is not treated as an authorization/rate-limit burst');
   assert.equal(player.shouldFailoverRepeatedHlsRequestFailure('audioTrackLoadTimeOut', 429, 2_000), false);
