@@ -9,6 +9,10 @@ const probes = [
   { title: 'Mirzapur S01E01', query: { type: 'tv', tmdbId: '83100', season: 1, episode: 1 }, metadata: { title: 'Mirzapur', originalTitle: 'मिर्ज़ापुर', year: '2018', imdbId: 'tt6473300' } },
   { title: 'Mirzapur S01E02', query: { type: 'tv', tmdbId: '83100', season: 1, episode: 2 }, metadata: { title: 'Mirzapur', originalTitle: 'मिर्ज़ापुर', year: '2018', imdbId: 'tt6473300' } },
   { title: 'Mirzapur S02E01', query: { type: 'tv', tmdbId: '83100', season: 2, episode: 1 }, metadata: { title: 'Mirzapur', originalTitle: 'मिर्ज़ापुर', year: '2018', imdbId: 'tt6473300' } },
+  { title: 'Jawan movie 2023', query: { type: 'movie', tmdbId: '872906' }, metadata: { title: 'Jawan', originalTitle: 'जवान', year: '2023', imdbId: 'tt15354916' } },
+  { title: 'RRR movie 2022', query: { type: 'movie', tmdbId: '579974' }, metadata: { title: 'RRR', originalTitle: 'రౌద్రం రణం రుధిరం', year: '2022', imdbId: 'tt8178634' } },
+  { title: 'Game of Thrones S01E01', query: { type: 'tv', tmdbId: '1399', season: 1, episode: 1 }, metadata: { title: 'Game of Thrones', originalTitle: 'Game of Thrones', year: '2011', imdbId: 'tt0944947' } },
+  { title: 'One Piece S01E01', query: { type: 'tv', tmdbId: '37854', season: 1, episode: 1 }, metadata: { title: 'One Piece', originalTitle: 'ワンピース', year: '1999', imdbId: 'tt0388629' } },
 ];
 const results = [];
 for (const probe of probes) {
@@ -33,7 +37,7 @@ for (const probe of probes) {
 }
 const report = { provider: 'MoviesDrive candidate (not registered)', host: 'new3.moviesdrive.cyou', tested_at: new Date().toISOString(), results };
 if (process.env.DL_MOVIESDRIVE_REPORT) await writeFile(process.env.DL_MOVIESDRIVE_REPORT, `${JSON.stringify(report, null, 2)}\n`);
-const summary = { provider: report.provider, rows: results.map(({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages, error }) => ({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages, error })) };
+const summary = { provider: report.provider, rows: results.map(({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages, error }) => ({ title, type, season, episode, result, candidate_count, verified_file_hosts, stages: stages.map(({ stage, response, identity_matches, identity_match, archive_pages, matched_mirrors, mirror_hosts }) => ({ stage, response, identity_matches, identity_match, archive_pages, matched_mirrors, mirror_hosts })), error })) };
 console.log(JSON.stringify(summary, null, 2));
 const encoded = JSON.stringify(summary).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 console.log(`::warning title=MoviesDrive strict title and MKV-byte probe::${encoded}`);
