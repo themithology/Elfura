@@ -4,10 +4,10 @@ import { hasExactIdentity, normalizeTitle, safePublicHttpsUrl } from '../../dist
 
 const baseUrl = process.env.ELFURA_DL_HDHUB4U_BASE || 'https://new17.hdhub4u.cl/';
 const base = safePublicHttpsUrl(baseUrl);
-const counts = { phases: Object.create(null) };
+let activeCounts = { phases: Object.create(null) };
 let activePhase = 'catalog_diagnostics';
 function phaseCounts() {
-  return counts.phases[activePhase] ||= { requests: 0, statuses: {}, routes: {} };
+  return activeCounts.phases[activePhase] ||= { requests: 0, statuses: {}, routes: {} };
 }
 function routeBucket(url) {
   if (url.hostname === 'search.pingora.fyi') return 'catalog-search';
@@ -29,11 +29,18 @@ const probes = [
   { label: 'Inception movie 2010', query: { type: 'movie', tmdbId: '27205' }, metadata: { title: 'Inception', originalTitle: 'Inception', year: '2010', imdbId: 'tt1375666' } },
   { label: 'Jawan movie 2023', query: { type: 'movie', tmdbId: '872906' }, metadata: { title: 'Jawan', originalTitle: 'जवान', year: '2023', imdbId: 'tt15354916' } },
   { label: 'RRR movie 2022', query: { type: 'movie', tmdbId: '579974' }, metadata: { title: 'RRR', originalTitle: 'RRR', year: '2022', imdbId: 'tt8178634' } },
+  { label: 'Dangal movie 2016', query: { type: 'movie', tmdbId: '360814' }, metadata: { title: 'Dangal', originalTitle: 'Dangal', year: '2016', imdbId: 'tt5074352' } },
+  { label: '3 Idiots movie 2009', query: { type: 'movie', tmdbId: '20453' }, metadata: { title: '3 Idiots', originalTitle: '3 Idiots', year: '2009', imdbId: 'tt1187043' } },
+  { label: 'Shershaah movie 2021', query: { type: 'movie', tmdbId: '634649' }, metadata: { title: 'Shershaah', originalTitle: 'Shershaah', year: '2021', imdbId: 'tt10295212' } },
   { label: 'Mirzapur season 1 episode 1', query: { type: 'tv', tmdbId: '83100', season: 1, episode: 1 }, metadata: { title: 'Mirzapur', originalTitle: 'मिर्ज़ापुर', year: '2018', imdbId: 'tt6473300' } },
   { label: 'Game of Thrones season 1 episode 1', query: { type: 'tv', tmdbId: '1399', season: 1, episode: 1 }, metadata: { title: 'Game of Thrones', originalTitle: 'Game of Thrones', year: '2011', imdbId: 'tt0944947' } },
+  { label: 'Panchayat season 1 episode 1', query: { type: 'tv', tmdbId: '124306', season: 1, episode: 1 }, metadata: { title: 'Panchayat', originalTitle: 'पंचायत', year: '2020', imdbId: 'tt12004706' } },
+  { label: 'Farzi season 1 episode 1', query: { type: 'tv', tmdbId: '157239', season: 1, episode: 1 }, metadata: { title: 'Farzi', originalTitle: 'फर्जी', year: '2023', imdbId: 'tt15477488' } },
 ];
 const results = [];
 for (const probe of probes) {
+  activeCounts = { phases: Object.create(null) };
+  activePhase = 'catalog_diagnostics';
   let docs = [];
   let searchError = '';
   if (base) {
@@ -100,15 +107,24 @@ for (const probe of probes) {
     catalog_samples: catalog,
     candidate_hosts: [...new Set(candidates.map((candidate) => safePublicHttpsUrl(candidate.downloadUrl)?.hostname || '').filter(Boolean))],
     candidate_evidence: candidates.slice(0, 8).map((candidate) => ({ name: String(candidate.name || '').slice(0, 220), quality: candidate.quality || '', language: candidate.language || '', host: safePublicHttpsUrl(candidate.downloadUrl)?.hostname || '' })),
+    catalog_diagnostics: catalog.slice(0, 5).map(({ title, year, category, host, type_ok, title_ok, year_ok, identity_ok, rejected_reason }) => ({ title, year, category, host, type_ok, title_ok, year_ok, identity_ok, rejected_reason })),
+    request_phases: activeCounts.phases,
   });
 }
-const report = { provider: 'HDHub4u candidate (not registered)', base_host: base?.hostname || '', tested_at: new Date().toISOString(), request_summary: counts.phases, results };
+const totalPhases = Object.create(null);
+for (const row of results) for (const [phaseName, phase] of Object.entries(row.request_phases || {})) {
+  const total = totalPhases[phaseName] ||= { requests: 0, statuses: {}, routes: {} };
+  total.requests += phase.requests;
+  for (const [status, count] of Object.entries(phase.statuses)) total.statuses[status] = (total.statuses[status] || 0) + count;
+  for (const [route, count] of Object.entries(phase.routes)) total.routes[route] = (total.routes[route] || 0) + count;
+}
+const report = { provider: 'HDHub4u candidate (not registered)', base_host: base?.hostname || '', tested_at: new Date().toISOString(), request_summary: totalPhases, results };
 if (process.env.DL_HDHUB4U_REPORT) await writeFile(process.env.DL_HDHUB4U_REPORT, `${JSON.stringify(report, null, 2)}\n`);
 const summary = {
   provider: report.provider,
   base_host: report.base_host,
-  phases: counts.phases,
-  rows: results.map(({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, candidate_hosts, candidate_evidence }) => ({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, candidate_hosts, candidate_evidence })),
+  phases: totalPhases,
+  rows: results.map(({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, candidate_hosts, candidate_evidence, catalog_diagnostics, request_phases }) => ({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, candidate_hosts, candidate_evidence: candidate_evidence.slice(0, 4), catalog_diagnostics: catalog_diagnostics.slice(0, 3), request_phases })),
 };
 console.log(JSON.stringify(summary, null, 2));
 for (const row of summary.rows) {
