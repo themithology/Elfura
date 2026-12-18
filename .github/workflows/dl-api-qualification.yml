@@ -9,6 +9,7 @@ on:
       - 'backend/src/index.ts'
       - 'backend/test/dl-api.mjs'
       - 'backend/test/dl-upstream-live.mjs'
+      - 'backend/test/dl-upstream-research.mjs'
       - 'package.json'
       - 'package-lock.json'
       - '.env.example'
@@ -39,6 +40,8 @@ jobs:
         run: npm run test:dl-api
       - name: Run full repository regression suite
         run: npm test
+      - name: Research live upstream response shapes
+        run: npm run test:dl-upstream-research
       - name: Test live providers and verify direct MKV bytes
         env:
           DL_LIVE_REQUIRE_VERIFIED_MKV: '1'
@@ -48,7 +51,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: dl-api-live-qualification-${{ github.run_id }}
-          path: ${{ runner.temp }}/dl-upstream-qualification-${{ github.run_id }}.json
+          path: |
+            ${{ runner.temp }}/dl-upstream-research-${{ github.run_id }}.json
+            ${{ runner.temp }}/dl-upstream-qualification-${{ github.run_id }}.json
           if-no-files-found: warn
           retention-days: 30
       - name: Add qualification summary and check annotation
@@ -61,9 +66,12 @@ jobs:
           import { appendFile, readFile } from 'node:fs/promises';
           import path from 'node:path';
           const summaryFile = process.env.STEP_SUMMARY || process.env.GITHUB_STEP_SUMMARY;
-          const reportFile = path.join(process.env.RUNNER_TEMP, `dl-upstream-qualification-${process.env.RUN_ID}.json`);
+          const runId = process.env.RUN_ID;
+          const reportFile = path.join(process.env.RUNNER_TEMP, `dl-upstream-qualification-${runId}.json`);
+          const researchFile = path.join(process.env.RUNNER_TEMP, `dl-upstream-research-${runId}.json`);
           try {
             const report = JSON.parse(await readFile(reportFile, 'utf8'));
+            const research = JSON.parse(await readFile(researchFile, 'utf8')).providers;
             const rows = report.results.map(({ source, type, tmdb_id, season, episode, result, candidate_count }) => ({ source, type, tmdb_id, season, episode, result, candidate_count }));
             const lines = [
               '## /dl live direct-MKV qualification',
@@ -77,12 +85,12 @@ jobs:
               const title = row.type === 'tv' ? `TMDB ${row.tmdb_id} S${row.season}E${row.episode}` : `TMDB ${row.tmdb_id}`;
               lines.push(`| ${row.source} | ${title} | ${row.result} | ${row.candidate_count} |`);
             }
-            lines.push('', 'Only sanitized candidate metadata is stored; signed download URLs are never written to the artifact.');
+            lines.push('', '### Upstream endpoint diagnostics', '', '```json', JSON.stringify(research, null, 2), '```', '', 'Only sanitized metadata is stored; signed download URLs and opaque file paths are never written to the artifact.');
             await appendFile(summaryFile, `${lines.join('\n')}\n`);
-            const annotation = JSON.stringify({ verified: report.verified_direct_mkv_count, rows })
+            const annotation = JSON.stringify({ verified: report.verified_direct_mkv_count, rows, upstream: research })
               .replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A').replaceAll(':', '%3A').replaceAll(',', '%2C');
             process.stdout.write(`::warning title=/dl direct-MKV qualification::${annotation}\n`);
           } catch {
-            await appendFile(summaryFile, '## /dl live direct-MKV qualification\n\nNo report was produced; inspect the failed build/test step.\n');
+            await appendFile(summaryFile, '## /dl live direct-MKV qualification\n\nNo complete report was produced; inspect the failed build/test step.\n');
           }
           NODE
