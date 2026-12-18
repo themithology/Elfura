@@ -58,7 +58,7 @@ const hdhubFetch = async (input, init = {}) => {
       { document: { post_title: 'Example Series (2018)', category: 'Movies', permalink: 'https://hdhub4u.test/movie/wrong-type/' } },
     ] : [
       { document: { post_title: 'Example Film (2019)', category: 'Movies', permalink: 'https://hdhub4u.test/movie/wrong-year/' } },
-      { document: { post_title: 'Example Film (2020)', category: 'Movies', permalink: 'https://hdhub4u.test/movie/example-film-2020/' } },
+      { document: { post_title: 'Example Film (2020)', category: 'Movies', permalink: '/movie/example-film-2020/' } },
       { document: { post_title: 'Example Film (2020)', category: 'TV Series', permalink: 'https://hdhub4u.test/series/wrong-type/' } },
     ] });
   }

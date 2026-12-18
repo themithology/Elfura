@@ -139,7 +139,7 @@ jobs:
         run: npm ci --no-audit --no-fund && npm run build:backend
       - name: Install isolated parser runtime
         run: |
-          npm install --prefix "$RUNNER_TEMP/dl-candidate-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2 crypto-js@4.2.0 axios@1.7.9
+          npm install --prefix "$RUNNER_TEMP/dl-candidate-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2 cheerio-without-node-native@npm:cheerio@1.0.0-rc.12 crypto-js@4.2.0 axios@1.7.9
           printf '%s\n' 'globalThis.cheerio = require(process.env.DL_CANDIDATE_CHEERIO);' > "$RUNNER_TEMP/dl-candidate-preload.cjs"
       - name: Probe fixed multilingual movie and TV titles; verify four MKV bytes
         env:

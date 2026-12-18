@@ -30,12 +30,13 @@ for (const probe of probes) {
     catch (error) { searchError = error?.name || 'Error'; }
   }
   const catalog = docs.slice(0, 12).map((row) => {
-    const checked = hdhub4uInternals.catalogMatch(row, probe.query, probe.metadata);
+    const checked = hdhub4uInternals.catalogMatch(row, probe.query, probe.metadata, base);
     const rawTitle = String(row.post_title || row.title || row.name || '').slice(0, 180);
     const year = /\b(?:19|20)\d{2}\b/.exec(rawTitle)?.[0] || String(row.year || row.release_year || row.releaseYear || '');
     const category = Array.isArray(row.category) ? row.category.join(' ') : String(row.category || row.categories || row.type || '');
     const permalink = String(row.permalink || row.link || row.url || '');
-    const safeLink = safePublicHttpsUrl(permalink);
+    let safeLink = null;
+    try { safeLink = safePublicHttpsUrl(new URL(permalink, base).toString()); } catch { /* malformed catalog permalink */ }
     const coreTitle = hdhub4uInternals.releaseTitle(rawTitle);
     const normalized = normalizeTitle(coreTitle);
     const titleOk = [probe.metadata.title, probe.metadata.originalTitle].filter(Boolean).map(normalizeTitle).includes(normalized);

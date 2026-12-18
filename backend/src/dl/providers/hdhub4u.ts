@@ -48,14 +48,15 @@ function releaseTitle(raw: string): string {
     .replace(/\s+/g, ' ').trim();
 }
 
-function catalogMatch(row: Record<string, unknown>, query: DlQuery, metadata: DlMetadata): { url: URL; title: string } | null {
+function catalogMatch(row: Record<string, unknown>, query: DlQuery, metadata: DlMetadata, baseUrl: URL): { url: URL; title: string } | null {
   const rawTitle = String(row.post_title || row.title || '').slice(0, 240);
   const year = /\b(?:19|20)\d{2}\b/.exec(rawTitle)?.[0] || String(row.year || row.release_year || '');
   const core = releaseTitle(rawTitle);
   if (!hasExactIdentity(core, year, query, metadata)) return null;
   const category = Array.isArray(row.category) ? row.category.join(' ') : String(row.category || row.categories || '');
   const permalink = String(row.permalink || row.link || '');
-  const url = safePublicHttpsUrl(permalink);
+  let url: URL | null = null;
+  try { url = safePublicHttpsUrl(new URL(permalink, baseUrl).toString()); } catch { /* malformed catalog permalink */ }
   if (!url || !brandHost(url.hostname, 'hdhub4u')) return null;
   const pathHasTv = /\/(?:tv|series|web-series|season)\//i.test(url.pathname);
   const categoryHasTv = /\b(?:tv|series|season|episode|web series)\b/i.test(category) || pathHasTv;
@@ -226,7 +227,7 @@ export function createHdhub4uSource(options: { baseUrl?: string; fetchImpl?: typ
     async resolve(query: DlQuery, metadata: DlMetadata, signal?: AbortSignal): Promise<DlCandidate[]> {
       if (!base || !brandHost(base.hostname, 'hdhub4u')) return [];
       const docs = await searchCatalog(metadata.title, base, fetchImpl, signal);
-      const matches = docs.map((row) => catalogMatch(row, query, metadata)).filter((row): row is { url: URL; title: string } => Boolean(row)).slice(0, 2);
+      const matches = docs.map((row) => catalogMatch(row, query, metadata, base)).filter((row): row is { url: URL; title: string } => Boolean(row)).slice(0, 2);
       const output: DlCandidate[] = [];
       for (const match of matches) {
         const detail = await fetchPage(match.url.toString(), fetchImpl, MAX_PAGE_BYTES, signal);
