@@ -58,7 +58,7 @@ function catalogMatch(row: Record<string, unknown>, query: DlQuery, metadata: Dl
   const url = safePublicHttpsUrl(permalink);
   if (!url || !brandHost(url.hostname, 'hdhub4u')) return null;
   const pathHasTv = /\/(?:tv|series|web-series|season)\//i.test(url.pathname);
-  const categoryHasTv = /\b(?:tv|series|season|episode|web series)\b/i.test(`${category} ${rawTitle}`) || pathHasTv;
+  const categoryHasTv = /\b(?:tv|series|season|episode|web series)\b/i.test(category) || pathHasTv;
   if (query.type === 'tv' && !categoryHasTv) return null;
   if (query.type === 'movie' && categoryHasTv) return null;
   return { url, title: rawTitle };
