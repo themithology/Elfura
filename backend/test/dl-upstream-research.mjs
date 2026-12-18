@@ -67,12 +67,27 @@ async function researchFourK() {
   if (!['4khdhub.one', '4khdhub.lol'].includes(detailUrl.hostname.replace(/^www[.]/i, '').toLowerCase())) return provider;
   const detail = await get(detailUrl.toString());
   const titleBlocks = [...blocksWithClass(detail.text, 'download-item'), ...blocksWithClass(detail.text, 'episode-download-item')].slice(0, 80);
+  const rawMirrorRefs = [];
   const fileRows = titleBlocks.map((block) => {
     const name = /<[^>]*class=["'][^"']*\b(?:file-title|episode-file-title)\b[^"']*["'][^>]*>([\s\S]*?)<\//i.exec(block)?.[1]?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || '';
     const hrefs = [...block.matchAll(/<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>/gi)].map((m) => m[1]);
-    return { name: name.slice(0, 140), links: hrefs.length, directMkvLinkCount: hrefs.filter((h) => /\.mkv(?:$|[?#])/i.test(h)).length, resolverLinkCount: hrefs.filter((h) => /hubcloud|hubdrive|greenmotors|greenmountmotors/i.test(h)).length };
+    rawMirrorRefs.push(...hrefs);
+    const mirrors = hrefs.map((href) => {
+      try { const url = new URL(href, detailUrl); return { host: url.hostname, pathClass: url.pathname.split('/').filter(Boolean).slice(0, 2).join('/'), label: /hubcloud/i.test(url.hostname) ? 'HubCloud' : /hubdrive/i.test(url.hostname) ? 'HubDrive' : /greenmotors|greenmountmotors/i.test(url.hostname) ? 'GreenMotors' : /pixeldrain/i.test(url.hostname) ? 'PixelDrain' : 'Other' }; } catch { return { host: '', pathClass: '', label: 'Invalid' }; }
+    });
+    return { name: name.slice(0, 140), links: hrefs.length, directMkvLinkCount: hrefs.filter((h) => /\.mkv(?:$|[?#])/i.test(h)).length, resolverLinkCount: hrefs.filter((h) => /hubcloud|hubdrive|greenmotors|greenmountmotors/i.test(h)).length, mirrors };
   }).filter((row) => row.name);
-  provider.detail = { status: detail.status, host: detail.host, contentType: detail.contentType, bytes: detail.bytes, downloadBlockCount: titleBlocks.length, filePreview: fileRows.slice(0, 12), error: detail.error || '' };
+  const mirrorPages = [];
+  for (const mirrorUrl of [...new Set(rawMirrorRefs)].slice(0, 2)) {
+    let parsed; try { parsed = new URL(mirrorUrl, detailUrl); } catch { continue; }
+    if (parsed.protocol !== 'https:') continue;
+    const mirror = await get(parsed.toString());
+    const links = [...mirror.text.matchAll(/<a\b[^>]*\bhref=[\"']([^\"']+)[\"'][^>]*>/gi)].slice(0, 40).map((m) => {
+      try { const url = new URL(m[1], parsed); return { host: url.hostname, pathClass: url.pathname.split('/').filter(Boolean).slice(0, 2).join('/'), label: /pixeldrain/i.test(url.hostname) ? 'PixelDrain' : /hubcloud/i.test(url.hostname) ? 'HubCloud' : /drive.google|googleusercontent|storage.googleapis/i.test(url.hostname) ? 'GoogleStorage' : /cloudflare|r2\.dev/i.test(url.hostname) ? 'CloudflareStorage' : 'Other' }; } catch { return { host: '', pathClass: '', label: 'Invalid' }; }
+    });
+    mirrorPages.push({ requestedHost: parsed.hostname, status: mirror.status, finalHost: mirror.host, contentType: mirror.contentType, bytes: mirror.bytes, linkCount: links.length, linkPreview: links.slice(0, 12), error: mirror.error || '' });
+  }
+  provider.detail = { status: detail.status, host: detail.host, contentType: detail.contentType, bytes: detail.bytes, downloadBlockCount: titleBlocks.length, filePreview: fileRows.slice(0, 12), mirrorPages, error: detail.error || '' };
   return provider;
 }
 
