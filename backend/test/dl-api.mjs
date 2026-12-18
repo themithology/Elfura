@@ -7,7 +7,7 @@ import { createHdhub4uSource } from '../../dist/backend/dl/providers/hdhub4u.js'
 import { createMoviesDriveSource, moviesDriveInternals } from '../../dist/backend/dl/providers/moviesdrive.js';
 import { createBackendServer } from '../../dist/backend/index.js';
 
-assert.deepEqual(createDefaultDlSources().map(({ id }) => id), ['4khdhub', 'moviesdrive']);
+assert.deepEqual(createDefaultDlSources().map(({ id }) => id), ['4khdhub', 'dramachi', 'moviesdrive']);
 
 const query = { type: 'movie', tmdbId: '123', season: undefined, episode: undefined };
 const metadata = { title: 'Example Film', originalTitle: 'Example Film', year: '2020', imdbId: 'tt1234567' };
