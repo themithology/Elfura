@@ -143,7 +143,7 @@ const summary = [
   ...candidates.slice(0, 30).map((repo) => `| [${repo.full_name}](${repo.html_url}) | ${repo.stars} | ${repo.license || 'unknown'} | ${repo.code_scan?.file_hits?.join(', ') || '—'} | ${repo.code_scan?.language_hits?.join(', ') || '—'} | ${repo.code_scan?.identity_hits?.join(', ') || '—'} | ${repo.pushed_at?.slice(0, 10) || '—'} |`),
 ].join('\n') + '\n';
 if (process.env.GITHUB_STEP_SUMMARY) await writeFile(process.env.GITHUB_STEP_SUMMARY, summary);
-const publicTop = candidates.slice(0, 20).map(({ full_name, html_url, stars, license, code_scan, code_paths }) => ({ full_name, html_url, stars, license, file_hits: code_scan?.file_hits || [], language_hits: code_scan?.language_hits || [], title_hits: code_scan?.identity_hits || [], domains: code_scan?.domains || [], sample_paths: (code_paths || []).slice(0, 8) }));
+const publicTop = candidates.slice(0, 60).map(({ full_name, html_url, stars, license, code_scan, code_paths }) => ({ full_name, html_url, stars, license, file_hits: code_scan?.file_hits || [], language_hits: code_scan?.language_hits || [], title_hits: code_scan?.identity_hits || [], domains: code_scan?.domains || [], sample_paths: (code_paths || []).slice(0, 12) }));
 const summaryPayload = { queries: queries.length, unique_repositories_considered: found.size, repositories_static_scanned: candidates.length, top_candidates: publicTop, failure_count: failures.length };
 console.log(JSON.stringify(summaryPayload, null, 2));
 for (const item of publicTop) {

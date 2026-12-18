@@ -72,6 +72,50 @@ jobs:
             repository: Shreesh-o/nuvio-in
             ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
             module: providers/movielinkbd.js
+          - name: HDMovie2 (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/hdmovie2.js
+          - name: Bingr (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/bingr.js
+          - name: Castle (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/castle.js
+          - name: CineJoy (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/cinejoy.js
+          - name: MovieBox (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/moviebox.js
+          - name: HDPlay4u (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/hdplay4u.js
+          - name: Play4u (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/play4u.js
+          - name: GokuHD (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/gokuhd.js
+          - name: TungTube (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/tungtube.js
+          - name: Movix (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/movix.js
+          - name: VegaPlay (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/vegaplay.js
           - name: Net77 (Nuvio-in JS)
             repository: Shreesh-o/nuvio-in
             ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
@@ -91,7 +135,7 @@ jobs:
           node-version: 22
       - name: Install isolated parser runtime
         run: |
-          npm install --prefix "$RUNNER_TEMP/dl-candidate-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2 crypto-js@4.2.0
+          npm install --prefix "$RUNNER_TEMP/dl-candidate-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2 crypto-js@4.2.0 axios@1.7.9
           printf '%s\n' 'globalThis.cheerio = require(process.env.DL_CANDIDATE_CHEERIO);' > "$RUNNER_TEMP/dl-candidate-preload.cjs"
       - name: Probe fixed multilingual movie and TV titles; verify four MKV bytes
         env:

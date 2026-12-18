@@ -79,7 +79,8 @@ let providerModule;
 try { providerModule = require(path.resolve(providerPath)); }
 catch (error) {
   console.log = originalConsole.log;
-  const report = { provider: providerName, load_error: error?.name || 'Error' };
+  const missingModule = /Cannot find module '([^']+)'/.exec(String(error?.message || ''))?.[1] || '';
+  const report = { provider: providerName, load_error: error?.code || error?.name || 'Error', missing_module: missingModule.slice(0, 80) };
   console.log(JSON.stringify(report));
   console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify(report)}`);
   if (process.env.DL_CANDIDATE_REPORT) await writeFile(process.env.DL_CANDIDATE_REPORT, `${JSON.stringify(report, null, 2)}\n`);
