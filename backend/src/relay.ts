@@ -1467,6 +1467,52 @@ export async function handleStreamRelay(
       ct.startsWith('application/json') || ct.startsWith('font/') ||
       ct.startsWith('application/font-') || ct.startsWith('application/x-font-')
     );
+    // Some upstreams mislabel valid MPEG-TS fragments as JavaScript. Inspect
+    // only a bounded prefix, then stream valid TS through with a normalized type;
+    // obvious static text/font payloads are rejected without buffering segments.
+    if (nonMediaSegment && req.method !== 'HEAD' && upstreamRes.body) {
+      const reader = upstreamRes.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      let done = false;
+      while (size < 564 && !done) {
+        const next = await reader.read();
+        done = next.done;
+        if (next.value) { chunks.push(next.value); size += next.value.length; }
+      }
+      const sample = Buffer.concat(chunks, size);
+      const htmlPrefix = /^\s*<(?:!doctype\s+html|html\b|head\b|body\b|script\b)/i.test(sample.toString('utf8').replace(/^\uFEFF/, ''));
+      let transport = false;
+      if (!htmlPrefix) for (let i = 0; i < 188 && i + 376 < sample.length; i++) {
+        if (sample[i] === 0x47 && sample[i + 188] === 0x47 && sample[i + 376] === 0x47) { transport = true; break; }
+      }
+      if (!transport) {
+        await reader.cancel().catch(() => {});
+        setResponseCache('no-store');
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'upstream returned non-media segment content' }));
+        return;
+      }
+      setResponseCache('segment');
+      const headers: Record<string, string> = { 'Content-Type': 'video/mp2t', 'X-Content-Type-Options': 'nosniff' };
+      for (const name of ['content-range', 'accept-ranges', 'etag', 'last-modified']) {
+        const value = upstreamRes.headers.get(name);
+        if (value) headers[name] = value;
+      }
+      res.writeHead(upstreamRes.status, headers);
+      const stream = Readable.from((async function* () {
+        try {
+          yield* chunks;
+          while (!done) {
+            const next = await reader.read();
+            done = next.done;
+            if (next.value) yield next.value;
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+      })());
+      await pipeline(stream, res);
+      return;
+    }
     if (nonMediaSegment) {
       await upstreamRes.body?.cancel().catch(() => {});
       setResponseCache('no-store');

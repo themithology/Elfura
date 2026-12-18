@@ -103,6 +103,7 @@ const consoleLines=[];
 const networkFailures=[];
 const keep=(list,value,max=40)=>{list.push(value);if(list.length>max)list.shift();};
 const simulatedNonMediaRejects=[];
+const simulatedMediaNormalizations=[];
 const safePayloadClass=body=>{
   const bytes=body.subarray(0,564),ascii=bytes.subarray(0,32).toString('latin1');
   if(bytes.length>=564)for(let i=0;i<188;i++)if(bytes[i]===0x47&&bytes[i+188]===0x47&&bytes[i+376]===0x47)return 'mpeg-ts';
@@ -133,7 +134,16 @@ if(process.env.SOURCE5_RELAY_GUARD_SIMULATION==='1'){
     const contentType=(response.headers()['content-type']||'').split(';')[0].toLowerCase();
     const nonMedia=/^(?:text\/(?:css|javascript)|application\/(?:javascript|x-javascript|json|font-[^;]+|x-font-[^;]+)|font\/)/.test(contentType);
     if(response.status()<400&&nonMedia){
-      const signature=safePayloadClass(await response.body());
+      const body=await response.body();
+      const signature=safePayloadClass(body);
+      if(signature==='mpeg-ts'){
+        keep(simulatedMediaNormalizations,{sourceId:playerContext.source,status:response.status(),contentType,signature,at:Date.now()},80);
+        const headers={...response.headers()};
+        delete headers['content-length'];
+        delete headers['content-encoding'];
+        headers['content-type']='video/mp2t';
+        return route.fulfill({status:response.status(),headers,body});
+      }
       keep(simulatedNonMediaRejects,{sourceId:playerContext.source,status:response.status(),contentType,signature,at:Date.now()},80);
       return route.fulfill({status:502,contentType:'application/json; charset=utf-8',headers:{'cache-control':'no-store'},body:JSON.stringify({ok:false,error:'upstream returned non-media segment content'})});
     }
@@ -318,6 +328,7 @@ try{
       const relayHlsKinds=sourceRelayEvents.reduce((counts,request)=>{if(!request.hlsRequestKind)return counts;const key=`${request.hlsRequestKind}|${request.status||0}|${request.contentType||'(none)'}|${request.payloadClass||'opaque'}`;counts[key]=(counts[key]||0)+1;return counts;},{});
       const importantTimes=[...end.waitingSpans.map(span=>span.at),...end.hlsErrors.map(error=>error.at)];
       const simulatedTypes=simulatedNonMediaRejects.reduce((counts,event)=>{const key=`${event.contentType}|${event.signature}`;counts[key]=(counts[key]||0)+1;return counts;},{});
+      const normalizedMediaTypes=simulatedMediaNormalizations.reduce((counts,event)=>{const key=`${event.contentType}|${event.signature}`;counts[key]=(counts[key]||0)+1;return counts;},{});
       const relayAnomalies=sourceRelayEvents
         .filter(request=>request.status!==200||request.elapsedMs>=4000)
         .map(request=>({...request,nearbyMs:importantTimes.length?Math.min(...importantTimes.map(at=>Math.abs(at-(request.startedAt+request.elapsedMs)))):null}))
@@ -329,6 +340,7 @@ try{
         bufferStat:stat,audioTrack:end.audioTrack,hlsLevels:end.levels,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-5),
         relayStatusCounts:sourceStatuses,relayContentTypes:relayTypes,relayHlsKinds,relayRequestsObserved:sourceRelayEvents.length,relayAnomalies,
         simulatedNonMediaRejects:simulatedNonMediaRejects.length,simulatedTypes,
+        simulatedMediaNormalizations:simulatedMediaNormalizations.length,normalizedMediaTypes,
         maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches.slice(-4)});
       // A transient 403 remains visible in sanitized evidence, but is not by
       // itself proof that playback failed: the same run can recover and play

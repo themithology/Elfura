@@ -12,6 +12,7 @@ const masterUrl = 'https://cdn.fixture/master.m3u8';
 const childUrl = 'https://cdn-variant.fixture/variant.m3u8';
 const segmentUrl = 'https://cdn-segment.fixture/segment.ts';
 const cssAsSegmentUrl = 'https://cdn-segment.fixture/player.css';
+const mislabeledTsSegmentUrl = 'https://cdn-segment.fixture/segment.js';
 const bareUrl = 'https://cdn.fixture/bare.m3u8';
 const unmarkedUrl = 'https://cdn.fixture/unmarked.m3u8';
 const mp4Url = 'https://cdn.fixture/uhd-2160.mp4';
@@ -99,6 +100,11 @@ globalThis.fetch = async (input, init = {}) => {
   if (url === cssAsSegmentUrl) {
     return new Response('body { color: red }', { headers: { 'content-type': 'text/css; charset=utf-8' } });
   }
+  if (url === mislabeledTsSegmentUrl) {
+    const bytes = Buffer.alloc(188 * 3);
+    for (let offset = 0; offset < bytes.length; offset += 188) bytes[offset] = 0x47;
+    return new Response(bytes, { headers: { 'content-type': 'application/javascript' } });
+  }
   if (url === segmentUrl) {
     const bytes = Buffer.alloc(188 * 3);
     for (let offset = 0; offset < bytes.length; offset += 188) bytes[offset] = 0x47;
@@ -184,6 +190,14 @@ try {
   assert.equal(rejectedCssSegment.status, 502,
     'a CSS player asset must not be returned as a successful HLS media fragment');
   assert.equal((await rejectedCssSegment.json()).error, 'upstream returned non-media segment content');
+
+  const mislabeledTsTicket = sealStreamTicket(secret, { u: mislabeledTsSegmentUrl, k: 'a' });
+  const normalizedTsSegment = await get(mislabeledTsTicket);
+  assert.equal(normalizedTsSegment.status, 200,
+    'a valid transport stream must survive even when its upstream MIME says JavaScript');
+  assert.equal(normalizedTsSegment.headers.get('content-type'), 'video/mp2t',
+    'recognized transport bytes are normalized to the correct media MIME');
+  assert.equal((await normalizedTsSegment.arrayBuffer()).byteLength, 188 * 3);
 
   const beforeBareFetches = calls.filter((call) => call.url === bareUrl).length;
   const bareTicket = sealStreamTicket(secret, { u: bareUrl, k: 'm', rf: siteReferer });
