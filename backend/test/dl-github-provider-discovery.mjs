@@ -9,12 +9,20 @@ const queries = [
   'movie download scraper', 'direct movie download links scraper', 'movie downloader provider',
   'movie download API scraper language:TypeScript', 'movie download API scraper language:Python',
   'movie download API scraper language:Kotlin', 'movie download API scraper language:Rust',
+  'movie provider getStreams scraper', 'Stremio movie download provider', 'CloudStream movie download provider',
+  'movie site scraper direct links', 'movie download source extractor', 'multilingual movie scraper provider',
   'hdhub4u scraper', '4khdhub scraper', 'vegamovies scraper', 'vegamovies scraper language:JavaScript',
-  'moviesdrive scraper', 'moviesmod direct download', 'bollyflix direct download',
+  'ssrmovies scraper', 'moviesdrive scraper', 'moviesmod direct download', 'bollyflix direct download',
   'mkvcinemas scraper', 'katmoviehd scraper', 'desiremovies scraper', 'filmyzilla download scraper',
-  'moviezwap direct download scraper', 'moviesmod bypass downloader', 'hubcloud download resolver',
-  'multilingual movie download provider', 'movie download site extractor language:JavaScript',
-  'direct mkv download scraper', 'film download resolver provider',
+  'moviezwap direct download scraper', 'hubcloud download resolver', 'direct mkv download scraper',
+  'TamilMV scraper movie download', 'TamilBlasters scraper download', 'Movierulz scraper download',
+  '1tamilmv scraper language:JavaScript', 'BollyFlix scraper language:JavaScript',
+  'Hindi dubbed movie download provider', 'Tamil Telugu movie download provider',
+  'Korean movie download scraper', 'Japanese movie download scraper',
+  'movie download episode season scraper', 'direct movie mkv provider',
+  'free movie download scraper GitHub', 'movie downloader multilingual language:JavaScript',
+  'movie download resolver language:Python', 'movie site extractor language:Kotlin',
+  'HDHub4u MoviesDrive SSRMovies VegaMovies provider', 'movie download API TMDB scraper',
 ];
 const failures = [];
 async function github(url) {
@@ -28,7 +36,7 @@ function countHits(text, expressions) {
   return expressions.filter((word) => lower.includes(word)).length;
 }
 const fileSignals = ['.mkv', 'matroska', 'pixeldrain', 'hubcloud', 'hubdrive', 'gofile', 'download', 'drive.google', 'mega.nz', 'streamtape'];
-const multilingualSignals = ['hindi', 'tamil', 'telugu', 'malayalam', 'kannada', 'bengali', 'punjabi', 'marathi', 'urdu', 'english', 'japanese', 'korean', 'spanish', 'french', 'arabic'];
+const multilingualSignals = ['hindi', 'tamil', 'telugu', 'malayalam', 'kannada', 'bengali', 'punjabi', 'marathi', 'urdu', 'english', 'japanese', 'korean', 'spanish', 'french', 'arabic', 'thai', 'vietnamese', 'indonesian', 'turkish', 'chinese', 'portuguese', 'russian'];
 const titleSignals = ['tmdb', 'imdb', 'release year', 'season', 'episode', 'original title', 'search title'];
 const found = new Map();
 const curatedRepos = [
@@ -36,7 +44,11 @@ const curatedRepos = [
   'Inside4ndroid/TMDB-Embed-API', 'kartik01001/ad-skid',
   'mesamirh/MovieBox-Tui', 'ManmeetSingh122/4khdhub-scraper',
   'jatt-bot/OTT-Poster-Scraper', 'Useid7009/vegamovies-cloudstream-repo',
-  'ueer5575/movies', 'xrce/mls',
+  'ueer5575/movies', 'xrce/mls', 'sagarsaha03/scraper4khdhub',
+  'jamesbondmi6007x-sudo/4khdhub-stremio-scraper', 'arvind88765/moviezwap-scraper',
+  'omendrasingh806-afk/hdhub4u-scraper', 'TheBeastLT/CloudstreamPlugins',
+  'Hexated/Hexated', 'Stormunblessed/TVBox', 'n3r0us/flixquest',
+  'streamblitz/streamblitz', 'rhenwinch/awesome-stremio',
 ];
 for (const fullName of curatedRepos) {
   try {
@@ -69,7 +81,7 @@ for (const query of queries) {
     }
   } catch (error) { failures.push({ stage: 'repository-search', query, error: error.message }); }
 }
-const candidates = [...found.values()].sort((a, b) => b.stars - a.stars || String(b.pushed_at).localeCompare(String(a.pushed_at))).slice(0, 45);
+const candidates = [...found.values()].sort((a, b) => b.stars - a.stars || String(b.pushed_at).localeCompare(String(a.pushed_at))).slice(0, 60);
 for (const repo of candidates) {
   try {
     const tree = await github(`${api}/repos/${repo.full_name}/git/trees/${encodeURIComponent(repo.default_branch)}?recursive=1`);
