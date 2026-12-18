@@ -42,7 +42,8 @@ function anchors(html: string): Array<{ tag: string; href: string; text: string 
 }
 
 function releaseTitle(raw: string): string {
-  const clean = raw.replace(/^\s*(?:watch|download|hdhub4u)\s*[:|\-–—]*\s*/i, '');
+  const clean = raw.replace(/^\s*(?:watch|download|hdhub4u)\s*[:|\-–—]*\s*/i, '')
+    .replace(/^\s*\[18\+\]\s*/i, '');
   const marker = /\b(?:19|20)\d{2}\b|\b(?:season\s*\d{1,3}|s\d{1,3})\b|\b(?:web\s*[- ]?dl|web\s*rip|blu\s*ray|brrip|bdrip|hdtv|hdrip|dvdrip|2160p|1440p|1080p|720p|576p|480p|4k|all episodes|full (?:movie|series)|tv[- ]?series)\b/i.exec(clean);
   return (marker ? clean.slice(0, marker.index) : clean).replace(/[\s()[\]{}|:–—-]+$/g, '').replace(/\s+/g, ' ').trim();
 }

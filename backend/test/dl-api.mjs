@@ -91,6 +91,7 @@ const farziCatalogRow = {
 const farziCatalogQuery = { type: 'tv', tmdbId: '157239', season: 1, episode: 1 };
 const farziCatalogMetadata = { title: 'Farzi', originalTitle: 'फर्जी', year: '2023', imdbId: 'tt15477488' };
 assert.equal(hdhub4uInternals.releaseTitle(farziCatalogRow.post_title), 'Farzi');
+assert.equal(hdhub4uInternals.releaseTitle('[18+] Game of Thrones (Season 1) BluRay [Hindi]'), 'Game of Thrones');
 assert.equal(hdhub4uInternals.catalogMatch(farziCatalogRow, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase)?.url.toString(), 'https://new17.hdhub4u.cl/series/farzi-season-1/');
 assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, post_title: farziCatalogRow.post_title.replace('Season 1', 'Season 2') }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase), null);
 assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, imdb_id: undefined }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase)?.url.toString(), 'https://new17.hdhub4u.cl/series/farzi-season-1/');
