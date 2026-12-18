@@ -159,7 +159,7 @@ function episodeMirrors(html: string, base: URL, query: DlQuery, quality: string
     for (const anchor of anchors(h5)) {
       let url: URL;
       try { url = new URL(anchor.href, base); } catch { continue; }
-      if (brandHost(url.hostname, 'hubcloud') && url.pathname.startsWith('/drive/')) found.push({ href: url.toString(), label: `${quality} ${text} ${anchor.text}`.trim() });
+      if (brandHost(url.hostname, 'hubcloud')) found.push({ href: url.toString(), label: `${quality} ${text} ${anchor.text}`.trim() });
       if (/\.mkv(?:$|[?#])/i.test(url.href)) found.push({ href: url.toString(), label: `${quality} ${text} ${anchor.text}`.trim() });
       if (url.hostname === 'mdrive.lol' && url.pathname.startsWith('/archive/')) found.push({ href: url.toString(), label: `${quality} ${text}`.trim() });
     }
@@ -173,7 +173,8 @@ async function resolveArchive(raw: string, query: DlQuery, quality: string, fetc
   if (!archive) { onResearch?.({ stage: 'archive', type: query.type, season: query.season, episode: query.episode, response: 'unavailable' }); return []; }
   if (query.type === 'tv') {
     const mirrors = episodeMirrors(archive.html, archive.url, query, quality);
-    onResearch?.({ stage: 'archive', type: query.type, season: query.season, episode: query.episode, response: 'ok', matched_mirrors: mirrors.length, mirror_hosts: [...new Set(mirrors.map((item) => new URL(item.href).hostname))] });
+    const archiveRows = headingBlocks(archive.html, 'h5').filter((block) => /^(?:EP|Episode)\s*0*\d+/i.test(textContent(block)) || anchors(block).length > 0).slice(0, 12).map((block) => ({ label: textContent(block).slice(0, 90), links: anchors(block).slice(0, 2).map((anchor) => { try { const url = new URL(anchor.href, archive.url); return `${url.hostname}${url.pathname.slice(0, 70)}`; } catch { return 'invalid-url'; } }) }));
+    onResearch?.({ stage: 'archive', type: query.type, season: query.season, episode: query.episode, response: 'ok', matched_mirrors: mirrors.length, mirror_hosts: [...new Set(mirrors.map((item) => new URL(item.href).hostname))], archive_rows: archiveRows });
     return mirrors;
   }
   const mirrors = anchors(archive.html).flatMap((anchor) => {
