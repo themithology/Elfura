@@ -1,4 +1,4 @@
-import { hasExactIdentity, languageFromName, normalizeTitle, qualityFromName, safePublicHttpsUrl } from '../helpers.js';
+import { blocksWithClass, hasExactIdentity, languageFromName, normalizeTitle, qualityFromName, safePublicHttpsUrl } from '../helpers.js';
 import type { DlCandidate, DlMetadata, DlQuery, DlSource } from '../types.js';
 
 const DEFAULT_BASE = 'https://4khdhub.one/';
@@ -20,13 +20,6 @@ function attr(tag: string, name: string): string {
   return match ? decodeHtml(match[2]) : '';
 }
 
-function blocksWithClass(html: string, className: string): string[] {
-  const out: string[] = [];
-  const tagRe = new RegExp(`<([a-z][\\w:-]*)\\b[^>]*class=["'][^"']*\\b${className}\\b[^"']*["'][^>]*>[\\s\\S]*?<\\/\\1\\s*>`, 'gi');
-  for (const match of html.matchAll(tagRe)) { out.push(match[0]); if (out.length >= 160) break; }
-  return out;
-}
-
 function exactYear(text: string): string {
   return /\b(?:19|20)\d{2}\b/.exec(text)?.[0] ?? '';
 }
@@ -36,10 +29,18 @@ function safeBase(raw: string): URL | null {
   return url && url.pathname.endsWith('/') ? url : null;
 }
 
-async function fetchText(url: URL, base: URL, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<string | null> {
+function allowedProviderHost(host: string, baseHost: string): boolean {
+  const normalized = host.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  const base = baseHost.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  if (normalized === base) return true;
+  const known = new Set(['4khdhub.one', '4khdhub.lol']);
+  return known.has(normalized) && known.has(base);
+}
+
+async function fetchText(url: URL, base: URL, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<{ text: string; finalUrl: URL } | null> {
   let current = new URL(url);
   for (let redirects = 0; redirects <= 3; redirects += 1) {
-    if (current.origin !== base.origin || current.protocol !== 'https:') return null;
+    if (current.protocol !== 'https:' || !safePublicHttpsUrl(current.toString()) || !allowedProviderHost(current.hostname, base.hostname)) return null;
     const response = await fetchImpl(current, {
       headers: { 'user-agent': 'Mozilla/5.0 (compatible; ElfuraDL/1.0)', accept: 'text/html,application/xhtml+xml' },
       redirect: 'manual',
@@ -70,7 +71,7 @@ async function fetchText(url: URL, base: URL, fetchImpl: typeof fetch, signal?: 
         chunks.push(value);
       }
     } finally { await reader.cancel().catch(() => {}); }
-    return Buffer.concat(chunks.map((x) => Buffer.from(x)), size).toString('utf8');
+    return { text: Buffer.concat(chunks.map((x) => Buffer.from(x)), size).toString('utf8'), finalUrl: current };
   }
   return null;
 }
@@ -85,7 +86,7 @@ function parseSearch(html: string, base: URL, query: DlQuery, metadata: DlMetada
     const meta = textContent(metaBlock);
     let page: URL;
     try { page = new URL(href, base); } catch { continue; }
-    if (page.origin !== base.origin || page.pathname.length > 300) continue;
+    if (page.protocol !== 'https:' || !allowedProviderHost(page.hostname, base.hostname) || page.pathname.length > 300) continue;
     const isTv = /-series-/i.test(page.pathname);
     if ((query.type === 'tv') !== isTv) continue;
     if (!hasExactIdentity(title, exactYear(meta), query, metadata)) continue;
@@ -139,13 +140,13 @@ export function createFourKHdHubSource(options: { baseUrl?: string; fetchImpl?: 
       if (!base) return [];
       const search = new URL(base);
       search.searchParams.set('s', metadata.title);
-      const searchHtml = await fetchText(search, base, fetchImpl, signal);
-      if (!searchHtml) return [];
-      const detailUrl = parseSearch(searchHtml, base, query, metadata);
+      const searchPage = await fetchText(search, base, fetchImpl, signal);
+      if (!searchPage) return [];
+      const detailUrl = parseSearch(searchPage.text, searchPage.finalUrl, query, metadata);
       if (!detailUrl) return [];
-      const detailHtml = await fetchText(new URL(detailUrl), base, fetchImpl, signal);
-      if (!detailHtml) return [];
-      return extractFiles(detailHtml, base, query, this.label);
+      const detailPage = await fetchText(new URL(detailUrl), base, fetchImpl, signal);
+      if (!detailPage) return [];
+      return extractFiles(detailPage.text, detailPage.finalUrl, query, this.label);
     },
   };
 }

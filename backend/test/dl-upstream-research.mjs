@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { blocksWithClass } from '../../dist/backend/dl/helpers.js';
 
 const MAX_BYTES = 1_500_000;
 const record = { tested_at: new Date().toISOString(), providers: [] };
@@ -62,10 +63,10 @@ async function researchFourK() {
   const rawCard = [...page.text.matchAll(/<a\b(?=[^>]*\bclass=["'][^"']*\bmovie-card\b[^"']*["'])[^>]*>[\s\S]*?<\/a\s*>/gi)][matchIndex]?.[0] || '';
   const href = /<a\b[^>]*\bhref=["']([^"']+)["']/i.exec(rawCard)?.[1];
   let detailUrl;
-  try { detailUrl = new URL(href, 'https://4khdhub.one/'); } catch { return provider; }
-  if (detailUrl.origin !== 'https://4khdhub.one') return provider;
+  try { detailUrl = new URL(href, `https://${page.host}/`); } catch { return provider; }
+  if (!['4khdhub.one', '4khdhub.lol'].includes(detailUrl.hostname.replace(/^www[.]/i, '').toLowerCase())) return provider;
   const detail = await get(detailUrl.toString());
-  const titleBlocks = [...detail.text.matchAll(/<(?:div|article|section)\b[^>]*class=["'][^"']*\b(?:download-item|episode-download-item)\b[^"']*["'][^>]*>[\s\S]*?<\/(?:div|article|section)\s*>/gi)].map((m) => m[0]).slice(0, 80);
+  const titleBlocks = [...blocksWithClass(detail.text, 'download-item'), ...blocksWithClass(detail.text, 'episode-download-item')].slice(0, 80);
   const fileRows = titleBlocks.map((block) => {
     const name = /<[^>]*class=["'][^"']*\b(?:file-title|episode-file-title)\b[^"']*["'][^>]*>([\s\S]*?)<\//i.exec(block)?.[1]?.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || '';
     const hrefs = [...block.matchAll(/<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>/gi)].map((m) => m[1]);
@@ -107,8 +108,12 @@ async function researchDramachi() {
   let episodeJson;
   try { episodeJson = JSON.parse(episodeResponse.text); } catch { provider.episodes = { status: episodeResponse.status, json: false }; return provider; }
   const episodes = Array.isArray(episodeJson.episode_list) ? episodeJson.episode_list : [];
-  const episodeOne = episodes.find((row, index) => /(?:s0*1\s*e0*1|\bepisode\s*0*1\b|\bep\s*0*1\b)/i.test(String(row.f_title || row.title || '')) || index === 0);
-  provider.episodes = { status: episodeResponse.status, json: true, count: episodes.length, episodeOne: episodeOne ? { title: String(episodeOne.f_title || episodeOne.title || '').slice(0, 140), fidPresent: Boolean(episodeOne.fid), diskPresent: Boolean(episodeOne.disk), quality: String(episodeOne.quality || '').slice(0, 30), size: String(episodeOne.size || '').slice(0, 30) } : null };
+  const episodeOne = episodes.find((row, index) => {
+    const title = String(row.f_title || row.title || '');
+    const match = /\bs0*(\d{1,3})\s*e0*(\d{1,4})(?!\d)/i.exec(title);
+    return (match && Number(match[1]) === 1 && Number(match[2]) === 1) || (!match && index === 0 && /\b(?:episode|ep)\s*0*1(?!\d)/i.test(title));
+  });
+  provider.episodes = { status: episodeResponse.status, json: true, count: episodes.length, titlePreview: episodes.slice(0, 12).map((row) => String(row.f_title || row.title || '').slice(0, 120)), episodeOne: episodeOne ? { title: String(episodeOne.f_title || episodeOne.title || '').slice(0, 140), fidPresent: Boolean(episodeOne.fid), diskPresent: Boolean(episodeOne.disk), quality: String(episodeOne.quality || '').slice(0, 30), size: String(episodeOne.size || '').slice(0, 30) } : null };
   if (!episodeOne?.fid) return provider;
   const fileUrl = new URL('https://api.nodeobjects.com/');
   fileUrl.search = new URLSearchParams({ interface: 'getFile', fid: String(episodeOne.fid), findex: String(episodeOne.disk || '') }).toString();

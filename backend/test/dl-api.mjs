@@ -14,9 +14,9 @@ const fourkFetch = async (input) => {
   if (url.searchParams.has('s')) return new Response(`
     <a class="movie-card" href="/movie/example-film-2020/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2020 · Movie</span></a>
     <a class="movie-card" href="/movie/example-film-2018/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2018 · Movie</span></a>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
-  return new Response(`<div class="download-item"><span class="file-title">Example Film 2020 1080p BluRay.mkv</span><span class="badge-size">1.4 GB</span><a href="https://cdn.example/files/example-1080.mkv">Download</a></div>
-    <div class="download-item"><span class="file-title">Example Film 2020 2160p BluRay.mkv</span><a href="https://hubcloud.example/drive/abc">Resolver</a></div>
-    <div class="download-item"><span class="file-title">Example Film 2020 720p.mp4</span><a href="https://cdn.example/files/example.mp4">Download</a></div>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  return new Response(`<div class="download-item"><div class="file-title">Example Film 2020 1080p BluRay.mkv</div><div class="details"><span class="badge-size">1.4 GB</span><a href="https://cdn.example/files/example-1080.mkv">Download</a></div></div>
+    <div class="download-item"><div class="file-title">Example Film 2020 2160p BluRay.mkv</div><div class="details"><a href="https://hubcloud.example/drive/abc">Resolver</a></div></div>
+    <div class="download-item"><div class="file-title">Example Film 2020 720p.mp4</div><div class="details"><a href="https://cdn.example/files/example.mp4">Download</a></div></div>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 };
 const fourk = createFourKHdHubSource({ baseUrl: 'https://4khdhub.test/', fetchImpl: fourkFetch });
 const fourkResults = await fourk.resolve(query, metadata);
@@ -25,6 +25,17 @@ assert.equal(fourkResults[0].name, 'Example Film 2020 1080p BluRay.mkv');
 assert.equal(fourkResults[0].quality, '1080p');
 assert.equal(fourkResults[0].size, '1.4 GB');
 assert.equal(fourkResults[0].downloadUrl, 'https://cdn.example/files/example-1080.mkv');
+
+// The live site currently redirects from .one to .lol; follow only this
+// explicitly allowlisted provider-domain transition, not arbitrary hosts.
+const redirectFetch = async (input) => {
+  const url = new URL(String(input));
+  if (url.hostname === '4khdhub.one') return new Response(null, { status: 301, headers: { location: `https://4khdhub.lol/${url.search}` } });
+  if (url.searchParams.has('s')) return new Response(`<a class="movie-card" href="/movie/example-film-2020/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2020 · Movie</span></a>`, { headers: { 'content-type': 'text/html' } });
+  return new Response(`<div class="download-item"><div class="file-title">Example Film 2020 1080p BluRay.mkv</div><div><a href="https://cdn.example/files/example-1080.mkv">Download</a></div></div>`, { headers: { 'content-type': 'text/html' } });
+};
+const redirectSource = createFourKHdHubSource({ baseUrl: 'https://4khdhub.one/', fetchImpl: redirectFetch });
+assert.equal((await redirectSource.resolve(query, metadata)).length, 1);
 
 // Dramachi fixture: search -> exact series/season -> episode list -> getFile.
 const dramachiFetch = async (input) => {
@@ -39,6 +50,7 @@ const dramachiFetch = async (input) => {
     seasons: { 'Season 1': { versions: [{ rip: 'rip-1', version_name: 'English Dub' }] } },
   } });
   if (iface === 'eplist') return Response.json({ episode_list: [
+    { f_title: 'Example Series S01E10 1080p English.mkv', fid: 'file-10', disk: 'disk-1' },
     { f_title: 'Example Series S01E01 1080p English.mkv', fid: 'file-1', disk: 'disk-1', size: '2000000000' },
     { f_title: 'Example Series S01E02 1080p English.mkv', fid: 'file-2', disk: 'disk-1' },
   ] });

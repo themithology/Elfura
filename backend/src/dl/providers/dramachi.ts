@@ -43,8 +43,10 @@ function seasonNumber(value: string): number | null {
 }
 
 function episodeNumber(value: string, fallback: number): number {
-  const m = /(?:s\d{1,3}\s*e|\bepisode\s*|\bep\s*|\b)(\d{1,4})\b/i.exec(value);
-  return m ? Number(m[1]) : fallback;
+  const seasonEpisode = /\bs(?:eason)?\s*0*\d{1,3}\s*e(?:p(?:isode)?)?\s*0*(\d{1,4})(?!\d)/i.exec(value);
+  if (seasonEpisode) return Number(seasonEpisode[1]);
+  const labeledEpisode = /\b(?:episode|ep)\s*0*(\d{1,4})(?!\d)/i.exec(value);
+  return labeledEpisode ? Number(labeledEpisode[1]) : fallback;
 }
 
 function addQuery(base: URL, params: Record<string, string>): URL {

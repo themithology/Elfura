@@ -18,14 +18,54 @@ export function safePublicHttpsUrl(raw: unknown): URL | null {
   if (typeof raw !== 'string' || raw.length > 8192) return null;
   try {
     const url = new URL(raw);
-    if (url.protocol !== 'https:' || url.username || url.password || !url.hostname || isIP(url.hostname)) return null;
-    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    const literalHost = url.hostname.replace(/^\[|\]$/g, '');
+    if (url.protocol !== 'https:' || url.username || url.password || !literalHost || isIP(literalHost)) return null;
+    const host = literalHost.toLowerCase().replace(/\.$/, '');
     if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return null;
     if (/^(?:0|10|127|169\.254|192\.168)\./.test(host) || /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)) return null;
     return url;
   } catch {
     return null;
   }
+}
+
+export function blocksWithClass(html: string, className: string): string[] {
+  const openingTags = /<([a-z][\w:-]*)\b[^>]*>/gi;
+  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+  const result: string[] = [];
+  for (const match of html.matchAll(openingTags)) {
+    const classAttr = /\bclass\s*=\s*(["'])([\s\S]*?)\1/i.exec(match[0]);
+    if (!classAttr || !classAttr[2].split(/\s+/).includes(className)) continue;
+    const tag = match[1].toLowerCase();
+    const start = match.index ?? 0;
+    const openEnd = start + match[0].length;
+    if (voidTags.has(tag) || match[0].trimEnd().endsWith('/>')) { result.push(match[0]); continue; }
+    let depth = 1;
+    let cursor = openEnd;
+    let end = -1;
+    while (depth > 0) {
+      const tokenStart = html.indexOf('<', cursor);
+      if (tokenStart < 0) break;
+      if (html.startsWith('<!--', tokenStart)) {
+        const commentEnd = html.indexOf('-->', tokenStart + 4);
+        cursor = commentEnd < 0 ? html.length : commentEnd + 3;
+        continue;
+      }
+      const tokenEnd = html.indexOf('>', tokenStart + 1);
+      if (tokenEnd < 0) break;
+      const token = html.slice(tokenStart, tokenEnd + 1);
+      const parsed = /^<\s*(\/?)\s*([a-z][\w:-]*)\b/i.exec(token);
+      if (parsed && parsed[2].toLowerCase() === tag) {
+        if (parsed[1] === '/') depth -= 1;
+        else if (!voidTags.has(tag) && !token.trimEnd().endsWith('/>')) depth += 1;
+        if (depth === 0) end = tokenEnd + 1;
+      }
+      cursor = tokenEnd + 1;
+    }
+    if (end > openEnd) result.push(html.slice(start, end));
+    if (result.length >= 160) break;
+  }
+  return result;
 }
 
 export function isMkvFilename(value: string): boolean {
