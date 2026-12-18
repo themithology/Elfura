@@ -20,7 +20,7 @@ await page.addInitScript(() => {
   const allowedCauses = new Set([
     'invalid or expired stream ticket', 'stream relay interrupted',
     'invalid upstream manifest payload', 'blocked unsafe redirect',
-    'upstream returned HTML instead of media segment',
+    'upstream returned HTML instead of media segment', 'upstream returned non-media segment content',
   ]);
   const causeFrom = (text) => {
     try {
@@ -93,7 +93,7 @@ page.on('response',async response=>{
       try{
         const body=await response.json();
         const error=String(body.error||body.message||body.code||'');
-        record.cause=/^(invalid or expired stream ticket|stream relay interrupted|invalid upstream manifest payload|blocked unsafe redirect|upstream returned HTML instead of media segment|upstream responded [0-9]{3})$/.test(error)?error:(error?'other-json-error':'json-error-without-cause');
+        record.cause=/^(invalid or expired stream ticket|stream relay interrupted|invalid upstream manifest payload|blocked unsafe redirect|upstream returned HTML instead of media segment|upstream returned non-media segment content|upstream responded [0-9]{3})$/.test(error)?error:(error?'other-json-error':'json-error-without-cause');
       }catch{record.cause='non-json-error';}
     }
     keep(networkFailures,record);
@@ -141,7 +141,7 @@ const snapshot=()=>page.evaluate(()=>{
     sourceSwitches:(h?.switches||[]).slice(-8),
     waitMs:h?.waitMs||0,waitingTs:(h?.waitingTs||[]).length,
     waitingSpans:(h?.waitingSpans||[]).slice(-20).map(span=>({...span,durationMs:span.durationMs??Math.max(0,Date.now()-span.at)})),
-    relayRequests:(window.__elfuraRelayProbe||[]).slice(-120),
+    relayRequests:(window.__elfuraRelayProbe||[]).slice(-300),
     buffering:document.querySelector('.elf-shell')?.dataset.buffering||'false',
   };
 });

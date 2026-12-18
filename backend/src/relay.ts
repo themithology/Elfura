@@ -1456,6 +1456,24 @@ export async function handleStreamRelay(
     }
 
     const ct = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+    // HLS providers occasionally return their player shell/static assets with
+    // HTTP 200 for a segment URL. Passing CSS, JavaScript, fonts, or JSON through
+    // as successful media strands hls.js in append/buffer-stall recovery. Make
+    // this a source-visible request failure so the player's bounded failover can
+    // move to a valid stream instead of appending non-media bytes indefinitely.
+    const nonMediaSegment = ticket.k === 'a' && (
+      ct.startsWith('text/css') || ct.startsWith('text/javascript') ||
+      ct.startsWith('application/javascript') || ct.startsWith('application/x-javascript') ||
+      ct.startsWith('application/json') || ct.startsWith('font/') ||
+      ct.startsWith('application/font-') || ct.startsWith('application/x-font-')
+    );
+    if (nonMediaSegment) {
+      await upstreamRes.body?.cancel().catch(() => {});
+      setResponseCache('no-store');
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'upstream returned non-media segment content' }));
+      return;
+    }
     const isBinaryMediaCt = ct.startsWith('video/') || ct.startsWith('audio/');
     const looksLikeHls =
       !isBinaryMediaCt &&

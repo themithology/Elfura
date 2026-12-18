@@ -6436,11 +6436,12 @@ export class ElfuraPlayer {
     if (!requestFailure && !httpFailure) return false;
     this.recentHlsRequestFailures = this.recentHlsRequestFailures.filter(at => now - at <= 20_000);
     this.recentHlsRequestFailures.push(now);
-    // Production Source 5 evidence shows repeated 404 media-fragment responses
-    // during a stall. One missing fragment may be an isolated edge blip; two
-    // within the same 20s window are enough to abandon the stale lane, instead
-    // of burning a third retry cycle before failover.
-    const threshold = status === 404 ? 2 : 3;
+    // Production Source 5 evidence shows missing fragments and HTTP-200 CSS/JS
+    // assets masquerading as media. The relay now rejects those assets with 502
+    // after its own bounded upstream retries. One 404/502 may be an edge blip;
+    // two within 20s are enough to abandon the broken lane before a third HLS
+    // retry cycle compounds the stall.
+    const threshold = status === 404 || status === 502 ? 2 : 3;
     return this.recentHlsRequestFailures.length >= threshold;
   }
 
