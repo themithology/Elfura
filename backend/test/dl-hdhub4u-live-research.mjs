@@ -105,7 +105,9 @@ for (const probe of probes) {
     const seasonMatch = /\bseason\s*0*(\d{1,3})\b|\bs0*(\d{1,3})\b/i.exec(rawTitle);
     const seasonOk = probe.query.type === 'tv' && Boolean(seasonMatch) && Number(seasonMatch?.[1] || seasonMatch?.[2]) === probe.query.season;
     const exactSeriesId = probe.query.type === 'tv' && !year && Boolean(probe.metadata.imdbId) && String(row.imdb_id || row.imdbId || '').toLowerCase() === probe.metadata.imdbId.toLowerCase();
-    const identityOk = Boolean(rawTitle && titleOk && (yearOk || (probe.query.type === 'tv' && !year && (seasonOk || exactSeriesId))));
+    const seasonMismatch = probe.query.type === 'tv' && Boolean(seasonMatch) && !seasonOk;
+    const yearFallbackOk = probe.query.type === 'tv' && !year && (seasonOk || exactSeriesId);
+    const identityOk = Boolean(rawTitle && titleOk && !seasonMismatch && (yearOk || yearFallbackOk));
     const pathHasTv = /\/(?:tv|series|web-series|season)\//i.test(safeLink?.pathname || '');
     const categoryHasTv = /\b(?:tv|series|season|episode|web series)\b/i.test(category) || pathHasTv;
     const typeOk = probe.query.type === 'tv' ? categoryHasTv : !categoryHasTv;
@@ -114,7 +116,8 @@ for (const probe of probes) {
     if (!rawTitle) rejected.push('missing-title-field');
     else {
       if (!titleOk) rejected.push('title-mismatch');
-      if (!yearOk && !(probe.query.type === 'tv' && !year && (seasonOk || exactSeriesId))) rejected.push('year-mismatch');
+      if (!yearOk && !yearFallbackOk) rejected.push('year-mismatch');
+      if (seasonMismatch) rejected.push('season-mismatch');
     }
     if (!safeLink) rejected.push('unsafe-or-missing-permalink');
     else if (!hostOk) rejected.push('provider-host-mismatch');
@@ -128,6 +131,7 @@ for (const probe of probes) {
       title_ok: titleOk,
       year_ok: yearOk,
       season_ok: seasonOk,
+      season_mismatch: seasonMismatch,
       identity_ok: identityOk,
       accepted_identity_type_year: Boolean(checked),
       rejected_reason: checked ? '' : rejected.join(',') || 'adapter-filter-mismatch',
@@ -181,7 +185,7 @@ for (const probe of probes) {
     candidate_evidence: candidateEvidence,
     file_probes: activeCounts.file_probes.slice(0, 30).map(({ requested_host, status, content_type, actual_filename }) => ({ requested_host, status, content_type, actual_filename })),
     release_filename_identity_verified: candidateEvidence.some((item) => item.release_filename_identity_verified),
-    catalog_diagnostics: catalog.slice(0, 5).map(({ title, year, category, host, type_ok, title_ok, year_ok, season_ok, identity_ok, rejected_reason }) => ({ title, year, category, host, type_ok, title_ok, year_ok, season_ok, identity_ok, rejected_reason })),
+    catalog_diagnostics: catalog.slice(0, 5).map(({ title, year, category, host, type_ok, title_ok, year_ok, season_ok, season_mismatch, identity_ok, rejected_reason }) => ({ title, year, category, host, type_ok, title_ok, year_ok, season_ok, season_mismatch, identity_ok, rejected_reason })),
     request_phases: activeCounts.phases,
   });
 }
