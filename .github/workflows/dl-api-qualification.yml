@@ -56,13 +56,7 @@ jobs:
           else
             status=$?
             tail -n 80 "$RUNNER_TEMP/npm-test.log"
-            node --input-type=module <<'NODE'
-            import { readFile } from 'node:fs/promises';
-            const file = `${process.env.RUNNER_TEMP}/npm-test.log`;
-            const lines = (await readFile(file, 'utf8')).split(/\r?\n/).slice(-80).join('\n');
-            const detail = lines.slice(-6000).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-            console.log(`::error title=Full repository regression failure::${detail}`);
-            NODE
+            node -e "const fs=require('node:fs'); const lines=fs.readFileSync(process.env.RUNNER_TEMP+'/npm-test.log','utf8').split(/\\r?\\n/).slice(-80).join('\\n'); const detail=lines.slice(-6000).replaceAll('%','%25').replaceAll('\\r','%0D').replaceAll('\\n','%0A'); console.log('::error title=Full repository regression failure::'+detail)"
             exit "$status"
           fi
       - name: Research live upstream response shapes
