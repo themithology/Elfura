@@ -115,7 +115,7 @@ if(process.env.SOURCE5_RELAY_GUARD_SIMULATION==='1'){
     const response=await route.fetch();
     const contentType=(response.headers()['content-type']||'').split(';')[0].toLowerCase();
     const nonMedia=/^(?:text\/(?:css|javascript)|application\/(?:javascript|x-javascript|json|font-[^;]+|x-font-[^;]+)|font\/)/.test(contentType);
-    if(nonMedia){
+    if(response.status()<400&&nonMedia){
       keep(simulatedNonMediaRejects,{sourceId:playerContext.source,status:response.status(),contentType,at:Date.now()},80);
       return route.fulfill({status:502,contentType:'application/json; charset=utf-8',headers:{'cache-control':'no-store'},body:JSON.stringify({ok:false,error:'upstream returned non-media segment content'})});
     }
