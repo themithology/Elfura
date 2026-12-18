@@ -4,11 +4,13 @@ import path from 'node:path';
 import { createFourKHdHubSource } from '../../dist/backend/dl/providers/fourkhdhub.js';
 import { createDramachiSource } from '../../dist/backend/dl/providers/dramachi.js';
 import { createHdhub4uSource } from '../../dist/backend/dl/providers/hdhub4u.js';
+import { createMoviesDriveSource } from '../../dist/backend/dl/providers/moviesdrive.js';
 import { safePublicHttpsUrl } from '../../dist/backend/dl/helpers.js';
 
 const sourceFactories = [
   ['4KHDHub', () => createFourKHdHubSource()],
   ['Dramachi', () => createDramachiSource()],
+  ['MoviesDrive', () => createMoviesDriveSource()],
   ['HDHub4u', () => createHdhub4uSource()],
 ];
 const cases = [
