@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createDlApi } from '../../dist/backend/dl/index.js';
-import { createFourKHdHubSource } from '../../dist/backend/dl/providers/fourkhdhub.js';
+import { createFourKHdHubSource, fourkhdhubInternals } from '../../dist/backend/dl/providers/fourkhdhub.js';
 import { createDramachiSource } from '../../dist/backend/dl/providers/dramachi.js';
 import { createBackendServer } from '../../dist/backend/index.js';
 
@@ -9,8 +9,12 @@ const query = { type: 'movie', tmdbId: '123', season: undefined, episode: undefi
 const metadata = { title: 'Example Film', originalTitle: 'Example Film', year: '2020', imdbId: 'tt1234567' };
 
 // 4KHDHub fixture: only exact-title/year matches and direct MKV file links pass.
-const fourkFetch = async (input) => {
+const mkvRangeResponse = () => new Response(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), {
+  status: 206, headers: { 'content-range': 'bytes 0-3/100', 'content-type': 'video/x-matroska' },
+});
+const fourkFetch = async (input, init = {}) => {
   const url = new URL(String(input));
+  if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') return mkvRangeResponse();
   if (url.searchParams.has('s')) return new Response(`
     <a class="movie-card" href="/movie/example-film-2020/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2020 · Movie</span></a>
     <a class="movie-card" href="/movie/example-film-2018/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2018 · Movie</span></a>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
@@ -28,14 +32,32 @@ assert.equal(fourkResults[0].downloadUrl, 'https://cdn.example/files/example-108
 
 // The live site currently redirects from .one to .lol; follow only this
 // explicitly allowlisted provider-domain transition, not arbitrary hosts.
-const redirectFetch = async (input) => {
+const redirectFetch = async (input, init = {}) => {
   const url = new URL(String(input));
+  if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') return mkvRangeResponse();
   if (url.hostname === '4khdhub.one') return new Response(null, { status: 301, headers: { location: `https://4khdhub.lol/${url.search}` } });
   if (url.searchParams.has('s')) return new Response(`<a class="movie-card" href="/movie/example-film-2020/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2020 · Movie</span></a>`, { headers: { 'content-type': 'text/html' } });
   return new Response(`<div class="download-item"><div class="file-title">Example Film 2020 1080p BluRay.mkv</div><div><a href="https://cdn.example/files/example-1080.mkv">Download</a></div></div>`, { headers: { 'content-type': 'text/html' } });
 };
 const redirectSource = createFourKHdHubSource({ baseUrl: 'https://4khdhub.one/', fetchImpl: redirectFetch });
 assert.equal((await redirectSource.resolve(query, metadata)).length, 1);
+
+const b64 = (value) => Buffer.from(value, 'utf8').toString('base64');
+const rot13 = (value) => value.replace(/[a-z]/gi, (char) => String.fromCharCode((char.charCodeAt(0) - (char <= 'Z' ? 65 : 97) + 13) % 26 + (char <= 'Z' ? 65 : 97)));
+const greenmotorsTarget = 'https://cdn.example/files/hidden-direct-file.mkv';
+const greenmotorsPayload = b64(b64(rot13(b64(JSON.stringify({ o: b64(greenmotorsTarget) })))));
+assert.equal(fourkhdhubInternals.decodeGreenmotorsPayload(greenmotorsPayload), greenmotorsTarget);
+const greenmotorsFetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') return mkvRangeResponse();
+  if (url.hostname === 'greenmotors.club') return new Response(`<script>s('o','${greenmotorsPayload}')</script>`, { headers: { 'content-type': 'text/html' } });
+  if (url.searchParams.has('s')) return new Response(`<a class="movie-card" href="/movie/example-film-2020/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2020 · Movie</span></a>`, { headers: { 'content-type': 'text/html' } });
+  return new Response(`<div class="download-item"><div class="file-title">Example Film 2020 1080p BluRay.mkv</div><div><a href="https://greenmotors.club/mirror?opaque=token">Download</a></div></div>`, { headers: { 'content-type': 'text/html' } });
+};
+const greenmotorsSource = createFourKHdHubSource({ baseUrl: 'https://4khdhub.test/', fetchImpl: greenmotorsFetch });
+const greenmotorsResults = await greenmotorsSource.resolve(query, metadata);
+assert.equal(greenmotorsResults.length, 1);
+assert.equal(greenmotorsResults[0].downloadUrl, greenmotorsTarget);
 
 // Dramachi fixture: search -> exact series/season -> episode list -> getFile.
 const dramachiFetch = async (input) => {

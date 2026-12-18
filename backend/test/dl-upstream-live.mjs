@@ -72,7 +72,7 @@ for (const [sourceName, make] of sourceFactories) {
     try {
       const candidates = await Promise.race([
         source.resolve(sample.query, sample.metadata),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('provider probe timeout')), 12_000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('provider probe timeout')), 25_000)),
       ]);
       assert.ok(Array.isArray(candidates));
       const checked = [];

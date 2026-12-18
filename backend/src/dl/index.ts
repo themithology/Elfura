@@ -69,7 +69,7 @@ function candidateToJson(item: DlCandidate) {
 export function createDlApi(options: DlApiOptions) {
   const keys = [...new Set(options.apiKeys.split(',').map((key) => key.trim()).filter((key) => /^[A-Za-z0-9_-]{8,128}$/.test(key)))];
   const perMinute = Math.max(1, Math.min(120, Math.floor(options.perMinute ?? 20)));
-  const providerTimeoutMs = Math.max(100, Math.min(20_000, Math.floor(options.providerTimeoutMs ?? 10_000)));
+  const providerTimeoutMs = Math.max(100, Math.min(20_000, Math.floor(options.providerTimeoutMs ?? 20_000)));
   const windows = new Map<string, number[]>();
   const now = () => Date.now();
 
