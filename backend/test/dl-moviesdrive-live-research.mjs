@@ -14,6 +14,9 @@ const probes = [
   { title: 'Game of Thrones S01E01', query: { type: 'tv', tmdbId: '1399', season: 1, episode: 1 }, metadata: { title: 'Game of Thrones', originalTitle: 'Game of Thrones', year: '2011', imdbId: 'tt0944947' } },
   { title: 'One Piece S01E01', query: { type: 'tv', tmdbId: '37854', season: 1, episode: 1 }, metadata: { title: 'One Piece', originalTitle: 'ワンピース', year: '1999', imdbId: 'tt0388629' } },
   { title: 'Panchayat S01E01', query: { type: 'tv', tmdbId: '95529', season: 1, episode: 1 }, metadata: { title: 'Panchayat', originalTitle: 'पंचायत', year: '2020', imdbId: 'tt12004706' } },
+  { title: 'Panchayat S01E02', query: { type: 'tv', tmdbId: '95529', season: 1, episode: 2 }, metadata: { title: 'Panchayat', originalTitle: 'पंचायत', year: '2020', imdbId: 'tt12004706' } },
+  { title: 'Panchayat S02E01', query: { type: 'tv', tmdbId: '95529', season: 2, episode: 1 }, metadata: { title: 'Panchayat', originalTitle: 'पंचायत', year: '2020', imdbId: 'tt12004706' } },
+  { title: 'Farzi S01E01', query: { type: 'tv', tmdbId: '202250', season: 1, episode: 1 }, metadata: { title: 'Farzi', originalTitle: 'फर्जी', year: '2023', imdbId: 'tt15477488' } },
   { title: 'The Dark Knight movie 2008', query: { type: 'movie', tmdbId: '155' }, metadata: { title: 'The Dark Knight', originalTitle: 'The Dark Knight', year: '2008', imdbId: 'tt0468569' } },
 ];
 const results = [];
