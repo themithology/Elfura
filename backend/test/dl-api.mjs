@@ -46,7 +46,7 @@ const b64 = (value) => Buffer.from(value, 'utf8').toString('base64');
 const rot13 = (value) => value.replace(/[a-z]/gi, (char) => String.fromCharCode((char.charCodeAt(0) - (char <= 'Z' ? 65 : 97) + 13) % 26 + (char <= 'Z' ? 65 : 97)));
 const greenmotorsTarget = 'https://cdn.example/files/hidden-direct-file.mkv';
 const greenmotorsPayload = b64(b64(rot13(b64(JSON.stringify({ o: b64(greenmotorsTarget) })))));
-assert.equal(fourkhdhubInternals.decodeGreenmotorsPayload(greenmotorsPayload), greenmotorsTarget);
+assert.equal(fourkhdhubInternals().decodeGreenmotorsPayload(greenmotorsPayload), greenmotorsTarget);
 const greenmotorsFetch = async (input, init = {}) => {
   const url = new URL(String(input));
   if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') return mkvRangeResponse();
@@ -120,7 +120,7 @@ try {
   assert.deepEqual({ type: body.type, tmdb_id: body.tmdb_id, imdb_id: body.imdb_id }, { type: 'movie', tmdb_id: '123', imdb_id: 'tt1234567' });
   assert.equal(body.downloads[0].name, 'Example Film 2020 1080p BluRay.mkv');
   assert.equal(body.downloads[0].download_url, 'https://cdn.example/files/example-1080.mkv');
-  assert.equal(body.downloads[0].source, '4KHDHub');
+  assert.equal(body.downloads[0].source, '4KHDHub · cdn.example');
 
   const second = await fetch(`${base}/dl?type=movie&tmdb_id=123&api_key=test-download-key-123`);
   assert.equal(second.status, 200);
