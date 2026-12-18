@@ -1,0 +1,49 @@
+name: /dl Cloudstream multilingual provider research
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/dl-cloudstream-provider-research.yml'
+      - 'backend/test/dl-cloudstream-provider-live.mjs'
+      - 'backend/src/dl/providers/fourkhdhub.ts'
+      - 'backend/src/dl/helpers.ts'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dl-cloudstream-provider-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-title-probes:
+    name: TojiX multilingual title + direct-MKV candidate audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Elfura locked dependencies and build provider safety helpers
+        run: npm ci --no-audit --no-fund && npm run build:backend
+      - name: Install HTML parser in isolated research prefix
+        run: npm install --prefix "$RUNNER_TEMP/dl-cloudstream-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2
+      - name: Research pinned Cloudstream-derived download providers with movie and TV titles
+        env:
+          DL_RESEARCH_DEPS: ${{ runner.temp }}/dl-cloudstream-deps
+          DL_CLOUDSTREAM_REPORT: ${{ runner.temp }}/dl-cloudstream-${{ github.run_id }}.json
+          TOJIX_RESEARCH_REF: b4a620592ce9a777874c0f84f5986121db385925
+        run: node backend/test/dl-cloudstream-provider-live.mjs
+      - name: Upload sanitized title and direct-byte evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dl-cloudstream-provider-research-${{ github.run_id }}
+          path: ${{ runner.temp }}/dl-cloudstream-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30
