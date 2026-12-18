@@ -162,7 +162,7 @@ function episodeLinkBlocks(html: string, query: DlQuery): Array<{ href: string; 
       const match = /\b(?:episode|ep)\s*0*(\d{1,4})(?!\d)/i.exec(token.text);
       return match && activeSeason ? { season: activeSeason, episode: Number(match[1]) } : null;
     })();
-    if (episode?.season === query.season && episode.episode === query.episode) results.push({ href: token.href, name: token.text });
+    if (episode && episode.season === query.season && episode.episode === query.episode) results.push({ href: token.href, name: token.text });
     if (results.length >= 24) break;
   }
   return results;
