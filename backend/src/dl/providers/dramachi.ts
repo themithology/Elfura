@@ -9,7 +9,7 @@ async function getJson(url: URL, fetchImpl: typeof fetch, signal?: AbortSignal):
     headers: { accept: 'application/json', 'user-agent': 'Mozilla/5.0 (compatible; ElfuraDL/1.0)' },
     redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6500)]) : AbortSignal.timeout(6500),
   });
-  if (!response.ok || !/application\/json/i.test(response.headers.get('content-type') || '')) {
+  if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     return null;
   }
@@ -83,7 +83,7 @@ export function createDramachiSource(options: { baseUrl?: string; fetchImpl?: ty
         return (content === 'series' || content === 'tv' || content === 'tv series') &&
           hasExactIdentity(String(item.title || ''), typeof item.year === 'string' ? item.year.slice(0, 4) : '', query, metadata);
       }) as Record<string, unknown> | undefined;
-      if (!match || typeof match.id !== 'string' || !/^\d{1,24}$/.test(match.id)) return [];
+      if (!match || typeof match.id !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(match.id)) return [];
 
       const details = unwrap(await getJson(addQuery(base, { interface: 'title_v2', id: match.id }), fetchImpl, signal));
       const seasonMap = details.seasons && typeof details.seasons === 'object' && !Array.isArray(details.seasons)
