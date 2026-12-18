@@ -15,6 +15,7 @@ const bareUrl = 'https://cdn.fixture/bare.m3u8';
 const unmarkedUrl = 'https://cdn.fixture/unmarked.m3u8';
 const mp4Url = 'https://cdn.fixture/uhd-2160.mp4';
 const transientMp4Url = 'https://cdn.fixture/transient-uhd-502.mp4';
+const transientManifestUrl = 'https://cdn.fixture/transient-manifest-502.m3u8';
 const mislabeledMatroskaUrl = 'https://cdn.fixture/claimed-mp4.mkv';
 const mislabeledWebmUrl = 'https://cdn.fixture/claimed-mp4.webm';
 const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=320x180\nhttps://cdn-variant.fixture/variant.m3u8\n';
@@ -70,6 +71,12 @@ globalThis.fetch = async (input, init = {}) => {
       status: 502,
       headers: { 'content-type': 'application/json' },
     });
+  }
+  if (url === transientManifestUrl) {
+    const attempts = calls.filter((call) => call.url === transientManifestUrl).length;
+    return attempts === 1
+      ? new Response('temporary edge failure', { status: 502 })
+      : new Response(master, { headers: { 'content-type': 'application/vnd.apple.mpegurl' } });
   }
   if (url === mislabeledMatroskaUrl || url === mislabeledWebmUrl) {
     const media = url === mislabeledWebmUrl
@@ -158,6 +165,15 @@ try {
   assert.equal(segmentResponse.status, 200);
   await segmentResponse.arrayBuffer();
   assert(calls.some((call) => call.url === segmentUrl && call.referer === siteReferer), 'the cross-origin media request keeps the working Referer');
+
+  const beforeTransientManifest = calls.filter((call) => call.url === transientManifestUrl).length;
+  const transientManifestTicket = sealStreamTicket(secret, { u: transientManifestUrl, k: 'm' });
+  const recoveredManifest = await get(transientManifestTicket);
+  assert.equal(recoveredManifest.status, 200,
+    'a transient HLS manifest 502 is retried and can recover before player failover');
+  assert.match(await recoveredManifest.text(), /^#EXTM3U/);
+  const manifestRetries = calls.filter((call) => call.url === transientManifestUrl).slice(beforeTransientManifest);
+  assert.equal(manifestRetries.length, 2, 'playlist retry is bounded to one retry before success');
 
   const beforeBareFetches = calls.filter((call) => call.url === bareUrl).length;
   const bareTicket = sealStreamTicket(secret, { u: bareUrl, k: 'm', rf: siteReferer });

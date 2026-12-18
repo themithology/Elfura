@@ -8,7 +8,7 @@ permissions:
 jobs:
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
@@ -17,6 +17,7 @@ jobs:
           - {phase: '1', type: movie, id: '550'}
           - {phase: '2,3', type: tv, id: '46260'}
           - {phase: '2', type: tv, id: '1399'}
+          - {phase: '3', type: tv, id: '46260', source5_only: '1', source5_polls: '180'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,3 +29,5 @@ jobs:
           PHASE: ${{ matrix.phase }}
           TRACE_TYPE: ${{ matrix.type }}
           TRACE_ID: ${{ matrix.id }}
+          SOURCE5_ONLY: ${{ matrix.source5_only || '0' }}
+          SOURCE5_DIAGNOSTIC_POLLS: ${{ matrix.source5_polls || '60' }}

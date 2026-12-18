@@ -12,6 +12,67 @@ const body=readFileSync(`dist/assets/${bundle}`);
 const browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});
 const page=await browser.newPage({viewport:{width:393,height:873},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36'});
 await page.route('**qz.eringosanfract.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
+// Attribute same-origin relay XHRs to the player source active when each request
+// starts. Store only endpoint paths, status, content type, timing, and an
+// allowlisted relay error class; never retain ticket queries, bodies, or headers.
+await page.addInitScript(() => {
+  const maxEvents = 300;
+  const allowedCauses = new Set([
+    'invalid or expired stream ticket', 'stream relay interrupted',
+    'invalid upstream manifest payload', 'blocked unsafe redirect',
+    'upstream returned HTML instead of media segment',
+  ]);
+  const causeFrom = (text) => {
+    try {
+      const error = String(JSON.parse(text).error || '');
+      if (allowedCauses.has(error)) return error;
+      return /^upstream responded [0-9]{3}$/.test(error) ? error : null;
+    } catch { return null; }
+  };
+  const prototype = XMLHttpRequest.prototype;
+  const originalOpen = prototype.open;
+  const originalSend = prototype.send;
+  prototype.open = function(method, rawUrl, ...rest) {
+    try {
+      const url = new URL(String(rawUrl), location.href);
+      this.__elfuraProbeUrl = { origin: url.origin, path: url.pathname };
+      this.__elfuraProbeMethod = String(method).toUpperCase();
+    } catch { this.__elfuraProbeUrl = null; }
+    return originalOpen.call(this, method, rawUrl, ...rest);
+  };
+  prototype.send = function(...args) {
+    const target = this.__elfuraProbeUrl;
+    if (!target || target.path !== '/api/v1/stream' || target.origin !== location.origin) {
+      return originalSend.apply(this, args);
+    }
+    const player = window.__elfura?.player;
+    const event = {
+      path: target.path,
+      method: this.__elfuraProbeMethod || 'GET',
+      sourceAtStart: player?.currentSource?.sourceId || null,
+      optionAtStart: player?.currentSource?.id || null,
+      targetSource: window.__hunt?.targetSourceId || null,
+      startedAt: Date.now(),
+    };
+    this.addEventListener('loadend', () => {
+      event.status = Number(this.status) || 0;
+      event.elapsedMs = Date.now() - event.startedAt;
+      try { event.contentType = (this.getResponseHeader('content-type') || '').split(';')[0].slice(0, 64); } catch { event.contentType = ''; }
+      if (event.contentType === 'application/json' && this.responseType !== 'blob') {
+        try {
+          const text = this.responseType === 'arraybuffer'
+            ? new TextDecoder().decode(new Uint8Array(this.response).subarray(0, 4096))
+            : String(this.responseText || '').slice(0, 4096);
+          event.relayCause = causeFrom(text);
+        } catch { event.relayCause = null; }
+      }
+      window.__elfuraRelayProbe ??= [];
+      window.__elfuraRelayProbe.push(event);
+      if (window.__elfuraRelayProbe.length > maxEvents) window.__elfuraRelayProbe.shift();
+    }, { once: true });
+    return originalSend.apply(this, args);
+  };
+});
 const consoleLines=[];
 const networkFailures=[];
 const keep=(list,value,max=40)=>{list.push(value);if(list.length>max)list.shift();};
@@ -46,13 +107,13 @@ const route=type==='tv'?`tv/${id}/1/1`:`movie/${id}`;
 const attach=()=>page.evaluate(()=>{
   const p=window.__elfura?.player;if(!p)return false;
   if(!window.__hunt){
-    window.__hunt={hlsErrors:[],switches:[],waitingTs:[],lastWait:null,waitMs:0,lastSource:p.currentSource?.sourceId||null};
+    window.__hunt={hlsErrors:[],switches:[],waitingTs:[],waitingSpans:[],lastWait:null,waitMs:0,lastSource:p.currentSource?.sourceId||null,targetSourceId:null};
     p.on?.('server:switch',(d)=>window.__hunt.switches.push({at:Date.now(),from:window.__hunt.lastSource,to:d?.targetSourceId||d?.sourceId||null,reason:d?.reason||null}));
     p.on?.('sourceChange',(d)=>{window.__hunt.switches.push({at:Date.now(),from:window.__hunt.lastSource,to:d?.sourceId||null,reason:'sourceChange'});window.__hunt.lastSource=d?.sourceId||window.__hunt.lastSource;});
-    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<60)window.__hunt.hlsErrors.push({details:d.details,type:d.type,fatal:!!d.fatal,status:d.response?.code||d.networkDetails?.status||null,url:(()=>{try{const u=new URL(d.frag?.url||d.url||'');return u.origin+u.pathname}catch{return null}})(),at:Date.now()});});}};
+    const hook=()=>{if(p.hls&&!p.hls.__hooked){p.hls.__hooked=true;p.hls.on('hlsError',(_e,d)=>{if(window.__hunt.hlsErrors.length<120)window.__hunt.hlsErrors.push({sourceId:window.__hunt.targetSourceId||p.currentSource?.sourceId||null,details:d.details,contextType:d.context?.type||null,type:d.type,fatal:!!d.fatal,status:d.response?.code||d.networkDetails?.status||null,url:(()=>{try{const u=new URL(d.frag?.url||d.url||'');return u.origin+u.pathname}catch{return null}})(),at:Date.now()});});}};
     hook();window.__hunt.hook=hook;
-    p.video.addEventListener('waiting',()=>{window.__hunt.lastWait=Date.now();window.__hunt.waitingTs.push(Date.now());});
-    p.video.addEventListener('playing',()=>{if(window.__hunt.lastWait){window.__hunt.waitMs+=Date.now()-window.__hunt.lastWait;window.__hunt.lastWait=null;}});
+    p.video.addEventListener('waiting',()=>{if(!window.__hunt.lastWait){const at=Date.now();window.__hunt.lastWait=at;window.__hunt.waitingTs.push(at);window.__hunt.waitingSpans.push({sourceId:p.currentSource?.sourceId||null,at,durationMs:null});}});
+    p.video.addEventListener('playing',()=>{if(window.__hunt.lastWait){const durationMs=Date.now()-window.__hunt.lastWait;window.__hunt.waitMs+=durationMs;const span=window.__hunt.waitingSpans.at(-1);if(span)span.durationMs=durationMs;window.__hunt.lastWait=null;}});
   }
   window.__hunt.hook();
   return true;
@@ -70,9 +131,11 @@ const snapshot=()=>page.evaluate(()=>{
     audioTrack:p.hls?.audioTrack??null,
     failedSources:[...(p.failedSourceIds||[])],
     deadended:!!p.languageSearchDeadended,
-    hlsErrors:(h?.hlsErrors||[]).slice(-6),switches:(h?.switches||[]).length,
+    hlsErrors:(h?.hlsErrors||[]).slice(-12),switches:(h?.switches||[]).length,
     sourceSwitches:(h?.switches||[]).slice(-8),
     waitMs:h?.waitMs||0,waitingTs:(h?.waitingTs||[]).length,
+    waitingSpans:(h?.waitingSpans||[]).slice(-20).map(span=>({...span,durationMs:span.durationMs??Math.max(0,Date.now()-span.at)})),
+    relayRequests:(window.__elfuraRelayProbe||[]).slice(-120),
     buffering:document.querySelector('.elf-shell')?.dataset.buffering||'false',
   };
 });
@@ -157,16 +220,20 @@ try{
 
   if(phases.includes('3')){
     const ladder=await page.evaluate(()=>{const p=window.__elfura.player;try{return p.getSources().map(s=>({id:s.id,sourceId:s.sourceId,maxBitrate:s.maxBitrate||0}));}catch{return[];}});
-    const targets=['source-5','source-3'].map(sid=>ladder.find(s=>s.sourceId===sid)).filter(Boolean);
+    let targets=['source-5','source-3'].map(sid=>ladder.find(s=>s.sourceId===sid)).filter(Boolean);
+    if(process.env.SOURCE5_ONLY==='1')targets=targets.filter(target=>target.sourceId==='source-5');
     if(!targets.length){notice('BughuntP3',{skipped:true,reason:'target-sources-not-in-ladder',ladder:ladder.map(s=>s.sourceId)});}
     for(const target of targets){
       const networkStart=networkFailures.length;
       await attach();
-      await page.evaluate(()=>{const h=window.__hunt,p=window.__elfura.player;h.waitingTs=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;});
+      await page.evaluate((sid)=>{const h=window.__hunt,p=window.__elfura.player;h.targetSourceId=sid;h.waitingTs=[];h.waitingSpans=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;window.__elfuraRelayProbe=[];},target.sourceId);
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
       let played=0,loadFailed=false;
       const buf={polls:0,true:0};
-      const maxPolls = target.sourceId === 'source-5' ? 60 : 25;
+      const requestedPolls=Number.parseInt(process.env.SOURCE5_DIAGNOSTIC_POLLS||'',10);
+      const maxPolls = target.sourceId === 'source-5'
+        ? (Number.isInteger(requestedPolls)?Math.max(60,Math.min(450,requestedPolls)):60)
+        : 25;
       for(let i=0;i<maxPolls;i++){
         const s=await snapshot();
         if(s.time>3)played=s.time;
@@ -180,10 +247,13 @@ try{
       const stat=await page.evaluate((sid)=>{try{const p=window.__elfura.player;const v=p.sourceBufferingHistory?.get?.(sid);return{prone:!!p.isSourceBufferingProne?.(sid),stallCount:v?.stallCount??0,totalStallMs:v?.totalStallMs??0};}catch(e){return{error:String(e).slice(0,80)};}},target.sourceId).catch(()=>({error:'eval'}));
       const bufferingFraction=buf.polls?+(buf.true/buf.polls).toFixed(2):0;
       const targetNetworkFailures=networkFailures.slice(networkStart);
-      const stream403Observed=targetNetworkFailures.some(f=>f.status===403&&f.path==='/api/v1/stream');
+      const sourceRelayEvents=end.relayRequests.filter(request=>request.targetSource===target.sourceId);
+      const stream403Observed=sourceRelayEvents.some(request=>request.status===403)||targetNetworkFailures.some(f=>f.status===403&&f.path==='/api/v1/stream');
+      const sourceStatuses=sourceRelayEvents.reduce((counts,request)=>{const status=String(request.status||0);counts[status]=(counts[status]||0)+1;return counts;},{});
       notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,endSource:end.source,endTime:end.time,endReady:end.ready,
-        waitEvents:end.waitingTs,waitMs:end.waitMs,bufferingFraction,stream403Observed,
-        bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-4),
+        waitEvents:end.waitingTs,waitMs:end.waitMs,waitingSpans:end.waitingSpans,bufferingFraction,stream403Observed,
+        bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-12),
+        relayStatusCounts:sourceStatuses,relayRequests:sourceRelayEvents.slice(-100),
         maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches,networkFailures:targetNetworkFailures.slice(-16),console:consoleLines.slice(-6)});
       // A transient 403 remains visible in sanitized evidence, but is not by
       // itself proof that playback failed: the same run can recover and play

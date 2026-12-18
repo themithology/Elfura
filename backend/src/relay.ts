@@ -1419,12 +1419,15 @@ export async function handleStreamRelay(
       }
     }
 
-    // Segment/CDN 5xx responses are often short edge blips. Retry only media
-    // tickets (never manifests, whose fast-fail budget protects source switching)
-    // with a small bounded backoff. 403 handling remains the explicit referer
-    // fallback above; do not disguise a provider authorization refusal.
-    for (let retry = 0; ticket.k !== 'm' && retry < 2 &&
-        (upstreamRes.status === 408 || upstreamRes.status === 425 || upstreamRes.status === 429 || upstreamRes.status >= 500); retry++) {
+    // CDN errors on both playlists and media are often short edge blips. Retry
+    // manifests on 408/425/429/5xx and media on 502/503/504, preserving the
+    // fast source-switch path for non-transient manifest failures. The bounded
+    // backoff adds at most 500ms. 403 handling
+    // remains the explicit Referer fallback above, never a generic retry.
+    const retryableTransient = (status: number) => ticket.k === 'm'
+      ? status === 502 || status === 503 || status === 504
+      : status === 408 || status === 425 || status === 429 || status >= 500;
+    for (let retry = 0; retry < 2 && retryableTransient(upstreamRes.status); retry++) {
       if (upstreamInit.signal instanceof AbortSignal && upstreamInit.signal.aborted) break;
       await upstreamRes.body?.cancel().catch(() => {});
       await new Promise(resolve => setTimeout(resolve, retry === 0 ? 150 : 350));
