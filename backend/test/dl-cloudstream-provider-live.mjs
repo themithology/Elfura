@@ -60,7 +60,7 @@ async function safeFetch(input, init = {}) {
 async function page(url) {
   const response = await safeFetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ElfuraDLResearch/1.0)', accept: 'text/html,application/xhtml+xml,*/*;q=0.5' } });
   if (!response.ok || !response.body || Number(response.headers.get('content-length') || 0) > MAX_PAGE_BYTES) {
-    await response.body?.cancel().catch(() => {}); return null;
+    await response.body?.cancel().catch(() => {}); return { html: '', url: response.url || url, status: response.status, error: 'http_or_size_rejected' };
   }
   const reader = response.body.getReader(); const chunks = []; let length = 0;
   try {
@@ -99,7 +99,7 @@ function linksIn(html, baseUrl) {
 }
 function caseList() {
   return [
-    { provider: 'MoviesDrive (TojiX)', base: 'https://new3.moviesdrive.cyou', search: (base, title) => `${base}/search/${encodeURIComponent(title).replace(/%20/g, '+')}`, selector: 'div.movies-grid a[href]', titleSelector: 'p.poster-title', movie: { type: 'movie', title: 'Jailer 2', originalTitle: 'Jailer 2', year: '2026' }, tv: { type: 'tv', title: 'Dead-End Job', originalTitle: 'Dead-End Job', year: '2025', season: 1, episode: 1 } },
+    { provider: 'MoviesDrive (TojiX)', base: 'https://new3.moviesdrive.cyou', search: (base, title) => `${base}/search/${encodeURIComponent(title).replace(/%20/g, '+')}`, selector: 'div.movies-grid a[href]', titleSelector: 'p.poster-title', movie: { type: 'movie', title: 'Inception', originalTitle: 'Inception', year: '2010' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
     { provider: 'MoviesMod (TojiX)', base: 'https://moviesmod.fi', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}%20`, selector: 'article.latestPost.excerpt', titleSelector: 'h2.title a', movie: { type: 'movie', title: 'Inception', originalTitle: 'Inception', year: '2010' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
     { provider: 'DesireMovies (TojiX)', base: 'https://1desiremovies.xyz', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}`, selector: 'article, .movie, .post', titleSelector: 'h2 a, h3 a, .title a', movie: { type: 'movie', title: 'Jawan', originalTitle: 'Jawan', year: '2023' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
     { provider: 'KatMovieHD (TojiX)', base: 'https://new.katmoviehd.top', search: (base, title) => `${base}/?s=${encodeURIComponent(title)}`, selector: 'article, .movie, .post', titleSelector: 'h2 a, h3 a, .title a', movie: { type: 'movie', title: 'Jawan', originalTitle: 'Jawan', year: '2023' }, tv: { type: 'tv', title: 'Mirzapur', originalTitle: 'Mirzapur', year: '2018', season: 1, episode: 1 } },
@@ -124,11 +124,13 @@ async function resolveLinks(rawLinks) {
   return [...new Set(direct)].slice(0, 16);
 }
 async function probe(site, sample) {
-  const result = { provider: site.provider, type: sample.type, title: sample.title, season: sample.season || null, episode: sample.episode || null, search_status: 'error', matched_pages: 0, identity_matches: 0, detail_identity_matches: 0, episode_matches: 0, direct_mkv_bytes: 0, errors: [] };
+  const result = { provider: site.provider, type: sample.type, title: sample.title, season: sample.season || null, episode: sample.episode || null, search_status: 'error', search_http_status: 0, search_titles: [], matched_pages: 0, identity_matches: 0, detail_identity_matches: 0, episode_matches: 0, direct_mkv_bytes: 0, errors: [] };
   try {
     const search = site.search(site.base, sample.title);
     const searchPage = await page(search);
-    if (!searchPage) { result.search_status = 'empty_or_http_error'; return result; }
+    if (!searchPage) { result.search_status = 'fetch_failed'; return result; }
+    result.search_http_status = searchPage.status || 200;
+    if (searchPage.error) { result.search_status = searchPage.error; return result; }
     result.search_status = 'ok';
     const $ = cheerio.load(searchPage.html);
     const rows = [];
@@ -140,6 +142,7 @@ async function probe(site, sample) {
       if (title && href) { try { rows.push({ title, url: new URL(href, searchPage.url).toString() }); } catch { /* ignore */ } }
     });
     result.matched_pages = rows.length;
+    result.search_titles = rows.slice(0, 8).map((row) => row.title.slice(0, 100));
     const matches = rows.filter((row) => titleMatch(row.title, sample));
     result.identity_matches = matches.length;
     for (const match of matches.slice(0, 2)) {
@@ -190,7 +193,7 @@ for (const site of sites) {
 const qualified = [...new Set(results.filter((x) => x.direct_mkv_bytes > 0).map((x) => x.provider))];
 const report = { researched_repository: 'https://github.com/sezkc16/TojiX', source_commit: process.env.TOJIX_RESEARCH_REF || 'unknown', tested_at: new Date().toISOString(), title_cases: results.length, providers_with_mkv_bytes: qualified, requests: requestTally, results };
 if (reportPath) await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
-const summary = { providers_tested: sites.map((x) => x.provider), provider_count: sites.length, provider_with_mkv_bytes: qualified, title_cases: results.length, rows: results.map(({ provider, type, title, season, episode, search_status, identity_matches, detail_identity_matches, episode_matches, direct_mkv_bytes, errors }) => ({ provider, type, title, season, episode, search_status, identity_matches, detail_identity_matches, episode_matches, direct_mkv_bytes, errors })) };
+const summary = { providers_tested: sites.map((x) => x.provider), provider_count: sites.length, provider_with_mkv_bytes: qualified, title_cases: results.length, rows: results.map(({ provider, type, title, season, episode, search_status, search_http_status, search_titles, identity_matches, detail_identity_matches, episode_matches, direct_mkv_bytes, errors }) => ({ provider, type, title, season, episode, search_status, search_http_status, search_titles, identity_matches, detail_identity_matches, episode_matches, direct_mkv_bytes, errors })) };
 console.log(JSON.stringify(summary, null, 2));
 const encoded = JSON.stringify(summary).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 console.log(`::warning title=TojiX live title and MKV-byte probe::${encoded}`);
