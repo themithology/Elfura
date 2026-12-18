@@ -64,6 +64,7 @@ jobs:
       - name: Test live providers and verify direct MKV bytes
         env:
           DL_LIVE_REQUIRE_VERIFIED_MKV: '1'
+          DL_LIVE_MIN_VERIFIED_PROVIDERS: '5'
         run: npm run test:dl-upstream-live
       - name: Upload sanitized live qualification evidence
         if: always()
@@ -91,17 +92,17 @@ jobs:
           try {
             const report = JSON.parse(await readFile(reportFile, 'utf8'));
             const research = JSON.parse(await readFile(researchFile, 'utf8')).providers;
-            const rows = report.results.map(({ source, type, tmdb_id, season, episode, result, candidate_count }) => ({ source, type, tmdb_id, season, episode, result, candidate_count }));
+            const rows = report.results.map(({ source, title, type, tmdb_id, season, episode, result, candidate_count }) => ({ source, title, type, tmdb_id, season, episode, result, candidate_count }));
             const lines = [
               '## /dl live direct-MKV qualification',
               '',
-              `Verified direct MKV files: **${report.verified_direct_mkv_count}**`,
+              `Verified direct MKV files: **${report.verified_direct_mkv_count}** across **${report.verified_provider_count} providers** and **${report.title_case_count} title cases**`,
               '',
               '| Provider | Title | Result | Candidates |',
               '|---|---|---:|---:|',
             ];
             for (const row of report.results) {
-              const title = row.type === 'tv' ? `TMDB ${row.tmdb_id} S${row.season}E${row.episode}` : `TMDB ${row.tmdb_id}`;
+              const title = row.title || (row.type === 'tv' ? `TMDB ${row.tmdb_id} S${row.season}E${row.episode}` : `TMDB ${row.tmdb_id}`);
               lines.push(`| ${row.source} | ${title} | ${row.result} | ${row.candidate_count} |`);
             }
             lines.push('', '### Upstream endpoint diagnostics', '', '```json', JSON.stringify(research, null, 2), '```', '', 'Only sanitized metadata is stored; signed download URLs and opaque file paths are never written to the artifact.');

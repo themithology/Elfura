@@ -10,8 +10,16 @@ const sourceFactories = [
   ['Dramachi', () => createDramachiSource()],
 ];
 const cases = [
-  { query: { type: 'movie', tmdbId: '27205' }, metadata: { title: 'Inception', originalTitle: 'Inception', year: '2010', imdbId: 'tt1375666' } },
-  { query: { type: 'tv', tmdbId: '1399', season: 1, episode: 1 }, metadata: { title: 'Game of Thrones', originalTitle: 'Game of Thrones', year: '2011', imdbId: 'tt0944947' } },
+  { label: 'Inception · English · 2010', expectedLanguage: 'English', query: { type: 'movie', tmdbId: '27205' }, metadata: { title: 'Inception', originalTitle: 'Inception', year: '2010', imdbId: 'tt1375666' } },
+  { label: 'Jawan · Hindi · 2023', expectedLanguage: 'Hindi', query: { type: 'movie', tmdbId: '872906' }, metadata: { title: 'Jawan', originalTitle: 'जवान', year: '2023', imdbId: 'tt15354916' } },
+  { label: 'RRR · Telugu · 2022', expectedLanguage: 'Telugu', query: { type: 'movie', tmdbId: '579974' }, metadata: { title: 'RRR', originalTitle: 'RRR', year: '2022', imdbId: 'tt8178634' } },
+  { label: 'Ponniyin Selvan: Part I · Tamil · 2022', expectedLanguage: 'Tamil', query: { type: 'movie', tmdbId: '852046' }, metadata: { title: 'Ponniyin Selvan: Part I', originalTitle: 'பொன்னியின் செல்வன்: பாகம் 1', year: '2022', imdbId: 'tt10701074' } },
+  { label: 'K.G.F: Chapter 2 · Kannada · 2022', expectedLanguage: 'Kannada', query: { type: 'movie', tmdbId: '587682' }, metadata: { title: 'K.G.F: Chapter 2', originalTitle: 'ಕೆ.ಜಿ.ಎಫ್: Chapter 2', year: '2022', imdbId: 'tt10698680' } },
+  { label: 'Premam · Malayalam · 2015', expectedLanguage: 'Malayalam', query: { type: 'movie', tmdbId: '34712' }, metadata: { title: 'Premam', originalTitle: 'പ്രേമം', year: '2015', imdbId: 'tt4679210' } },
+  { label: 'Parasite · Korean · 2019', expectedLanguage: 'Korean', query: { type: 'movie', tmdbId: '496243' }, metadata: { title: 'Parasite', originalTitle: '기생충', year: '2019', imdbId: 'tt6751668' } },
+  { label: 'Game of Thrones S01E01 · English', expectedLanguage: 'English', query: { type: 'tv', tmdbId: '1399', season: 1, episode: 1 }, metadata: { title: 'Game of Thrones', originalTitle: 'Game of Thrones', year: '2011', imdbId: 'tt0944947' } },
+  { label: 'One Piece S01E01 · Japanese', expectedLanguage: 'Japanese', query: { type: 'tv', tmdbId: '37854', season: 1, episode: 1 }, metadata: { title: 'One Piece', originalTitle: 'ワンピース', year: '1999', imdbId: 'tt0388629' } },
+  { label: 'Mirzapur S01E01 · Hindi', expectedLanguage: 'Hindi', query: { type: 'tv', tmdbId: '83100', season: 1, episode: 1 }, metadata: { title: 'Mirzapur', originalTitle: 'मिर्ज़ापुर', year: '2018', imdbId: 'tt6473300' } },
 ];
 
 async function verifyMkv(candidate) {
@@ -81,6 +89,8 @@ for (const [sourceName, make] of sourceFactories) {
       }
       results.push({
         source: sourceName,
+        title: sample.label,
+        expected_language: sample.expectedLanguage,
         type: sample.query.type,
         tmdb_id: sample.query.tmdbId,
         season: sample.query.season,
@@ -101,6 +111,8 @@ for (const [sourceName, make] of sourceFactories) {
     } catch (error) {
       results.push({
         source: sourceName,
+        title: sample.label,
+        expected_language: sample.expectedLanguage,
         type: sample.query.type,
         tmdb_id: sample.query.tmdbId,
         season: sample.query.season,
@@ -116,7 +128,9 @@ for (const [sourceName, make] of sourceFactories) {
 const report = {
   tested_at: new Date().toISOString(),
   evidence: 'live upstream lookups; direct candidate verification reads at most four bytes and records only sanitized metadata',
-  verified_direct_mkv_count: results.reduce((sum, row) => sum + row.checked_candidates.filter((candidate) => candidate.verification.verified).length, 0),
+  verified_direct_mkv_count: results.reduce((sum, row) => sum + (row.checked_candidates || []).filter((candidate) => candidate.verification.verified).length, 0),
+  verified_provider_count: new Set(results.filter((row) => row.result === 'verified_direct_mkv').map((row) => row.source)).size,
+  title_case_count: cases.length,
   results,
 };
 console.log(JSON.stringify(report, null, 2));
@@ -126,5 +140,10 @@ if (process.env.RUNNER_TEMP) {
 }
 if (process.env.DL_LIVE_REQUIRE_VERIFIED_MKV === '1' && report.verified_direct_mkv_count === 0) {
   console.error('No direct MKV candidate passed upstream HTTP and EBML-signature verification.');
+  process.exitCode = 1;
+}
+const minimumProviders = Number.parseInt(process.env.DL_LIVE_MIN_VERIFIED_PROVIDERS || '0', 10);
+if (Number.isInteger(minimumProviders) && minimumProviders > report.verified_provider_count) {
+  console.error(`Only ${report.verified_provider_count} providers have verified direct MKV bytes across the title matrix; required minimum: ${minimumProviders}.`);
   process.exitCode = 1;
 }
