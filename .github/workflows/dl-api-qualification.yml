@@ -50,7 +50,21 @@ jobs:
           }
           NODE
       - name: Run full repository regression suite
-        run: npm test
+        run: |
+          if npm test > "$RUNNER_TEMP/npm-test.log" 2>&1; then
+            cat "$RUNNER_TEMP/npm-test.log"
+          else
+            status=$?
+            tail -n 80 "$RUNNER_TEMP/npm-test.log"
+            node --input-type=module <<'NODE'
+            import { readFile } from 'node:fs/promises';
+            const file = `${process.env.RUNNER_TEMP}/npm-test.log`;
+            const lines = (await readFile(file, 'utf8')).split(/\r?\n/).slice(-80).join('\n');
+            const detail = lines.slice(-6000).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+            console.log(`::error title=Full repository regression failure::${detail}`);
+            NODE
+            exit "$status"
+          fi
       - name: Research live upstream response shapes
         run: npm run test:dl-upstream-research
       - name: Test live providers and verify direct MKV bytes
