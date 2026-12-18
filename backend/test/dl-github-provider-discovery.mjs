@@ -35,6 +35,16 @@ function countHits(text, expressions) {
   const lower = text.toLowerCase();
   return expressions.filter((word) => lower.includes(word)).length;
 }
+const codeQueries = [
+  '"hubcloud" "getStreams" language:JavaScript',
+  '"driveleech" "getStreams" language:JavaScript',
+  '"mkv" "movie download" language:Python',
+  '"MoviesDrive" "Episode" language:Kotlin',
+  '"moviesmod.fi" language:Kotlin',
+  '"thenaukriadda" language:Kotlin',
+  '"pixeldrain" "movie" language:JavaScript',
+  '"originalTitle" "hubcloud" language:JavaScript',
+];
 const fileSignals = ['.mkv', 'matroska', 'pixeldrain', 'hubcloud', 'hubdrive', 'gofile', 'download', 'drive.google', 'mega.nz', 'streamtape'];
 const multilingualSignals = ['hindi', 'tamil', 'telugu', 'malayalam', 'kannada', 'bengali', 'punjabi', 'marathi', 'urdu', 'english', 'japanese', 'korean', 'spanish', 'french', 'arabic', 'thai', 'vietnamese', 'indonesian', 'turkish', 'chinese', 'portuguese', 'russian'];
 const titleSignals = ['tmdb', 'imdb', 'release year', 'season', 'episode', 'original title', 'search title'];
@@ -81,6 +91,28 @@ for (const query of queries) {
     }
   } catch (error) { failures.push({ stage: 'repository-search', query, error: error.message }); }
 }
+for (const query of codeQueries) {
+  try {
+    const data = await github(`${api}/search/code?q=${encodedQuery(query)}&per_page=30`);
+    for (const item of data.items || []) {
+      const repo = item.repository;
+      if (!repo?.full_name || repo.archived || repo.disabled) continue;
+      let candidate = found.get(repo.full_name);
+      if (!candidate) {
+        candidate = {
+          full_name: repo.full_name, html_url: repo.html_url,
+          description: String(repo.description || '').slice(0, 240),
+          default_branch: repo.default_branch, stars: repo.stargazers_count || 0,
+          pushed_at: repo.pushed_at, license: repo.license?.spdx_id || null,
+          queries: ['GitHub code search'],
+        };
+        found.set(repo.full_name, candidate);
+      }
+      candidate.code_search_paths ||= [];
+      if (typeof item.path === 'string' && !candidate.code_search_paths.includes(item.path)) candidate.code_search_paths.push(item.path);
+    }
+  } catch (error) { failures.push({ stage: 'code-search', query, error: error.message }); }
+}
 const candidates = [...found.values()].sort((a, b) => b.stars - a.stars || String(b.pushed_at).localeCompare(String(a.pushed_at))).slice(0, 60);
 for (const repo of candidates) {
   try {
@@ -88,7 +120,9 @@ for (const repo of candidates) {
     const paths = (tree.tree || []).filter((entry) => entry.type === 'blob' && /\.(?:js|cjs|mjs|ts|py|kt|rs|go|java)$/i.test(entry.path) && /(provider|scrap|extract|download|movie|film|source|resolver)/i.test(entry.path)).sort((a, b) => { const score = (p) => (/(provider|extract|download|scrap)/i.test(p) ? 4 : 0) + (/(movie|film|source|resolver)/i.test(p) ? 2 : 0); return score(b.path) - score(a.path) || a.path.localeCompare(b.path); });
     repo.code_paths = paths.slice(0, 60).map((entry) => entry.path);
     repo.code_scan = { scanned_files: 0, file_delivery_signal_count: 0, multilingual_signal_count: 0, title_identity_signal_count: 0, language_hits: [], file_hits: [], identity_hits: [] };
-    const selected = paths.slice(0, 4);
+    const treePaths = new Set(paths.map((entry) => entry.path));
+    const codePathEntries = (repo.code_search_paths || []).filter((candidatePath) => treePaths.has(candidatePath)).map((candidatePath) => paths.find((entry) => entry.path === candidatePath)).filter(Boolean);
+    const selected = [...new Map([...codePathEntries, ...paths].map((entry) => [entry.path, entry])).values()].slice(0, 6);
     const texts = [];
     for (const entry of selected) {
       try {
@@ -125,6 +159,7 @@ const report = {
   generated_at: new Date().toISOString(),
   scope: 'GitHub repository and pinned-tree discovery only; no upstream source code executed and no provider is marked live-verified by static indicators.',
   search_query_count: queries.length,
+  code_search_query_count: codeQueries.length,
   unique_repositories_considered: found.size,
   repositories_static_scanned: candidates.length,
   top_candidates: candidates,
@@ -144,7 +179,7 @@ const summary = [
 ].join('\n') + '\n';
 if (process.env.GITHUB_STEP_SUMMARY) await writeFile(process.env.GITHUB_STEP_SUMMARY, summary);
 const publicTop = candidates.slice(0, 60).map(({ full_name, html_url, stars, license, code_scan, code_paths }) => ({ full_name, html_url, stars, license, file_hits: code_scan?.file_hits || [], language_hits: code_scan?.language_hits || [], title_hits: code_scan?.identity_hits || [], domains: code_scan?.domains || [], sample_paths: (code_paths || []).slice(0, 12) }));
-const summaryPayload = { queries: queries.length, unique_repositories_considered: found.size, repositories_static_scanned: candidates.length, top_candidates: publicTop, failure_count: failures.length };
+const summaryPayload = { repository_queries: queries.length, code_queries: codeQueries.length, unique_repositories_considered: found.size, repositories_static_scanned: candidates.length, top_candidates: publicTop, failure_count: failures.length };
 console.log(JSON.stringify(summaryPayload, null, 2));
 for (const item of publicTop) {
   const body = JSON.stringify(item).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
