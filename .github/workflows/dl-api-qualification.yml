@@ -26,8 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -45,35 +45,44 @@ jobs:
         run: npm run test:dl-upstream-live
       - name: Upload sanitized live qualification evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dl-api-live-qualification-${{ github.run_id }}
           path: ${{ runner.temp }}/dl-upstream-qualification-${{ github.run_id }}.json
           if-no-files-found: warn
           retention-days: 30
-      - name: Add qualification summary
+      - name: Add qualification summary and check annotation
         if: always()
         env:
           RUNNER_TEMP: ${{ runner.temp }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          node --input-type=module <<'NODE' >> "$GITHUB_STEP_SUMMARY"
-          import { readFile } from 'node:fs/promises';
+          node --input-type=module <<'NODE'
+          import { appendFile, readFile } from 'node:fs/promises';
           import path from 'node:path';
-          const file = path.join(process.env.RUNNER_TEMP, `dl-upstream-qualification-${process.env.RUN_ID}.json`);
+          const summaryFile = process.env.STEP_SUMMARY || process.env.GITHUB_STEP_SUMMARY;
+          const reportFile = path.join(process.env.RUNNER_TEMP, `dl-upstream-qualification-${process.env.RUN_ID}.json`);
           try {
-            const report = JSON.parse(await readFile(file, 'utf8'));
-            console.log('## /dl live direct-MKV qualification');
-            console.log(`Verified direct MKV files: **${report.verified_direct_mkv_count}**`);
-            console.log('| Provider | Title | Result | Candidates |');
-            console.log('|---|---|---:|---:|');
+            const report = JSON.parse(await readFile(reportFile, 'utf8'));
+            const rows = report.results.map(({ source, type, tmdb_id, season, episode, result, candidate_count }) => ({ source, type, tmdb_id, season, episode, result, candidate_count }));
+            const lines = [
+              '## /dl live direct-MKV qualification',
+              '',
+              `Verified direct MKV files: **${report.verified_direct_mkv_count}**`,
+              '',
+              '| Provider | Title | Result | Candidates |',
+              '|---|---|---:|---:|',
+            ];
             for (const row of report.results) {
               const title = row.type === 'tv' ? `TMDB ${row.tmdb_id} S${row.season}E${row.episode}` : `TMDB ${row.tmdb_id}`;
-              console.log(`| ${row.source} | ${title} | ${row.result} | ${row.candidate_count} |`);
+              lines.push(`| ${row.source} | ${title} | ${row.result} | ${row.candidate_count} |`);
             }
-            console.log('\nOnly sanitized candidate metadata is stored; signed download URLs are never written to the artifact.');
+            lines.push('', 'Only sanitized candidate metadata is stored; signed download URLs are never written to the artifact.');
+            await appendFile(summaryFile, `${lines.join('\n')}\n`);
+            const annotation = JSON.stringify({ verified: report.verified_direct_mkv_count, rows })
+              .replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A').replaceAll(':', '%3A').replaceAll(',', '%2C');
+            process.stdout.write(`::warning title=/dl direct-MKV qualification::${annotation}\n`);
           } catch {
-            console.log('## /dl live direct-MKV qualification');
-            console.log('No report was produced; inspect the failed build/test step.');
+            await appendFile(summaryFile, '## /dl live direct-MKV qualification\n\nNo report was produced; inspect the failed build/test step.\n');
           }
           NODE
