@@ -31,3 +31,4 @@ jobs:
           TRACE_ID: ${{ matrix.id }}
           SOURCE5_ONLY: ${{ matrix.source5_only || '0' }}
           SOURCE5_DIAGNOSTIC_POLLS: ${{ matrix.source5_polls || '60' }}
+          SOURCE5_RELAY_GUARD_SIMULATION: ${{ matrix.source5_only || '0' }}

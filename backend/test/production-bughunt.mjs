@@ -29,6 +29,25 @@ await page.addInitScript(() => {
       return /^upstream responded [0-9]{3}$/.test(error) ? error : null;
     } catch { return null; }
   };
+  const payloadClass = xhr => {
+    try {
+      const response=xhr.response;
+      if(!(response instanceof ArrayBuffer))return 'opaque';
+      const bytes=new Uint8Array(response).subarray(0,564),ascii=String.fromCharCode(...bytes.subarray(0,32));
+      if(bytes.length>=564&&bytes[0]===0x47&&bytes[188]===0x47&&bytes[376]===0x47)return 'mpeg-ts';
+      if(bytes.length>=8&&['ftyp','styp','moof','moov'].includes(String.fromCharCode(...bytes.subarray(4,8))))return 'mp4';
+      if(ascii.startsWith('ID3'))return 'id3';
+      if(ascii.startsWith('WEBVTT'))return 'webvtt';
+      if(ascii.startsWith('wOFF')||ascii.startsWith('wOF2'))return 'font-binary';
+      const text=new TextDecoder().decode(bytes).trimStart();
+      if(/^<(?:!doctype\s+html|html\b)/i.test(text))return 'html-text';
+      if(/^\s*(?:\/\*|@charset|[.#a-z*-][^{}]{0,60}\{)/i.test(text))return 'css-text';
+      if(/^\s*(?:\{|\[)/.test(text))return 'json-text';
+      if(/^\s*(?:\/\/|const\s|var\s|let\s|function\s|import\s|export\s)/.test(text))return 'script-text';
+      const printable=[...bytes.subarray(0,64)].filter(byte=>byte===9||byte===10||byte===13||(byte>=32&&byte<=126)).length;
+      return printable>48?'text-other':bytes.length?'binary-other':'empty';
+    } catch { return 'opaque'; }
+  };
   const prototype = XMLHttpRequest.prototype;
   const originalOpen = prototype.open;
   const originalSend = prototype.send;
@@ -64,6 +83,7 @@ await page.addInitScript(() => {
       event.status = Number(this.status) || 0;
       event.elapsedMs = Date.now() - event.startedAt;
       try { event.contentType = (this.getResponseHeader('content-type') || '').split(';')[0].slice(0, 64); } catch { event.contentType = ''; }
+      event.payloadClass=payloadClass(this);
       if (event.contentType === 'application/json' && this.responseType !== 'blob') {
         try {
           const text = this.responseType === 'arraybuffer'
@@ -82,7 +102,26 @@ await page.addInitScript(() => {
 const consoleLines=[];
 const networkFailures=[];
 const keep=(list,value,max=40)=>{list.push(value);if(list.length>max)list.shift();};
+const simulatedNonMediaRejects=[];
 const safeEndpoint=(raw)=>{try{const url=new URL(raw);return `${url.origin}${url.pathname}`;}catch{return null;}};
+if(process.env.SOURCE5_RELAY_GUARD_SIMULATION==='1'){
+  // Production currently runs an older relay build. In the Source 5-only
+  // browser lane, mirror the branch relay's MIME guard at the network boundary
+  // so we can verify live upstream responses plus current-player failover while
+  // the separate backend fixture validates the actual relay implementation.
+  await page.route('**/api/v1/stream*',async route=>{
+    const playerContext=await page.evaluate(()=>({source:window.__elfura?.player?.currentSource?.sourceId||null,target:window.__hunt?.targetSourceId||null})).catch(()=>({source:null,target:null}));
+    if(playerContext.source!=='source-5'||playerContext.target!=='source-5')return route.continue();
+    const response=await route.fetch();
+    const contentType=(response.headers()['content-type']||'').split(';')[0].toLowerCase();
+    const nonMedia=/^(?:text\/(?:css|javascript)|application\/(?:javascript|x-javascript|json|font-[^;]+|x-font-[^;]+)|font\/)/.test(contentType);
+    if(nonMedia){
+      keep(simulatedNonMediaRejects,{sourceId:playerContext.source,status:response.status(),contentType,at:Date.now()},80);
+      return route.fulfill({status:502,contentType:'application/json; charset=utf-8',headers:{'cache-control':'no-store'},body:JSON.stringify({ok:false,error:'upstream returned non-media segment content'})});
+    }
+    return route.fulfill({response});
+  });
+}
 page.on('console',m=>{const t=m.text();if(/failover|duration|unavailable|source/i.test(t))keep(consoleLines,t.replace(/https?:\/\/[^\s"'<>]+/g,raw=>safeEndpoint(raw)||'[url]').slice(0,220));});
 page.on('response',async response=>{
   if(response.status()<400)return;
@@ -232,6 +271,7 @@ try{
     for(const target of targets){
       await attach();
       await page.evaluate((sid)=>{const h=window.__hunt,p=window.__elfura.player;h.targetSourceId=sid;h.waitingTs=[];h.waitingSpans=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;h.pendingHlsKinds=[];window.__elfuraRelayProbe=[];},target.sourceId);
+      simulatedNonMediaRejects.length=0;
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
       let played=0,loadFailed=false,maxPlayed=0,lastMediaAdvanceAt=Date.now();
       const buf={polls:0,true:0};
@@ -257,18 +297,20 @@ try{
       const stream403Observed=sourceRelayEvents.some(request=>request.status===403);
       const sourceStatuses=sourceRelayEvents.reduce((counts,request)=>{const status=String(request.status||0);counts[status]=(counts[status]||0)+1;return counts;},{});
       const relayTypes=sourceRelayEvents.reduce((counts,request)=>{const type=request.contentType||'(none)';counts[type]=(counts[type]||0)+1;return counts;},{});
-      const relayHlsKinds=sourceRelayEvents.reduce((counts,request)=>{if(!request.hlsRequestKind)return counts;const key=`${request.hlsRequestKind}|${request.status||0}|${request.contentType||'(none)'}`;counts[key]=(counts[key]||0)+1;return counts;},{});
+      const relayHlsKinds=sourceRelayEvents.reduce((counts,request)=>{if(!request.hlsRequestKind)return counts;const key=`${request.hlsRequestKind}|${request.status||0}|${request.contentType||'(none)'}|${request.payloadClass||'opaque'}`;counts[key]=(counts[key]||0)+1;return counts;},{});
       const importantTimes=[...end.waitingSpans.map(span=>span.at),...end.hlsErrors.map(error=>error.at)];
+      const simulatedTypes=simulatedNonMediaRejects.reduce((counts,event)=>{counts[event.contentType]=(counts[event.contentType]||0)+1;return counts;},{});
       const relayAnomalies=sourceRelayEvents
         .filter(request=>request.status!==200||request.elapsedMs>=4000)
         .map(request=>({...request,nearbyMs:importantTimes.length?Math.min(...importantTimes.map(at=>Math.abs(at-(request.startedAt+request.elapsedMs)))):null}))
         .sort((a,b)=>{const rank=request=>request.status>=400?0:request.status===0?1:2;return rank(a)-rank(b)||b.elapsedMs-a.elapsedMs;})
         .slice(0,8)
-        .map(({startedAt,status,elapsedMs,contentType,relayCause,nearbyMs,hlsRequestKind})=>({at:startedAt,status,ms:elapsedMs,contentType,relayCause,kind:hlsRequestKind,nearbyMs}));
+        .map(({startedAt,status,elapsedMs,contentType,relayCause,nearbyMs,hlsRequestKind,payloadClass})=>({at:startedAt,status,ms:elapsedMs,contentType,relayCause,kind:hlsRequestKind,payloadClass,nearbyMs}));
       notice('BughuntP3',{phase:3,id,type,target,playedSec:played,maxPlayedSec:maxPlayed,mediaFreezeMs,loadFailed,endSource:end.source,endTime:end.time,endReady:end.ready,activeProbe:end.activeProbe,hasStartedPlayback:end.hasStartedPlayback,
         waitEvents:end.waitingTs,waitMs:end.waitMs,waitingSpans:end.waitingSpans.slice(-6),bufferingFraction,stream403Observed,
         bufferStat:stat,audioTrack:end.audioTrack,hlsLevels:end.levels,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-5),
         relayStatusCounts:sourceStatuses,relayContentTypes:relayTypes,relayHlsKinds,relayRequestsObserved:sourceRelayEvents.length,relayAnomalies,
+        simulatedNonMediaRejects:simulatedNonMediaRejects.length,simulatedTypes,
         maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches.slice(-4)});
       // A transient 403 remains visible in sanitized evidence, but is not by
       // itself proof that playback failed: the same run can recover and play
