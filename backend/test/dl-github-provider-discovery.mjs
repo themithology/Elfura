@@ -9,8 +9,10 @@ const queries = [
   'movie download scraper', 'direct movie download links scraper', 'movie downloader provider',
   'movie download API scraper language:TypeScript', 'movie download API scraper language:Python',
   'movie download API scraper language:Kotlin', 'movie download API scraper language:Rust',
-  'hdhub4u scraper', '4khdhub scraper', 'vegamovies scraper', 'moviesdrive scraper',
-  'moviesmod direct download', 'bollyflix direct download', 'mkvcinemas scraper',
+  'hdhub4u scraper', '4khdhub scraper', 'vegamovies scraper', 'vegamovies scraper language:JavaScript',
+  'moviesdrive scraper', 'moviesmod direct download', 'bollyflix direct download',
+  'mkvcinemas scraper', 'katmoviehd scraper', 'desiremovies scraper', 'filmyzilla download scraper',
+  'moviezwap direct download scraper', 'moviesmod bypass downloader', 'hubcloud download resolver',
   'multilingual movie download provider', 'movie download site extractor language:JavaScript',
   'direct mkv download scraper', 'film download resolver provider',
 ];
@@ -85,7 +87,9 @@ for (const repo of candidates) {
         repo.code_scan.scanned_files++;
       } catch (error) { failures.push({ stage: 'blob-fetch', repo: repo.full_name, path: entry.path, error: error.message }); }
     }
-    const combined = texts.join('\n').toLowerCase();
+    const sourceText = texts.join('\n');
+    const combined = sourceText.toLowerCase();
+    const domains = [...new Set([...sourceText.matchAll(/https?:\/\/([a-z0-9.-]+)/gi)].map((match) => match[1].toLowerCase()).filter((host) => host.includes('.')))].slice(0, 30);
     const fileHits = fileSignals.filter((word) => combined.includes(word));
     const languageHits = multilingualSignals.filter((word) => combined.includes(word));
     const identityHits = titleSignals.filter((word) => combined.includes(word));
@@ -96,6 +100,7 @@ for (const repo of candidates) {
       file_hits: fileHits,
       language_hits: languageHits,
       identity_hits: identityHits,
+      domains,
       tree_truncated: Boolean(tree.truncated),
     });
   } catch (error) { failures.push({ stage: 'repository-tree', repo: repo.full_name, error: error.message }); }
@@ -126,7 +131,7 @@ const summary = [
   ...candidates.slice(0, 30).map((repo) => `| [${repo.full_name}](${repo.html_url}) | ${repo.stars} | ${repo.license || 'unknown'} | ${repo.code_scan?.file_hits?.join(', ') || '—'} | ${repo.code_scan?.language_hits?.join(', ') || '—'} | ${repo.code_scan?.identity_hits?.join(', ') || '—'} | ${repo.pushed_at?.slice(0, 10) || '—'} |`),
 ].join('\n') + '\n';
 if (process.env.GITHUB_STEP_SUMMARY) await writeFile(process.env.GITHUB_STEP_SUMMARY, summary);
-const publicTop = candidates.slice(0, 20).map(({ full_name, html_url, stars, license, code_scan, code_paths }) => ({ full_name, html_url, stars, license, file_hits: code_scan?.file_hits || [], language_hits: code_scan?.language_hits || [], title_hits: code_scan?.identity_hits || [], sample_paths: (code_paths || []).slice(0, 3) }));
+const publicTop = candidates.slice(0, 20).map(({ full_name, html_url, stars, license, code_scan, code_paths }) => ({ full_name, html_url, stars, license, file_hits: code_scan?.file_hits || [], language_hits: code_scan?.language_hits || [], title_hits: code_scan?.identity_hits || [], domains: code_scan?.domains || [], sample_paths: (code_paths || []).slice(0, 8) }));
 const summaryPayload = { queries: queries.length, unique_repositories_considered: found.size, repositories_static_scanned: candidates.length, top_candidates: publicTop, failure_count: failures.length };
 console.log(JSON.stringify(summaryPayload, null, 2));
 for (const item of publicTop) {

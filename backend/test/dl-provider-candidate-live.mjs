@@ -75,16 +75,25 @@ async function guardedFetch(input, init = {}) {
 globalThis.fetch = guardedFetch;
 
 const require = createRequire(pathToFileURL(path.resolve(providerPath)));
-let getStreams;
-try { ({ getStreams } = require(path.resolve(providerPath))); }
+let providerModule;
+try { providerModule = require(path.resolve(providerPath)); }
 catch (error) {
   console.log = originalConsole.log;
   const report = { provider: providerName, load_error: error?.name || 'Error' };
   console.log(JSON.stringify(report));
+  console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify(report)}`);
   if (process.env.DL_CANDIDATE_REPORT) await writeFile(process.env.DL_CANDIDATE_REPORT, `${JSON.stringify(report, null, 2)}\n`);
-  process.exit(1);
+  process.exit(0);
 }
-assert.equal(typeof getStreams, 'function', 'provider must export getStreams');
+const getStreams = providerModule?.getStreams;
+if (typeof getStreams !== 'function') {
+  console.log = originalConsole.log;
+  const report = { provider: providerName, load_error: 'no-getStreams-export', exports: Object.keys(providerModule || {}).slice(0, 20) };
+  console.log(JSON.stringify(report));
+  console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify(report)}`);
+  if (process.env.DL_CANDIDATE_REPORT) await writeFile(process.env.DL_CANDIDATE_REPORT, `${JSON.stringify(report, null, 2)}\n`);
+  process.exit(0);
+}
 
 const canaries = [
   { type: 'movie', id: '27205', title: 'Inception', year: '2010', language: 'English' },
@@ -162,5 +171,5 @@ console.log = originalConsole.log; console.warn = originalConsole.warn; console.
 const verifiedCount = results.filter((row) => row.result === 'verified_direct_mkv').length;
 const report = { provider: providerName, tested_at: new Date().toISOString(), title_count: canaries.length, verified_title_count: verifiedCount, verified_direct_mkv: verifiedCount > 0, requests: requestCounts, results };
 console.log(JSON.stringify(report, null, 2));
-console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify({ verified_title_count: verifiedCount, results: results.map(({ title, result, stream_count, checked }) => ({ title, result, stream_count, verified_bytes: checked?.some((item) => item.verification.verified) || false, languages: [...new Set((checked || []).flatMap((item) => item.language_evidence))] })) }).replaceAll('%', '%25').replaceAll('\\r', '%0D').replaceAll('\\n', '%0A')}`);
+console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify({ verified_title_count: verifiedCount, results: results.map(({ title, result, stream_count, checked }) => ({ title, result, stream_count, verified_bytes: checked?.some((item) => item.verification.verified) || false, media_types: [...new Set((checked || []).map((item) => item.verification.contentType).filter(Boolean))], http_results: [...new Set((checked || []).map((item) => item.verification.result))], languages: [...new Set((checked || []).flatMap((item) => item.language_evidence))] })) }).replaceAll('%', '%25').replaceAll('\\r', '%0D').replaceAll('\\n', '%0A')}`);
 if (process.env.DL_CANDIDATE_REPORT) await writeFile(process.env.DL_CANDIDATE_REPORT, `${JSON.stringify(report, null, 2)}\n`);
