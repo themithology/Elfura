@@ -67,6 +67,7 @@ import { handleStreamRelay } from './relay.js';
 import { fetchTmdbCatalog, fetchTmdbMetadata, fetchTmdbSeasonEpisodes } from './tmdb.js';
 import { fetchSkipMarkers } from './segments.js';
 import { describeMemoryPolicy, RAM_CACHE_ENABLED } from './memory-policy.js';
+import { createDlApi, createDefaultDlSources } from './dl/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_ROOT = path.resolve(__dirname, '../../dist');
@@ -171,6 +172,23 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
   // May set ELFURA_RESOLVER_URL, so it runs before the resolver is chosen below.
   startAutostartResolver(overrides);
   const cfg: BackendConfig = { ...loadBackendConfig(), ...overrides };
+  // `/dl` is a standalone API subproject. It does not call or mutate the player
+  // resolver, approved playback sources, relay, or player response contracts.
+  const downloadApi = createDlApi({
+    apiKeys: process.env.ELFURA_DL_API_KEYS || '',
+    sources: createDefaultDlSources(),
+    lookupMetadata: async (query) => {
+      const metadata = await fetchTmdbMetadata(cfg.tmdb, {
+        type: query.type, tmdbId: query.tmdbId, season: query.season, episode: query.episode,
+      });
+      return metadata ? {
+        title: metadata.rawTitle || metadata.title,
+        originalTitle: metadata.originalTitle,
+        year: metadata.year,
+        imdbId: metadata.imdbId,
+      } : null;
+    },
+  });
   const registry = new SourceRegistry(cfg);
   /**
    * Where stream discovery happens. Either this process scrapes providers, or a
@@ -415,6 +433,13 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         res.end(method === 'HEAD' ? undefined : `Moved to ${location}`);
         return;
       }
+    }
+
+    // Completely separate JSON download API namespace. Its implementation and
+    // provider catalog live under ./dl and never enter playback resolution.
+    if (pathname === '/dl' || pathname.startsWith('/dl/')) {
+      await downloadApi.handle(req, res, url);
+      return;
     }
 
     // Roxy is always same-origin and is deliberately outside the permissive public API CORS policy.

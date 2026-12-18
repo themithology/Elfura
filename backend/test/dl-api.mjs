@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createDlApi } from '../../dist/backend/dl/index.js';
+import { createFourKHdHubSource } from '../../dist/backend/dl/providers/fourkhdhub.js';
+import { createDramachiSource } from '../../dist/backend/dl/providers/dramachi.js';
+import { createBackendServer } from '../../dist/backend/index.js';
+
+const query = { type: 'movie', tmdbId: '123', season: undefined, episode: undefined };
+const metadata = { title: 'Example Film', originalTitle: 'Example Film', year: '2020', imdbId: 'tt1234567' };
+
+// 4KHDHub fixture: only exact-title/year matches and direct MKV file links pass.
+const fourkFetch = async (input) => {
+  const url = new URL(String(input));
+  if (url.searchParams.has('s')) return new Response(`
+    <a class="movie-card" href="/movie/example-film-2020/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2020 · Movie</span></a>
+    <a class="movie-card" href="/movie/example-film-2018/"><span class="movie-card-title">Example Film</span><span class="movie-card-meta">2018 · Movie</span></a>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  return new Response(`<div class="download-item"><span class="file-title">Example Film 2020 1080p BluRay.mkv</span><span class="badge-size">1.4 GB</span><a href="https://cdn.example/files/example-1080.mkv">Download</a></div>
+    <div class="download-item"><span class="file-title">Example Film 2020 2160p BluRay.mkv</span><a href="https://hubcloud.example/drive/abc">Resolver</a></div>
+    <div class="download-item"><span class="file-title">Example Film 2020 720p.mp4</span><a href="https://cdn.example/files/example.mp4">Download</a></div>`, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+};
+const fourk = createFourKHdHubSource({ baseUrl: 'https://4khdhub.test/', fetchImpl: fourkFetch });
+const fourkResults = await fourk.resolve(query, metadata);
+assert.equal(fourkResults.length, 1);
+assert.equal(fourkResults[0].name, 'Example Film 2020 1080p BluRay.mkv');
+assert.equal(fourkResults[0].quality, '1080p');
+assert.equal(fourkResults[0].size, '1.4 GB');
+assert.equal(fourkResults[0].downloadUrl, 'https://cdn.example/files/example-1080.mkv');
+
+// Dramachi fixture: search -> exact series/season -> episode list -> getFile.
+const dramachiFetch = async (input) => {
+  const url = new URL(String(input));
+  const iface = url.searchParams.get('interface');
+  if (iface === 'search') return Response.json({ data: [
+    { id: '77', title: 'Example Series', year: '2020', content: 'series' },
+    { id: '78', title: 'Example Series', year: '2019', content: 'series' },
+  ] });
+  if (iface === 'title_v2') return Response.json({ data: {
+    album: [{ id: '77', title: 'Example Series', content: 'series', year: '2020' }],
+    seasons: { 'Season 1': { versions: [{ rip: 'rip-1', version_name: 'English Dub' }] } },
+  } });
+  if (iface === 'eplist') return Response.json({ episode_list: [
+    { f_title: 'Example Series S01E01 1080p English.mkv', fid: 'file-1', disk: 'disk-1', size: '2000000000' },
+    { f_title: 'Example Series S01E02 1080p English.mkv', fid: 'file-2', disk: 'disk-1' },
+  ] });
+  if (iface === 'getFile' && url.searchParams.get('fid') === 'file-1') return Response.json({
+    hostInfo: { host: 'cdn.nodeobjects.com', isDL: true },
+    fileInfo: [{ url: '/media/signed-file-token', filename: 'Example Series S01E01 1080p English.mkv', size: '2000000000', quality: '1080p' }],
+  });
+  throw new Error(`unexpected Dramachi fixture route ${iface}`);
+};
+const dramachi = createDramachiSource({ baseUrl: 'https://api.nodeobjects.com/', fetchImpl: dramachiFetch });
+const dramachiResults = await dramachi.resolve({ type: 'tv', tmdbId: '77', season: 1, episode: 1 }, {
+  title: 'Example Series', originalTitle: 'Example Series', year: '2020', imdbId: null,
+});
+assert.equal(dramachiResults.length, 1);
+assert.equal(dramachiResults[0].name, 'Example Series S01E01 1080p English.mkv');
+assert.equal(dramachiResults[0].downloadUrl, 'https://cdn.nodeobjects.com/cdn/media/signed-file-token');
+assert.equal(dramachiResults[0].language, 'English');
+
+// API contract: API-key auth, validation, TMDB metadata, stable response fields, and throttling.
+let sourceCalls = 0;
+const api = createDlApi({
+  apiKeys: 'test-download-key-123',
+  perMinute: 3,
+  sources: [{ id: 'fixture', label: 'Fixture', async resolve() { sourceCalls += 1; return fourkResults; } }],
+  async lookupMetadata() { return metadata; },
+});
+const server = createServer((req, res) => {
+  void api.handle(req, res, new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`));
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const base = `http://127.0.0.1:${server.address().port}`;
+try {
+  const noKey = await fetch(`${base}/dl?type=movie&tmdb_id=123`);
+  assert.equal(noKey.status, 401);
+  assert.equal((await noKey.json()).success, false);
+
+  const badType = await fetch(`${base}/dl?type=series&tmdb_id=123&api_key=test-download-key-123`);
+  assert.equal(badType.status, 422);
+  assert.equal(sourceCalls, 0);
+
+  const response = await fetch(`${base}/dl?type=movie&tmdb_id=123`, { headers: { 'x-api-key': 'test-download-key-123' } });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.success, true);
+  assert.deepEqual({ type: body.type, tmdb_id: body.tmdb_id, imdb_id: body.imdb_id }, { type: 'movie', tmdb_id: '123', imdb_id: 'tt1234567' });
+  assert.equal(body.downloads[0].name, 'Example Film 2020 1080p BluRay.mkv');
+  assert.equal(body.downloads[0].download_url, 'https://cdn.example/files/example-1080.mkv');
+  assert.equal(body.downloads[0].source, '4KHDHub');
+
+  const second = await fetch(`${base}/dl?type=movie&tmdb_id=123&api_key=test-download-key-123`);
+  assert.equal(second.status, 200);
+  const limited = await fetch(`${base}/dl?type=movie&tmdb_id=123&api_key=test-download-key-123`);
+  assert.equal(limited.status, 429);
+
+  const docs = await fetch(`${base}/dl/docs`);
+  assert.equal(docs.status, 200);
+  assert.match(await docs.text(), /Elfura Download API/);
+} finally {
+  await new Promise((resolve) => server.close(resolve));
+}
+
+// A hung provider cannot hold an authenticated API request indefinitely.
+const timedApi = createDlApi({
+  apiKeys: 'test-download-key-123', providerTimeoutMs: 50,
+  sources: [{ id: 'hung', label: 'Hung fixture', resolve: () => new Promise(() => {}) }],
+  async lookupMetadata() { return metadata; },
+});
+const timedServer = createServer((req, res) => {
+  void timedApi.handle(req, res, new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`));
+});
+await new Promise((resolve) => timedServer.listen(0, '127.0.0.1', resolve));
+try {
+  const started = Date.now();
+  const timedResponse = await fetch(`http://127.0.0.1:${timedServer.address().port}/dl?type=movie&tmdb_id=123&api_key=test-download-key-123`);
+  assert.equal(timedResponse.status, 502);
+  assert.ok(Date.now() - started < 1000, 'provider deadline must bound API latency');
+} finally {
+  await new Promise((resolve) => timedServer.close(resolve));
+}
+
+// Mounting `/dl` into the backend is a single isolated dispatch; the player API
+// and source registry are not invoked when serving its docs or config errors.
+process.env.ELFURA_SECRET = 'dl-route-test-secret';
+process.env.ALLOWED_ORIGINS = '*';
+delete process.env.ELFURA_DL_API_KEYS;
+const mounted = createBackendServer({ port: 0, host: '127.0.0.1' });
+await new Promise((resolve) => mounted.server.listen(0, '127.0.0.1', resolve));
+try {
+  const root = `http://127.0.0.1:${mounted.server.address().port}`;
+  const docsResponse = await fetch(`${root}/dl/docs`);
+  assert.equal(docsResponse.status, 200);
+  assert.equal((await fetch(`${root}/dl/`)).status, 404);
+  assert.equal((await fetch(`${root}/dl/api/resolve?type=movie&tmdb=550`)).status, 404);
+  const notConfigured = await fetch(`${root}/dl?type=movie&tmdb_id=278`);
+  assert.equal(notConfigured.status, 503);
+  assert.equal((await notConfigured.json()).error, 'download API is not configured');
+} finally {
+  await new Promise((resolve) => mounted.server.close(resolve));
+}
+console.log('✓ isolated /dl API: identity matching, MKV-only provider parsing, key auth, JSON contract, rate limits, and mounted route');
