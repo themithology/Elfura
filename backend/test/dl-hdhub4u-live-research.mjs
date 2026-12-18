@@ -44,7 +44,10 @@ for (const probe of probes) {
   let docs = [];
   let searchError = '';
   if (base) {
-    try { docs = await hdhub4uInternals.searchCatalog(probe.metadata.title, base, trackedFetch); }
+    try {
+      const searchQuery = probe.query.type === 'tv' ? `${probe.metadata.title} Season ${probe.query.season}` : probe.metadata.title;
+      docs = await hdhub4uInternals.searchCatalog(searchQuery, base, trackedFetch);
+    }
     catch (error) { searchError = error?.name || 'Error'; }
   }
   const catalog = docs.slice(0, 12).map((row) => {

@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { createDefaultDlSources, createDlApi } from '../../dist/backend/dl/index.js';
 import { createFourKHdHubSource, fourkhdhubInternals } from '../../dist/backend/dl/providers/fourkhdhub.js';
 import { createDramachiSource } from '../../dist/backend/dl/providers/dramachi.js';
-import { createHdhub4uSource } from '../../dist/backend/dl/providers/hdhub4u.js';
+import { createHdhub4uSource, hdhub4uInternals } from '../../dist/backend/dl/providers/hdhub4u.js';
 import { createMoviesDriveSource, moviesDriveInternals } from '../../dist/backend/dl/providers/moviesdrive.js';
 import { createBackendServer } from '../../dist/backend/index.js';
 
@@ -52,7 +52,7 @@ const hdhubFetch = async (input, init = {}) => {
   const url = new URL(String(input));
   if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') return mkvRangeResponse();
   if (url.hostname === 'search.pingora.fyi') {
-    const tv = url.searchParams.get('q') === 'Example Series';
+    const tv = url.searchParams.get('q')?.startsWith('Example Series') || false;
     return Response.json({ hits: tv ? [
       { document: { post_title: 'Example Series (2018)', category: 'TV Series', permalink: 'https://hdhub4u.test/series/example-series-2018/' } },
       { document: { post_title: 'Example Series (2018)', category: 'Movies', permalink: 'https://hdhub4u.test/movie/wrong-type/' } },
@@ -82,6 +82,18 @@ const hdhubTv = await hdhub.resolve(
 assert.equal(hdhubTv.length, 1);
 assert.match(hdhubTv[0].name, /S01E01\.mkv/);
 assert.equal(hdhubTv[0].downloadUrl, 'https://cdn.example/files/example-series-s01e01.mkv');
+const farziCatalogBase = new URL('https://new17.hdhub4u.cl/');
+const farziCatalogRow = {
+  post_title: 'Farzi (Season 1) WEB-DL [Hindi DD5.1] 1080p | Full Series',
+  category: 'Crime Drama TV-Shows WEB-Series',
+  post_type: 'tv', imdb_id: 'tt15477488', permalink: '/series/farzi-season-1/',
+};
+const farziCatalogQuery = { type: 'tv', tmdbId: '157239', season: 1, episode: 1 };
+const farziCatalogMetadata = { title: 'Farzi', originalTitle: 'फर्जी', year: '2023', imdbId: 'tt15477488' };
+assert.equal(hdhub4uInternals.releaseTitle(farziCatalogRow.post_title), 'Farzi');
+assert.equal(hdhub4uInternals.catalogMatch(farziCatalogRow, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase)?.url.toString(), 'https://new17.hdhub4u.cl/series/farzi-season-1/');
+assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, post_title: farziCatalogRow.post_title.replace('Season 1', 'Season 2') }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase), null);
+assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, imdb_id: 'tt0000000' }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase), null);
 
 // MoviesDrive catalog fixture: exact movie year, exact series season/episode,
 // archive-link parsing, and direct MKV byte verification reject wrong editions.

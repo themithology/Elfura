@@ -1,4 +1,4 @@
-import { hasExactIdentity, languageFromName, qualityFromName, safePublicHttpsUrl } from '../helpers.js';
+import { languageFromName, normalizeTitle, qualityFromName, safePublicHttpsUrl } from '../helpers.js';
 import type { DlCandidate, DlMetadata, DlQuery, DlSource } from '../types.js';
 import { verifyMkvBytes, resolveDownloadMirror } from './fourkhdhub.js';
 
@@ -42,17 +42,26 @@ function anchors(html: string): Array<{ tag: string; href: string; text: string 
 }
 
 function releaseTitle(raw: string): string {
-  return raw.replace(/\b(?:19|20)\d{2}\b[\s\S]*$/i, ' ')
-    .replace(/^\s*(?:watch|download|hdhub4u)\s*[:|\-–—]*\s*/i, '')
-    .replace(/\b(?:season\s*\d{1,3}|s\d{1,3})\b/gi, ' ')
-    .replace(/\s+/g, ' ').trim();
+  const clean = raw.replace(/^\s*(?:watch|download|hdhub4u)\s*[:|\-–—]*\s*/i, '');
+  const marker = /\b(?:19|20)\d{2}\b|\b(?:season\s*\d{1,3}|s\d{1,3})\b|\b(?:web\s*[- ]?dl|web\s*rip|blu\s*ray|brrip|bdrip|hdtv|hdrip|dvdrip|2160p|1440p|1080p|720p|576p|480p|4k|all episodes|full (?:movie|series)|tv[- ]?series)\b/i.exec(clean);
+  return (marker ? clean.slice(0, marker.index) : clean).replace(/[\s()[\]{}|:–—-]+$/g, '').replace(/\s+/g, ' ').trim();
 }
 
 function catalogMatch(row: Record<string, unknown>, query: DlQuery, metadata: DlMetadata, baseUrl: URL): { url: URL; title: string } | null {
   const rawTitle = String(row.post_title || row.title || '').slice(0, 240);
   const year = /\b(?:19|20)\d{2}\b/.exec(rawTitle)?.[0] || String(row.year || row.release_year || '');
   const core = releaseTitle(rawTitle);
-  if (!hasExactIdentity(core, year, query, metadata)) return null;
+  const normalizedCore = normalizeTitle(core);
+  const titleMatches = [metadata.title, metadata.originalTitle].filter(Boolean).some((value) => normalizeTitle(String(value)) === normalizedCore);
+  const wantedYear = metadata.year.match(/\b(?:19|20)\d{2}\b/)?.[0] || '';
+  const imdbId = String(row.imdb_id || row.imdbId || '').trim().toLowerCase();
+  const exactSeriesId = query.type === 'tv' && !year && Boolean(metadata.imdbId) && imdbId === String(metadata.imdbId || '').toLowerCase();
+  const identityMatches = titleMatches && Boolean(wantedYear) && (year === wantedYear || exactSeriesId);
+  if (!identityMatches) return null;
+  if (query.type === 'tv') {
+    const seasonMatch = /\bseason\s*0*(\d{1,3})\b|\bs0*(\d{1,3})\b/i.exec(rawTitle);
+    if (seasonMatch && Number(seasonMatch[1] || seasonMatch[2]) !== query.season) return null;
+  }
   const category = Array.isArray(row.category) ? row.category.join(' ') : String(row.category || row.categories || '');
   const permalink = String(row.permalink || row.link || '');
   let url: URL | null = null;
@@ -226,8 +235,9 @@ export function createHdhub4uSource(options: { baseUrl?: string; fetchImpl?: typ
     label: 'HDHub4u',
     async resolve(query: DlQuery, metadata: DlMetadata, signal?: AbortSignal): Promise<DlCandidate[]> {
       if (!base || !brandHost(base.hostname, 'hdhub4u')) return [];
-      const docs = await searchCatalog(metadata.title, base, fetchImpl, signal);
-      const matches = docs.map((row) => catalogMatch(row, query, metadata, base)).filter((row): row is { url: URL; title: string } => Boolean(row)).slice(0, 2);
+      const searchQuery = query.type === 'tv' ? `${metadata.title} Season ${query.season}` : metadata.title;
+      const docs = await searchCatalog(searchQuery, base, fetchImpl, signal);
+      const matches = docs.map((row) => catalogMatch(row, query, metadata, base)).filter((row): row is { url: URL; title: string } => Boolean(row)).slice(0, 3);
       const output: DlCandidate[] = [];
       for (const match of matches) {
         const detail = await fetchPage(match.url.toString(), fetchImpl, MAX_PAGE_BYTES, signal);
