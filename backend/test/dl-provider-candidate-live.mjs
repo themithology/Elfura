@@ -117,17 +117,21 @@ function normalizeIdentity(value) { return String(value || '').normalize('NFKD')
 function identityEvidence(row, sample) {
   const labels = [row?.name, row?.title, row?.filename, row?.fileName].filter((value) => typeof value === 'string').join(' ');
   const fileField = [row?.filename, row?.fileName, row?.file_name, row?.releaseFilename].find((value) => typeof value === 'string' && value.trim());
-  const fileLine = /📄\s*([^\n]+)/u.exec(labels)?.[1] || '';
-  const fileEvidence = String(fileField || fileLine).trim();
-  const evidence = fileEvidence || labels;
-  const norm = normalizeIdentity(evidence);
+  const fileLine = /📄\s*(.+?)(?=\s+(?:🌐|💎|📦|🏷️|🔗)\s|$)/u.exec(labels)?.[1] || '';
+  const evidence = String(fileField || fileLine).trim();
   const wanted = normalizeIdentity(sample.type === 'tv' ? sample.title.replace(/\s+S\d{2}E\d{2}$/i, '') : sample.title);
-  const titleMatch = Boolean(wanted && norm.includes(wanted));
-  const yearMatch = new RegExp(`\\b${sample.year}\\b`).test(evidence);
-  const episodeMatch = sample.type !== 'tv' || new RegExp(`(?:s0*${sample.season}e0*${sample.episode}|season\\s*0*${sample.season}\\s*episode\\s*0*${sample.episode}|\\b${sample.season}x0*${sample.episode}\\b)`, 'i').test(evidence);
+  const yearPattern = /(?:^|[ ._[(])((?:19|20)\d{2})(?=$|[ ._\])])/;
+  const yearMatchFound = yearPattern.exec(evidence);
+  const year = yearMatchFound?.[1] || '';
+  const yearMatch = year === sample.year;
+  const episodePattern = new RegExp(`(?:s0*${sample.season}e0*${sample.episode}|season\\s*0*${sample.season}\\s*episode\\s*0*${sample.episode}|\\b${sample.season}x0*${sample.episode}\\b)`, 'i');
+  const anyEpisode = /(?:s\d{1,3}e\d{1,4}|season\s*\d+\s*episode\s*\d+)/i.exec(evidence);
+  const episodeMatch = sample.type !== 'tv' ? !anyEpisode : episodePattern.test(evidence);
+  const titleSegment = sample.type === 'tv' && anyEpisode ? evidence.slice(0, anyEpisode.index) : yearMatchFound ? evidence.slice(0, yearMatchFound.index) : '';
+  const titleMatch = Boolean(evidence && wanted && normalizeIdentity(titleSegment) === wanted);
   const explicitType = String(row?.type || row?.mediaType || row?.media_type || '').toLowerCase();
-  const looksLikeTv = /(?:s\d{1,3}e\d{1,4}|season\s*\d+\s*episode\s*\d+)/i.test(evidence);
-  const typeMatch = explicitType ? explicitType === sample.type : sample.type === 'tv' ? episodeMatch : !looksLikeTv;
+  const inferredType = sample.type === 'tv' ? Boolean(anyEpisode) : !anyEpisode;
+  const typeMatch = explicitType ? explicitType === sample.type : inferredType;
   return { verified: titleMatch && yearMatch && episodeMatch && typeMatch, title_match: titleMatch, year_match: yearMatch, type_match: typeMatch, episode_match: episodeMatch, evidence: evidence.slice(0, 160) };
 }
 async function readMkvPrefix(raw) {
