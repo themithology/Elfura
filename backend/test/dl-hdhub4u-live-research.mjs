@@ -24,6 +24,26 @@ function routeBucket(url) {
   if (base && url.hostname === base.hostname) return `provider-page/${url.pathname.split('/').filter(Boolean)[0] || 'root'}`;
   return `mirror/${url.hostname}`;
 }
+function probesForCandidate(candidateUrl, probes) {
+  if (!candidateUrl) return [];
+  const found = [];
+  const queue = [candidateUrl.toString()];
+  const seen = new Set();
+  while (queue.length && found.length < 8) {
+    let current;
+    try { current = new URL(queue.shift()); } catch { continue; }
+    const key = current.toString();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    for (const probe of probes.filter((item) => item.request_url === key)) {
+      found.push(probe);
+      if (probe.redirect_to) {
+        try { queue.push(new URL(probe.redirect_to, current).toString()); } catch { /* discard malformed redirect */ }
+      }
+    }
+  }
+  return found;
+}
 const trackedFetch = async (input, init = {}) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   const phase = phaseCounts();
@@ -34,8 +54,9 @@ const trackedFetch = async (input, init = {}) => {
   const response = await fetch(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000) });
   phase.statuses[response.status] = (phase.statuses[response.status] || 0) + 1;
   if (headers.has('range')) activeCounts.file_probes.push({
+    request_url: url.toString(),
+    redirect_to: response.status >= 300 && response.status < 400 ? response.headers.get('location') || '' : '',
     requested_host: url.hostname,
-    requested_path: url.pathname.slice(-180),
     status: response.status,
     content_type: (response.headers.get('content-type') || '').slice(0, 100),
     actual_filename: actualMkvFilename(response, url.toString()),
@@ -121,7 +142,7 @@ for (const probe of probes) {
   finally { activePhase = 'catalog_diagnostics'; }
   const candidateEvidence = candidates.slice(0, 8).map((candidate) => {
     const candidateUrl = safePublicHttpsUrl(candidate.downloadUrl);
-    const matchingProbes = activeCounts.file_probes.filter((item) => item.requested_host === candidateUrl?.hostname);
+    const matchingProbes = probesForCandidate(candidateUrl, activeCounts.file_probes);
     const actualNames = [...new Set(matchingProbes.map((item) => item.actual_filename).filter(Boolean))];
     const filenameIdentity = actualNames.some((filename) => {
       const stem = filename.replace(/\.mkv$/i, '');
@@ -138,7 +159,7 @@ for (const probe of probes) {
       generated_label: String(candidate.name || '').slice(0, 220),
       quality: candidate.quality || '', language: candidate.language || '',
       host: candidateUrl?.hostname || '', actual_file_names: actualNames,
-      range_responses: matchingProbes.map(({ status, content_type, actual_filename }) => ({ status, content_type, actual_filename })),
+      range_responses: matchingProbes.slice(0, 3).map(({ status, content_type, actual_filename }) => ({ status, content_type, actual_filename })),
       release_filename_identity_verified: filenameIdentity,
     };
   });
@@ -156,7 +177,7 @@ for (const probe of probes) {
     catalog_samples: catalog,
     candidate_hosts: [...new Set(candidates.map((candidate) => safePublicHttpsUrl(candidate.downloadUrl)?.hostname || '').filter(Boolean))],
     candidate_evidence: candidateEvidence,
-    file_probes: activeCounts.file_probes.slice(0, 30),
+    file_probes: activeCounts.file_probes.slice(0, 30).map(({ requested_host, status, content_type, actual_filename }) => ({ requested_host, status, content_type, actual_filename })),
     release_filename_identity_verified: candidateEvidence.some((item) => item.release_filename_identity_verified),
     catalog_diagnostics: catalog.slice(0, 5).map(({ title, year, category, host, type_ok, title_ok, year_ok, season_ok, identity_ok, rejected_reason }) => ({ title, year, category, host, type_ok, title_ok, year_ok, season_ok, identity_ok, rejected_reason })),
     request_phases: activeCounts.phases,
@@ -175,7 +196,7 @@ const summary = {
   provider: report.provider,
   base_host: report.base_host,
   phases: totalPhases,
-  rows: results.map(({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, release_filename_identity_verified, search_error, resolve_error, candidate_hosts, candidate_evidence, file_probes, catalog_diagnostics, request_phases }) => ({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, release_filename_identity_verified, search_error, resolve_error, candidate_hosts, candidate_evidence: candidate_evidence.slice(0, 4), file_probes: file_probes.slice(0, 12), catalog_diagnostics: catalog_diagnostics.slice(0, 3), request_phases })),
+  rows: results.map(({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, release_filename_identity_verified, search_error, resolve_error, candidate_hosts, candidate_evidence, file_probes, catalog_diagnostics, request_phases }) => ({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, release_filename_identity_verified, search_error, resolve_error, candidate_hosts, candidate_evidence: candidate_evidence.slice(0, 2), catalog_diagnostics: catalog_diagnostics.slice(0, 3), request_phases })),
 };
 console.log(JSON.stringify(summary, null, 2));
 for (const row of summary.rows) {
