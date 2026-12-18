@@ -106,6 +106,8 @@ const simulatedNonMediaRejects=[];
 const simulatedMediaNormalizations=[];
 const safePayloadClass=body=>{
   const bytes=body.subarray(0,564),ascii=bytes.subarray(0,32).toString('latin1');
+  const leadingText=bytes.toString('utf8').replace(/^\uFEFF/,'');
+  if(/^\s*<(?:!doctype\s+html|html\b|head\b|body\b|script\b)/i.test(leadingText))return 'html-text';
   if(bytes.length>=564)for(let i=0;i<188;i++)if(bytes[i]===0x47&&bytes[i+188]===0x47&&bytes[i+376]===0x47)return 'mpeg-ts';
   if(bytes.length>=8&&['ftyp','styp','moof','moov'].includes(bytes.subarray(4,8).toString('latin1')))return 'mp4';
   if(ascii.startsWith('ID3'))return 'id3';
