@@ -93,7 +93,9 @@ const farziCatalogMetadata = { title: 'Farzi', originalTitle: 'फर्जी',
 assert.equal(hdhub4uInternals.releaseTitle(farziCatalogRow.post_title), 'Farzi');
 assert.equal(hdhub4uInternals.catalogMatch(farziCatalogRow, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase)?.url.toString(), 'https://new17.hdhub4u.cl/series/farzi-season-1/');
 assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, post_title: farziCatalogRow.post_title.replace('Season 1', 'Season 2') }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase), null);
-assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, imdb_id: 'tt0000000' }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase), null);
+assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, imdb_id: undefined }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase)?.url.toString(), 'https://new17.hdhub4u.cl/series/farzi-season-1/');
+assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, imdb_id: 'tt0000000' }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase)?.url.toString(), 'https://new17.hdhub4u.cl/series/farzi-season-1/');
+assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, post_title: farziCatalogRow.post_title.replace('Season 1', 'Season 2'), imdb_id: 'tt0000000' }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase), null);
 
 // MoviesDrive catalog fixture: exact movie year, exact series season/episode,
 // archive-link parsing, and direct MKV byte verification reject wrong editions.

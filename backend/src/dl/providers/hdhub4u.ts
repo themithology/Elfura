@@ -54,14 +54,14 @@ function catalogMatch(row: Record<string, unknown>, query: DlQuery, metadata: Dl
   const normalizedCore = normalizeTitle(core);
   const titleMatches = [metadata.title, metadata.originalTitle].filter(Boolean).some((value) => normalizeTitle(String(value)) === normalizedCore);
   const wantedYear = metadata.year.match(/\b(?:19|20)\d{2}\b/)?.[0] || '';
+  const seasonMatch = /\bseason\s*0*(\d{1,3})\b|\bs0*(\d{1,3})\b/i.exec(rawTitle);
+  const matchingExplicitSeason = query.type === 'tv' && Boolean(seasonMatch) && Number(seasonMatch?.[1] || seasonMatch?.[2]) === query.season;
   const imdbId = String(row.imdb_id || row.imdbId || '').trim().toLowerCase();
   const exactSeriesId = query.type === 'tv' && !year && Boolean(metadata.imdbId) && imdbId === String(metadata.imdbId || '').toLowerCase();
-  const identityMatches = titleMatches && Boolean(wantedYear) && (year === wantedYear || exactSeriesId);
+  const identityMatches = titleMatches && Boolean(wantedYear) && (year === wantedYear || exactSeriesId || (!year && matchingExplicitSeason));
   if (!identityMatches) return null;
-  if (query.type === 'tv') {
-    const seasonMatch = /\bseason\s*0*(\d{1,3})\b|\bs0*(\d{1,3})\b/i.exec(rawTitle);
-    if (seasonMatch && Number(seasonMatch[1] || seasonMatch[2]) !== query.season) return null;
-  }
+  if (query.type === 'tv' && seasonMatch && !matchingExplicitSeason) return null;
+  if (query.type === 'tv' && !year && !exactSeriesId && !matchingExplicitSeason) return null;
   const category = Array.isArray(row.category) ? row.category.join(' ') : String(row.category || row.categories || '');
   const permalink = String(row.permalink || row.link || '');
   let url: URL | null = null;
