@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises';
 import { createHdhub4uSource, hdhub4uInternals } from '../../dist/backend/dl/providers/hdhub4u.js';
-import { safePublicHttpsUrl } from '../../dist/backend/dl/helpers.js';
+import { hasExactIdentity, normalizeTitle, safePublicHttpsUrl } from '../../dist/backend/dl/helpers.js';
 
 const baseUrl = process.env.ELFURA_DL_HDHUB4U_BASE || 'https://new17.hdhub4u.cl/';
 const base = safePublicHttpsUrl(baseUrl);
@@ -31,16 +31,41 @@ for (const probe of probes) {
   }
   const catalog = docs.slice(0, 12).map((row) => {
     const checked = hdhub4uInternals.catalogMatch(row, probe.query, probe.metadata);
-    const candidateTitle = String(row.post_title || row.title || '').slice(0, 180);
-    const permalink = String(row.permalink || row.link || '');
-    let hostname = '';
-    try { hostname = new URL(permalink).hostname; } catch { /* no URL */ }
+    const rawTitle = String(row.post_title || row.title || row.name || '').slice(0, 180);
+    const year = /\b(?:19|20)\d{2}\b/.exec(rawTitle)?.[0] || String(row.year || row.release_year || row.releaseYear || '');
+    const category = Array.isArray(row.category) ? row.category.join(' ') : String(row.category || row.categories || row.type || '');
+    const permalink = String(row.permalink || row.link || row.url || '');
+    const safeLink = safePublicHttpsUrl(permalink);
+    const coreTitle = hdhub4uInternals.releaseTitle(rawTitle);
+    const normalized = normalizeTitle(coreTitle);
+    const titleOk = [probe.metadata.title, probe.metadata.originalTitle].filter(Boolean).map(normalizeTitle).includes(normalized);
+    const yearOk = year === probe.metadata.year;
+    const identityOk = Boolean(rawTitle && hasExactIdentity(coreTitle, year, probe.query, probe.metadata));
+    const pathHasTv = /\/(?:tv|series|web-series|season)\//i.test(safeLink?.pathname || '');
+    const categoryHasTv = /\b(?:tv|series|season|episode|web series)\b/i.test(category) || pathHasTv;
+    const typeOk = probe.query.type === 'tv' ? categoryHasTv : !categoryHasTv;
+    const hostOk = Boolean(safeLink && safeLink.hostname.toLowerCase().split('.').includes('hdhub4u'));
+    const rejected = [];
+    if (!rawTitle) rejected.push('missing-title-field');
+    else {
+      if (!titleOk) rejected.push('title-mismatch');
+      if (!yearOk) rejected.push('year-mismatch');
+    }
+    if (!safeLink) rejected.push('unsafe-or-missing-permalink');
+    else if (!hostOk) rejected.push('provider-host-mismatch');
+    if (identityOk && hostOk && !typeOk) rejected.push('movie-vs-series-type-mismatch');
     return {
-      title: candidateTitle,
-      category: String(row.category || row.categories || '').slice(0, 100),
-      host: hostname,
+      title: rawTitle,
+      year,
+      category: category.slice(0, 100),
+      host: safeLink?.hostname || '',
+      type_ok: typeOk,
+      title_ok: titleOk,
+      year_ok: yearOk,
+      identity_ok: identityOk,
       accepted_identity_type_year: Boolean(checked),
-      rejected_reason: checked ? '' : 'strict identity/type/year filter',
+      rejected_reason: checked ? '' : rejected.join(',') || 'adapter-filter-mismatch',
+      field_keys: Object.keys(row).slice(0, 24),
     };
   });
   let candidates = [];
@@ -64,7 +89,7 @@ for (const probe of probes) {
 }
 const report = { provider: 'HDHub4u candidate (not registered)', base_host: base?.hostname || '', tested_at: new Date().toISOString(), request_summary: counts, results };
 if (process.env.DL_HDHUB4U_REPORT) await writeFile(process.env.DL_HDHUB4U_REPORT, `${JSON.stringify(report, null, 2)}\n`);
-const summary = { provider: report.provider, base_host: report.base_host, requests: counts.requests, status_counts: counts.statuses, rows: results.map(({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error }) => ({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error })) };
+const summary = { provider: report.provider, base_host: report.base_host, requests: counts.requests, status_counts: counts.statuses, rows: results.map(({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, catalog_samples }) => ({ title, type, season, episode, search_hits, accepted_catalog_matches, candidate_count, direct_mkv_bytes_verified, search_error, resolve_error, diagnostic_rows: catalog_samples.slice(0, 5).map(({ title, year, category, host, type_ok, title_ok, year_ok, identity_ok, rejected_reason, field_keys }) => ({ title, year, category, host, type_ok, title_ok, year_ok, identity_ok, rejected_reason, field_keys })) })) };
 console.log(JSON.stringify(summary, null, 2));
 const encoded = JSON.stringify(summary).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 console.log(`::warning title=HDHub4u isolated live qualification::${encoded}`);

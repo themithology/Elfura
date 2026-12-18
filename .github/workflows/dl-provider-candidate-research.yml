@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/dl-provider-candidate-research.yml'
       - 'backend/test/dl-provider-candidate-live.mjs'
+      - 'backend/src/dl/providers/fourkhdhub.ts'
+      - 'backend/src/dl/helpers.ts'
 
 permissions:
   contents: read
@@ -133,6 +135,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Build the shared bounded mirror resolver used by research probes
+        run: npm ci --no-audit --no-fund && npm run build:backend
       - name: Install isolated parser runtime
         run: |
           npm install --prefix "$RUNNER_TEMP/dl-candidate-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2 crypto-js@4.2.0 axios@1.7.9

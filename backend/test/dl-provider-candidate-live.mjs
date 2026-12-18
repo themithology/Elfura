@@ -5,13 +5,15 @@ import { writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveDownloadMirror } from '../../dist/backend/dl/providers/fourkhdhub.js';
 
 const providerPath = process.argv[2];
 assert(providerPath, 'pinned provider module path is required');
 const providerName = String(process.env.DL_CANDIDATE_NAME || 'unknown').slice(0, 48);
-const MAX_REQUESTS = 100;
+const MAX_REQUESTS = 140;
 const MAX_REDIRECTS = 5;
-const MAX_CANDIDATES_PER_TITLE = 3;
+const MAX_CANDIDATES_PER_TITLE = 8;
+const MAX_RESOLVER_TARGETS_PER_CANDIDATE = 4;
 const requestCounts = { count: 0, blocked: 0, errors: 0, statuses: {}, hosts: {} };
 const originalFetch = globalThis.fetch;
 const originalConsole = { log: console.log, warn: console.warn, error: console.error };
@@ -111,6 +113,15 @@ function languageEvidence(stream) {
   const text = `${stream?.name || ''} ${stream?.title || ''} ${stream?.quality || ''} ${stream?.language || ''}`.toLowerCase();
   return languageWords.filter((word) => text.includes(word));
 }
+function normalizeIdentity(value) { return String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' '); }
+function identityEvidence(row, sample) {
+  const labels = [row?.name, row?.title, row?.filename, row?.fileName].filter((value) => typeof value === 'string').join(' ');
+  const norm = normalizeIdentity(labels);
+  const wanted = normalizeIdentity(sample.type === 'tv' ? sample.title.replace(/\s+S\d{2}E\d{2}$/i, '') : sample.title);
+  const titleMatch = Boolean(wanted && norm.includes(wanted));
+  const episodeMatch = sample.type !== 'tv' || new RegExp(`(?:s0*${sample.season}e0*${sample.episode}|season\s*0*${sample.season}\s*episode\s*0*${sample.episode}|\b${sample.season}x0*${sample.episode}\b)`, 'i').test(labels);
+  return { verified: titleMatch && episodeMatch, title_match: titleMatch, episode_match: episodeMatch, evidence: labels.slice(0, 160) };
+}
 async function readMkvPrefix(raw) {
   let response;
   try {
@@ -140,6 +151,103 @@ async function readMkvPrefix(raw) {
     return { verified: false, result: error.name === 'AbortError' ? 'timeout' : 'fetch_failed', error: error.name || 'Error' };
   }
 }
+
+// CloudStream's pinned VegaMovies implementation returns V-Cloud pages, not
+// file URLs. Follow the public V-Cloud page's documented double-base64 target,
+// then test its server links and the shared HubCloud/HubDrive resolver.
+function cheerioLoad(html) { return globalThis.cheerio.load(html); }
+function htmlText(html) { const $ = cheerioLoad(html); $('script,style').remove(); return $('body').text().replace(/\s+/g, ' ').trim(); }
+function linksFromHtml(html, baseUrl) {
+  const $ = cheerioLoad(html); const out = [];
+  $('a[href]').each((_index, element) => {
+    const raw = $(element).attr('href');
+    if (!raw) return;
+    try { out.push({ url: new URL(raw.replace(/&amp;/gi, '&'), baseUrl).toString(), text: $(element).text().replace(/\s+/g, ' ').trim().slice(0, 120) }); } catch { /* malformed */ }
+  });
+  return out;
+}
+async function boundedHtml(raw, referer = '') {
+  let response;
+  try {
+    response = await guardedFetch(raw, { headers: { accept: 'text/html,application/xhtml+xml,*/*;q=0.5', 'user-agent': 'Mozilla/5.0 (compatible; ElfuraDlCandidateResearch/1.0)', ...(referer ? { referer } : {}) } });
+    const type = String(response.headers.get('content-type') || '').split(';')[0].slice(0, 80);
+    if (!response.ok || !response.body || !/html|text/i.test(type)) { await response.body?.cancel().catch(() => {}); return null; }
+    const reader = response.body.getReader(); const chunks = []; let size = 0;
+    try {
+      while (size <= 1_000_000) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 1_000_000) { await reader.cancel().catch(() => {}); return null; }
+        chunks.push(value);
+      }
+    } finally { await reader.cancel().catch(() => {}); }
+    return { text: Buffer.concat(chunks, size).toString('utf8'), url: response.url || raw };
+  } catch { await response?.body?.cancel().catch(() => {}); return null; }
+}
+async function vcloudTargets(raw) {
+  const start = await safeUrl(raw);
+  if (!start || !/(?:vcloud|v-cloud)/i.test(start.hostname)) return [];
+  const first = await boundedHtml(raw);
+  if (!first) return [];
+  let next = '';
+  const $first = cheerioLoad(first.text);
+  if (start.pathname.includes('/video/')) next = $first('div.vd > center > a[href]').first().attr('href') || '';
+  if (!next) {
+    const script = $first('script').toArray().map((element) => $first(element).html() || '').find((text) => text.includes('atob')) || '';
+    const encoded = /atob\s*\(\s*atob\s*\(\s*['"]([^'"]+)['"]/i.exec(script)?.[1] || '';
+    if (/^[A-Za-z0-9+/=_-]{8,4096}$/.test(encoded)) {
+      try {
+        const once = Buffer.from(encoded, 'base64').toString('utf8');
+        const decoded = Buffer.from(once, 'base64').toString('utf8');
+        if (decoded.startsWith('https://')) next = decoded;
+        else if (decoded.startsWith('/')) next = new URL(decoded, first.url).toString();
+      } catch { /* malformed V-Cloud payload */ }
+    }
+  }
+  if (!next) return [];
+  try { next = new URL(next, first.url).toString(); } catch { return []; }
+  if (!await safeUrl(next)) return [];
+  const second = await boundedHtml(next, first.url);
+  if (!second) return [next];
+  const targets = linksFromHtml(second.text, second.url).filter(({ url, text }) => /(?:download|fsl|mega|buzz|pixeldrain|gofile|hubcloud|hubdrive|\.mkv\b)/i.test(`${text} ${url}`)).map(({ url }) => {
+    try {
+      const u = new URL(url); const parts = u.pathname.split('/').filter(Boolean);
+      const id = (parts[0] === 'u' || parts[0] === 'file') ? parts[1] : '';
+      return id && /pixeldrain\.(?:com|dev)$/i.test(u.hostname) ? `https://${u.hostname}/api/file/${id}?download` : u.toString();
+    } catch { return ''; }
+  }).filter(Boolean);
+  const pxl = /var\s+pxl\s*=\s*['"]([^'"]+)['"]/i.exec(second.text)?.[1];
+  if (pxl) {
+    try {
+      const u = new URL(pxl.replace(/&amp;/gi, '&'), second.url); const parts = u.pathname.split('/').filter(Boolean);
+      const id = (parts[0] === 'u' || parts[0] === 'file') ? parts[1] : '';
+      if (id && /pixeldrain\.(?:com|dev)$/i.test(u.hostname)) targets.push(`https://${u.hostname}/api/file/${id}?download`);
+    } catch { /* malformed PixelDrain hint */ }
+  }
+  return [...new Set(targets)].slice(0, MAX_RESOLVER_TARGETS_PER_CANDIDATE);
+}
+async function resolveAndVerify(raw) {
+  const direct = await readMkvPrefix(raw);
+  if (direct.verified) return { verified: true, stage: 'provider_url_is_mkv', primary: direct, final_checks: [] };
+  const start = await safeUrl(raw);
+  const targets = await vcloudTargets(raw);
+  if (start && /(?:hubcloud|hubdrive|greenmotors|greenmountmotors)/i.test(start.hostname)) {
+    try { targets.push(...await resolveDownloadMirror(raw, guardedFetch)); } catch { /* bounded native resolver can fail independently */ }
+  }
+  const uniqueTargets = [...new Set(targets)];
+  const finalChecks = [];
+  for (const target of uniqueTargets.slice(0, MAX_RESOLVER_TARGETS_PER_CANDIDATE)) {
+    let mirrors = [];
+    try { mirrors = await resolveDownloadMirror(target, guardedFetch); } catch { /* continue bounded resolver traversal */ }
+    for (const finalUrl of (mirrors.length ? mirrors : [target]).slice(0, MAX_RESOLVER_TARGETS_PER_CANDIDATE)) {
+      const verification = await readMkvPrefix(finalUrl);
+      finalChecks.push({ host: (await safeUrl(finalUrl))?.hostname || '', verification });
+      if (verification.verified) return { verified: true, stage: 'vcloud_or_mirror_resolved_to_mkv', primary: direct, final_checks: finalChecks };
+    }
+  }
+  return { verified: false, stage: targets.length ? 'resolver_targets_not_mkv' : direct.contentType === 'text/html' ? 'html_intermediate_not_resolved' : 'provider_url_not_mkv', primary: direct, target_count: uniqueTargets.length, final_checks: finalChecks };
+}
 const results = [];
 for (const sample of canaries) {
   const started = Date.now();
@@ -159,9 +267,11 @@ for (const sample of canaries) {
     }
     const checked = [];
     for (const { row, raw } of candidates) {
-      checked.push({ name: String(row.name || row.title || '').slice(0, 120), language_evidence: languageEvidence(row), verification: await readMkvPrefix(raw) });
+      checked.push({ name: String(row.name || row.title || row.filename || row.fileName || '').slice(0, 120), identity: identityEvidence(row, sample), language_evidence: languageEvidence(row), verification: await resolveAndVerify(raw) });
     }
-    results.push({ ...sample, result: checked.some((item) => item.verification.verified) ? 'verified_direct_mkv' : rows.length ? 'streams_without_verified_mkv' : 'no_candidates', stream_count: rows.length, checked });
+    const verifiedIdentityMkv = checked.some((item) => item.identity.verified && item.verification.verified);
+    const verifiedBytes = checked.some((item) => item.verification.verified);
+    results.push({ ...sample, result: verifiedIdentityMkv ? 'verified_direct_mkv' : verifiedBytes ? 'mkv_bytes_identity_unverified' : rows.length ? 'streams_without_verified_mkv' : 'no_candidates', stream_count: rows.length, checked });
   } catch (error) {
     results.push({ ...sample, result: 'upstream_unavailable', stream_count: 0, error: error.name || 'provider-error' });
   }
@@ -170,7 +280,8 @@ for (const sample of canaries) {
 globalThis.fetch = originalFetch;
 console.log = originalConsole.log; console.warn = originalConsole.warn; console.error = originalConsole.error;
 const verifiedCount = results.filter((row) => row.result === 'verified_direct_mkv').length;
-const report = { provider: providerName, tested_at: new Date().toISOString(), title_count: canaries.length, verified_title_count: verifiedCount, verified_direct_mkv: verifiedCount > 0, requests: requestCounts, results };
+const bytesOnlyCount = results.filter((row) => row.result === 'mkv_bytes_identity_unverified').length;
+const report = { provider: providerName, tested_at: new Date().toISOString(), title_count: canaries.length, verified_title_count: verifiedCount, mkv_bytes_without_identity_count: bytesOnlyCount, verified_direct_mkv: verifiedCount > 0, requests: requestCounts, results };
 console.log(JSON.stringify(report, null, 2));
-console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify({ verified_title_count: verifiedCount, results: results.map(({ title, result, stream_count, checked }) => ({ title, result, stream_count, verified_bytes: checked?.some((item) => item.verification.verified) || false, media_types: [...new Set((checked || []).map((item) => item.verification.contentType).filter(Boolean))], http_results: [...new Set((checked || []).map((item) => item.verification.result))], languages: [...new Set((checked || []).flatMap((item) => item.language_evidence))] })) }).replaceAll('%', '%25').replaceAll('\\r', '%0D').replaceAll('\\n', '%0A')}`);
+console.log(`::warning title=DL candidate ${providerName}::${JSON.stringify({ verified_title_count: verifiedCount, mkv_bytes_without_identity_count: bytesOnlyCount, requests: requestCounts.count, results: results.map(({ title, result, stream_count, checked }) => ({ title, result, stream_count, verified_bytes: checked?.some((item) => item.verification.verified) || false, identity_verified: checked?.some((item) => item.identity.verified && item.verification.verified) || false, identity_signals: [...new Set((checked || []).map((item) => `${item.identity.title_match ? 'title' : ''}${item.identity.episode_match ? '+episode' : ''}`))], resolver_stages: [...new Set((checked || []).map((item) => item.verification.stage))], media_types: [...new Set((checked || []).flatMap((item) => [item.verification.primary?.contentType, ...(item.verification.final_checks || []).map((check) => check.verification.contentType)]).filter(Boolean))], http_results: [...new Set((checked || []).flatMap((item) => [item.verification.primary?.result, ...(item.verification.final_checks || []).map((check) => check.verification.result)]).filter(Boolean))], languages: [...new Set((checked || []).flatMap((item) => item.language_evidence))] })) }).replaceAll('%', '%25').replaceAll('\\r', '%0D').replaceAll('\\n', '%0A')}`);
 if (process.env.DL_CANDIDATE_REPORT) await writeFile(process.env.DL_CANDIDATE_REPORT, `${JSON.stringify(report, null, 2)}\n`);

@@ -9,6 +9,8 @@ const queries = [
   'movie download scraper', 'direct movie download links scraper', 'movie downloader provider',
   'movie download API scraper language:TypeScript', 'movie download API scraper language:Python',
   'movie download API scraper language:Kotlin', 'movie download API scraper language:Rust',
+  'MovieHub4u provider scraper', 'MovieHub4u download extractor', 'MovieHub4u API provider',
+  'V-Cloud extractor VegaMovies', 'V-Cloud direct MKV resolver', 'HubCloud download resolver provider',
   'movie provider getStreams scraper', 'Stremio movie download provider', 'CloudStream movie download provider',
   'movie site scraper direct links', 'movie download source extractor', 'multilingual movie scraper provider',
   'hdhub4u scraper', '4khdhub scraper', 'vegamovies scraper', 'vegamovies scraper language:JavaScript',
@@ -44,6 +46,9 @@ const codeQueries = [
   '"thenaukriadda" language:Kotlin',
   '"pixeldrain" "movie" language:JavaScript',
   '"originalTitle" "hubcloud" language:JavaScript',
+  '"VCloud" "atob" language:Kotlin',
+  '"MovieHub4u" "download" language:JavaScript',
+  '"search.pingora.fyi" "post_title" language:JavaScript',
 ];
 const fileSignals = ['.mkv', 'matroska', 'pixeldrain', 'hubcloud', 'hubdrive', 'gofile', 'download', 'drive.google', 'mega.nz', 'streamtape'];
 const multilingualSignals = ['hindi', 'tamil', 'telugu', 'malayalam', 'kannada', 'bengali', 'punjabi', 'marathi', 'urdu', 'english', 'japanese', 'korean', 'spanish', 'french', 'arabic', 'thai', 'vietnamese', 'indonesian', 'turkish', 'chinese', 'portuguese', 'russian'];
@@ -56,7 +61,10 @@ const curatedRepos = [
   'jatt-bot/OTT-Poster-Scraper', 'Useid7009/vegamovies-cloudstream-repo',
   'ueer5575/movies', 'xrce/mls', 'sagarsaha03/scraper4khdhub',
   'jamesbondmi6007x-sudo/4khdhub-stremio-scraper', 'arvind88765/moviezwap-scraper',
-  'omendrasingh806-afk/hdhub4u-scraper', 'TheBeastLT/CloudstreamPlugins',
+  'omendrasingh806-afk/hdhub4u-scraper', 'Prashant825567/hdhub4u-scraper',
+  'IamJayDeep/hdhub4u-WebScraper', 'Tahasaifee/vegamovies-scraper',
+  'ManmeetSingh122/4khdhub-scraper', 'aravjha708-cmyk/moviehub4u',
+  '066rakesh/moviehub4u', 'TheBeastLT/CloudstreamPlugins',
   'Hexated/Hexated', 'Stormunblessed/TVBox', 'n3r0us/flixquest',
   'streamblitz/streamblitz', 'rhenwinch/awesome-stremio',
 ];
