@@ -24,50 +24,88 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - name: DahmerMovies
-            module: dahmermovies.js
-          - name: HDHub4u
-            module: hdhub4u.js
-          - name: MoviesDrive
-            module: moviesdrive.js
-          - name: VegaMovies
-            module: vegamovies.js
-          - name: DesiFlix
-            module: desiflix.js
-          - name: FlixTrz
-            module: flixtrz.js
-          - name: RogMovies
-            module: rogmovies.js
+          - name: DahmerMovies (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/dahmermovies.js
+          - name: HDHub4u (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/hdhub4u.js
+          - name: MoviesDrive (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/moviesdrive.js
+          - name: VegaMovies (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/vegamovies.js
+          - name: DesiFlix (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/desiflix.js
+          - name: FlixTrz (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/flixtrz.js
+          - name: RogMovies (community JS)
+            repository: SA7ANI/cb-providers
+            ref: 0d196491036f51c5246185c37fc1a0c76bb1c9e1
+            module: providers/rogmovies.js
+          - name: MoviesDrive (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/moviesdrive.js
+          - name: HDHub4u (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/hdhub4u.js
+          - name: SSRMovies (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/ssrmovies.js
+          - name: MovieBlast (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/movieblast.js
+          - name: MovieLinkBD (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/movielinkbd.js
+          - name: Net77 (Nuvio-in JS)
+            repository: Shreesh-o/nuvio-in
+            ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+            module: providers/net77.js
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Fetch pinned public provider implementations for isolated research
         run: |
-          mkdir -p "$RUNNER_TEMP/cb-providers"
-          curl -fsSL --retry 2 'https://codeload.github.com/SA7ANI/cb-providers/tar.gz/0d196491036f51c5246185c37fc1a0c76bb1c9e1' \
-            | tar -xz -C "$RUNNER_TEMP/cb-providers" --strip-components=1
-          test -f "$RUNNER_TEMP/cb-providers/providers/${{ matrix.module }}"
+          mkdir -p "$RUNNER_TEMP/provider-src"
+          curl -fsSL --retry 2 'https://codeload.github.com/${{ matrix.repository }}/tar.gz/${{ matrix.ref }}' \
+            | tar -xz -C "$RUNNER_TEMP/provider-src" --strip-components=1
+          test -f "$RUNNER_TEMP/provider-src/${{ matrix.module }}"
       - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Install isolated parser runtime
         run: |
-          npm install --prefix "$RUNNER_TEMP/dl-candidate-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2
+          npm install --prefix "$RUNNER_TEMP/dl-candidate-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2 crypto-js@4.2.0
           printf '%s\n' 'globalThis.cheerio = require(process.env.DL_CANDIDATE_CHEERIO);' > "$RUNNER_TEMP/dl-candidate-preload.cjs"
       - name: Probe fixed multilingual movie and TV titles; verify four MKV bytes
         env:
           DL_CANDIDATE_NAME: ${{ matrix.name }}
-          DL_CANDIDATE_REPORT: ${{ runner.temp }}/dl-candidate-${{ matrix.module }}-${{ github.run_id }}.json
+          DL_CANDIDATE_REPORT: ${{ runner.temp }}/dl-candidate-${{ strategy.job-index }}-${{ github.run_id }}.json
           DL_CANDIDATE_CHEERIO: ${{ runner.temp }}/dl-candidate-deps/node_modules/cheerio
           NODE_PATH: ${{ runner.temp }}/dl-candidate-deps/node_modules
           NODE_OPTIONS: --require=${{ runner.temp }}/dl-candidate-preload.cjs
-        run: node backend/test/dl-provider-candidate-live.mjs "$RUNNER_TEMP/cb-providers/providers/${{ matrix.module }}"
+        run: node backend/test/dl-provider-candidate-live.mjs "$RUNNER_TEMP/provider-src/${{ matrix.module }}"
       - name: Upload sanitized title-level qualification evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: dl-candidate-${{ matrix.module }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/dl-candidate-${{ matrix.module }}-${{ github.run_id }}.json
+          name: dl-candidate-${{ strategy.job-index }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/dl-candidate-${{ strategy.job-index }}-${{ github.run_id }}.json
           if-no-files-found: warn
           retention-days: 30
