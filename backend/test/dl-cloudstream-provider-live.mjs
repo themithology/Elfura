@@ -58,7 +58,8 @@ async function safeFetch(input, init = {}) {
   throw new Error('redirect cap');
 }
 async function page(url) {
-  const response = await safeFetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ElfuraDLResearch/1.0)', accept: 'text/html,application/xhtml+xml,*/*;q=0.5' } });
+  const origin = new URL(url).origin;
+  const response = await safeFetch(url, { headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36', accept: 'text/html,application/xhtml+xml,*/*;q=0.5', referer: `${origin}/`, origin } });
   if (!response.ok || !response.body || Number(response.headers.get('content-length') || 0) > MAX_PAGE_BYTES) {
     await response.body?.cancel().catch(() => {}); return { html: '', url: response.url || url, status: response.status, error: 'http_or_size_rejected' };
   }
@@ -82,9 +83,12 @@ function stripType(title) {
 }
 function titleMatch(candidate, sample) {
   const wanted = new Set([sample.title, sample.originalTitle].filter(Boolean).map((x) => normalizeTitle(x)));
-  const clean = normalizeTitle(stripType(candidate));
-  const years = [...String(candidate).matchAll(/\b(?:19|20)\d{2}\b/g)].map((x) => x[0]);
-  const yearOk = !sample.year || !years.length || years.includes(String(sample.year));
+  const raw = String(candidate || '');
+  const yearMatch = /\b(?:19|20)\d{2}\b/.exec(raw);
+  const candidateYear = yearMatch?.[0] || '';
+  const core = yearMatch ? raw.slice(0, yearMatch.index) : stripType(raw);
+  const clean = normalizeTitle(stripType(core));
+  const yearOk = !sample.year || !candidateYear || candidateYear === String(sample.year);
   return wanted.has(clean) && yearOk;
 }
 function linksIn(html, baseUrl) {
