@@ -228,7 +228,7 @@ try{
       await attach();
       await page.evaluate((sid)=>{const h=window.__hunt,p=window.__elfura.player;h.targetSourceId=sid;h.waitingTs=[];h.waitingSpans=[];h.waitMs=0;h.lastWait=null;h.hlsErrors=[];h.switches=[];h.lastSource=p.currentSource?.sourceId||null;window.__elfuraRelayProbe=[];},target.sourceId);
       await page.evaluate((sid)=>window.__elfura.player.setSource(sid),target.id);
-      let played=0,loadFailed=false;
+      let played=0,loadFailed=false,maxPlayed=0,lastMediaAdvanceAt=Date.now();
       const buf={polls:0,true:0};
       const requestedPolls=Number.parseInt(process.env.SOURCE5_DIAGNOSTIC_POLLS||'',10);
       const maxPolls = target.sourceId === 'source-5'
@@ -237,6 +237,7 @@ try{
       for(let i=0;i<maxPolls;i++){
         const s=await snapshot();
         if(s.time>3)played=s.time;
+        if(s.time>maxPlayed+0.25){maxPlayed=s.time;lastMediaAdvanceAt=Date.now();}
         if(s.unavailable==='true'){loadFailed=true;break;}
         if(s.buffering==='true')buf.true++;
         buf.polls++;
@@ -244,23 +245,32 @@ try{
         await page.waitForTimeout(2000);
       }
       const end=await snapshot();
-      const stat=await page.evaluate((sid)=>{try{const p=window.__elfura.player;const v=p.sourceBufferingHistory?.get?.(sid);return{prone:!!p.isSourceBufferingProne?.(sid),stallCount:v?.stallCount??0,totalStallMs:v?.totalStallMs??0};}catch(e){return{error:String(e).slice(0,80)};}},target.sourceId).catch(()=>({error:'eval'}));
+      const stat=await page.evaluate((sid)=>{try{const p=window.__elfura.player;const v=p.sourceBufferingHistory?.get?.(sid);const failed=[...(p.failedSourceIds||[])];const alternatives=p.getSources().filter(source=>source.id!==p.currentSource?.id&&!failed.includes(source.id)).map(source=>({id:source.id,sourceId:source.sourceId}));return{prone:!!p.isSourceBufferingProne?.(sid),stallCount:v?.stallCount??0,totalStallMs:v?.totalStallMs??0,failedSources:failed,eligibleAlternatives:alternatives.slice(0,8)};}catch(e){return{error:String(e).slice(0,80)};}},target.sourceId).catch(()=>({error:'eval'}));
       const bufferingFraction=buf.polls?+(buf.true/buf.polls).toFixed(2):0;
+      const mediaFreezeMs=Math.max(0,Date.now()-lastMediaAdvanceAt);
       const targetNetworkFailures=networkFailures.slice(networkStart);
       const sourceRelayEvents=end.relayRequests.filter(request=>request.targetSource===target.sourceId);
       const stream403Observed=sourceRelayEvents.some(request=>request.status===403)||targetNetworkFailures.some(f=>f.status===403&&f.path==='/api/v1/stream');
       const sourceStatuses=sourceRelayEvents.reduce((counts,request)=>{const status=String(request.status||0);counts[status]=(counts[status]||0)+1;return counts;},{});
-      notice('BughuntP3',{phase:3,id,type,target,playedSec:played,loadFailed,endSource:end.source,endTime:end.time,endReady:end.ready,
-        waitEvents:end.waitingTs,waitMs:end.waitMs,waitingSpans:end.waitingSpans,bufferingFraction,stream403Observed,
-        bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-12),
-        relayStatusCounts:sourceStatuses,relayRequests:sourceRelayEvents.slice(-100),
-        maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches,networkFailures:targetNetworkFailures.slice(-16),console:consoleLines.slice(-6)});
+      const relayTypes=sourceRelayEvents.reduce((counts,request)=>{const type=request.contentType||'(none)';counts[type]=(counts[type]||0)+1;return counts;},{});
+      const importantTimes=[...end.waitingSpans.map(span=>span.at),...end.hlsErrors.map(error=>error.at)];
+      const relayAnomalies=sourceRelayEvents
+        .filter(request=>request.status!==200||request.elapsedMs>=4000)
+        .map(request=>({...request,nearbyMs:importantTimes.length?Math.min(...importantTimes.map(at=>Math.abs(at-(request.startedAt+request.elapsedMs)))):null}))
+        .sort((a,b)=>(b.status!==200?1:0)-(a.status!==200?1:0)||b.elapsedMs-a.elapsedMs)
+        .slice(0,8)
+        .map(({startedAt,status,elapsedMs,contentType,relayCause,nearbyMs})=>({at:startedAt,status,ms:elapsedMs,contentType,relayCause,nearbyMs}));
+      notice('BughuntP3',{phase:3,id,type,target,playedSec:played,maxPlayedSec:maxPlayed,mediaFreezeMs,loadFailed,endSource:end.source,endTime:end.time,endReady:end.ready,
+        waitEvents:end.waitingTs,waitMs:end.waitMs,waitingSpans:end.waitingSpans.slice(-6),bufferingFraction,stream403Observed,
+        bufferStat:stat,unavailable:end.unavailable,hlsErrors:end.hlsErrors.slice(-5),
+        relayStatusCounts:sourceStatuses,relayContentTypes:relayTypes,relayRequestsObserved:sourceRelayEvents.length,relayAnomalies,
+        maxBitrate:target.maxBitrate,sourceSwitches:end.sourceSwitches.slice(-4)});
       // A transient 403 remains visible in sanitized evidence, but is not by
       // itself proof that playback failed: the same run can recover and play
       // cleanly afterward. Gate on observed recovery/stall state instead.
       const source5Unrecovered=target.sourceId==='source-5'&&(
         end.source==='source-5'
-          ? played<8||bufferingFraction>0.35||stat.prone
+          ? played<8||bufferingFraction>0.35||stat.prone||mediaFreezeMs>=30_000
           : end.time<8
       );
       if(source5Unrecovered)exitCode=1;
