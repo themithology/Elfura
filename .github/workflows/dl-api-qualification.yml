@@ -37,7 +37,18 @@ jobs:
       - name: Typecheck and build application
         run: npm run build
       - name: Run isolated /dl contract and provider fixtures
-        run: npm run test:dl-api
+        run: |
+          node --input-type=module <<'NODE'
+          try {
+            await import('./backend/test/dl-api.mjs');
+          } catch (error) {
+            const detail = (error instanceof Error ? error.stack || error.message : String(error)).slice(0, 3000)
+              .replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+            console.log(`::error title=/dl contract test failure::${detail}`);
+            console.error(error);
+            process.exitCode = 1;
+          }
+          NODE
       - name: Run full repository regression suite
         run: npm test
       - name: Research live upstream response shapes
