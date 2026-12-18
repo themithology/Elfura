@@ -1,0 +1,73 @@
+name: /dl candidate provider live research
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/dl-provider-candidate-research.yml'
+      - 'backend/test/dl-provider-candidate-live.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dl-provider-candidate-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-probes:
+    name: ${{ matrix.name }} multilingual direct-MKV title probe
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - name: DahmerMovies
+            module: dahmermovies.js
+          - name: HDHub4u
+            module: hdhub4u.js
+          - name: MoviesDrive
+            module: moviesdrive.js
+          - name: VegaMovies
+            module: vegamovies.js
+          - name: DesiFlix
+            module: desiflix.js
+          - name: FlixTrz
+            module: flixtrz.js
+          - name: RogMovies
+            module: rogmovies.js
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch pinned public provider implementations for isolated research
+        run: |
+          mkdir -p "$RUNNER_TEMP/cb-providers"
+          curl -fsSL --retry 2 'https://codeload.github.com/SA7ANI/cb-providers/tar.gz/0d196491036f51c5246185c37fc1a0c76bb1c9e1' \
+            | tar -xz -C "$RUNNER_TEMP/cb-providers" --strip-components=1
+          test -f "$RUNNER_TEMP/cb-providers/providers/${{ matrix.module }}"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install isolated parser runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/dl-candidate-deps" --no-save --no-package-lock --ignore-scripts cheerio@1.1.2
+          printf '%s\n' 'globalThis.cheerio = require(process.env.DL_CANDIDATE_CHEERIO);' > "$RUNNER_TEMP/dl-candidate-preload.cjs"
+      - name: Probe fixed multilingual movie and TV titles; verify four MKV bytes
+        env:
+          DL_CANDIDATE_NAME: ${{ matrix.name }}
+          DL_CANDIDATE_REPORT: ${{ runner.temp }}/dl-candidate-${{ matrix.module }}-${{ github.run_id }}.json
+          DL_CANDIDATE_CHEERIO: ${{ runner.temp }}/dl-candidate-deps/node_modules/cheerio
+          NODE_PATH: ${{ runner.temp }}/dl-candidate-deps/node_modules
+          NODE_OPTIONS: --require=${{ runner.temp }}/dl-candidate-preload.cjs
+        run: node backend/test/dl-provider-candidate-live.mjs "$RUNNER_TEMP/cb-providers/providers/${{ matrix.module }}"
+      - name: Upload sanitized title-level qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dl-candidate-${{ matrix.module }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/dl-candidate-${{ matrix.module }}-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30
