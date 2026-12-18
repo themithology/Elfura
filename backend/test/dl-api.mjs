@@ -4,6 +4,7 @@ import { createDlApi } from '../../dist/backend/dl/index.js';
 import { createFourKHdHubSource, fourkhdhubInternals } from '../../dist/backend/dl/providers/fourkhdhub.js';
 import { createDramachiSource } from '../../dist/backend/dl/providers/dramachi.js';
 import { createHdhub4uSource } from '../../dist/backend/dl/providers/hdhub4u.js';
+import { createMoviesDriveSource, moviesDriveInternals } from '../../dist/backend/dl/providers/moviesdrive.js';
 import { createBackendServer } from '../../dist/backend/index.js';
 
 const query = { type: 'movie', tmdbId: '123', season: undefined, episode: undefined };
@@ -79,6 +80,54 @@ const hdhubTv = await hdhub.resolve(
 assert.equal(hdhubTv.length, 1);
 assert.match(hdhubTv[0].name, /S01E01\.mkv/);
 assert.equal(hdhubTv[0].downloadUrl, 'https://cdn.example/files/example-series-s01e01.mkv');
+
+// MoviesDrive catalog fixture: exact movie year, exact series season/episode,
+// archive-link parsing, and direct MKV byte verification reject wrong editions.
+const moviesDriveFetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') return mkvRangeResponse();
+  if (url.hostname === 'moviesdrive.test' && url.pathname.startsWith('/search/')) {
+    const tv = /example\+series/i.test(url.pathname);
+    return new Response(tv ? `
+      <div class="movies-grid"><a href="/series/example-series-season-2/"><p class="poster-title">Example Series (2020) Season 2 Hindi WEB Series</p></a>
+      <a href="/series/example-series-season-1/"><p class="poster-title">Example Series (2018) Season 1 Hindi WEB Series</p></a></div>` : `
+      <div class="movies-grid"><a href="/movie/example-film-2019/"><p class="poster-title">Example Film (2019) BluRay 1080p</p></a>
+      <a href="/movie/example-film-2020/"><p class="poster-title">Example Film (2020) BluRay Hindi 1080p</p></a></div>`, { headers: { 'content-type': 'text/html' } });
+  }
+  if (url.hostname === 'moviesdrive.test' && url.pathname === '/movie/example-film-2020/') {
+    return new Response('<h1 class="entry-title">Example Film (2020) BluRay</h1><h5><a href="https://mdrive.lol/archive/movie-2020/">1080p Single Movie</a></h5>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (url.hostname === 'moviesdrive.test' && url.pathname === '/series/example-series-season-1/') {
+    return new Response('<h1 class="entry-title">Example Series (2018) Season 1 Hindi WEB Series</h1><h5>720p [100 MB/E]</h5><h5><a href="https://mdrive.lol/archive/series-s01/">720p Single Episode</a></h5>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (url.hostname === 'moviesdrive.test' && url.pathname === '/series/example-series-season-2/') {
+    return new Response('<h1 class="entry-title">Example Series (2020) Season 2 Hindi WEB Series</h1><h5>720p [100 MB/E]</h5><h5><a href="https://mdrive.lol/archive/series-s02/">720p Single Episode</a></h5>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (url.hostname === 'mdrive.lol' && url.pathname === '/archive/movie-2020/') {
+    return new Response('<h5><a href="https://cdn.example/files/example-film-2020.mkv">Direct MKV 1080p</a></h5>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (url.hostname === 'mdrive.lol' && url.pathname === '/archive/series-s01/') {
+    return new Response('<h5>EP01 – 720p [175MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e01.mkv">Episode 1 MKV</a></h5><h5>EP02 – 720p [180MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e02.mkv">Episode 2 MKV</a></h5><h5>EP10 – 720p [190MB]</h5><h5><a href="https://cdn.example/files/example-series-s01e10.mkv">Episode 10 MKV</a></h5>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (url.hostname === 'mdrive.lol' && url.pathname === '/archive/series-s02/') {
+    return new Response('<h5>EP01 – 720p [175MB]</h5><h5><a href="https://cdn.example/files/example-series-s02e01.mkv">Episode 1 MKV</a></h5>', { headers: { 'content-type': 'text/html' } });
+  }
+  throw new Error(`unexpected MoviesDrive fixture route ${url.hostname}${url.pathname}`);
+};
+const moviesDrive = createMoviesDriveSource({ baseUrl: 'https://moviesdrive.test/', fetchImpl: moviesDriveFetch });
+const moviesDriveMovie = await moviesDrive.resolve(query, metadata);
+assert.equal(moviesDriveMovie.length, 1);
+assert.equal(moviesDriveMovie[0].downloadUrl, 'https://cdn.example/files/example-film-2020.mkv');
+assert.match(moviesDriveMovie[0].name, /Example Film 2020 1080p Hindi\.mkv/);
+const moviesDriveTvQuery = { type: 'tv', tmdbId: '789', season: 1, episode: 1 };
+const moviesDriveTvMetadata = { title: 'Example Series', originalTitle: 'Example Series', year: '2018', imdbId: 'tt1234567' };
+const moviesDriveTv = await moviesDrive.resolve(moviesDriveTvQuery, moviesDriveTvMetadata);
+assert.equal(moviesDriveTv.length, 1);
+assert.equal(moviesDriveTv[0].downloadUrl, 'https://cdn.example/files/example-series-s01e01.mkv');
+assert.match(moviesDriveTv[0].name, /S01E01/);
+assert.equal((await moviesDrive.resolve({ ...moviesDriveTvQuery, episode: 10 }, moviesDriveTvMetadata))[0].downloadUrl, 'https://cdn.example/files/example-series-s01e10.mkv');
+assert.equal((await moviesDrive.resolve({ ...moviesDriveTvQuery, season: 2 }, moviesDriveTvMetadata))[0].downloadUrl, 'https://cdn.example/files/example-series-s02e01.mkv');
+assert.equal(moviesDriveInternals.seasonNumber('Example Series Season 2'), 2);
 
 const b64 = (value) => Buffer.from(value, 'utf8').toString('base64');
 const rot13 = (value) => value.replace(/[a-z]/gi, (char) => String.fromCharCode((char.charCodeAt(0) - (char <= 'Z' ? 65 : 97) + 13) % 26 + (char <= 'Z' ? 65 : 97)));

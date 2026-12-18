@@ -1,0 +1,46 @@
+name: /dl MoviesDrive strict identity and MKV research
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/dl-moviesdrive-live-research.yml'
+      - 'backend/test/dl-moviesdrive-live-research.mjs'
+      - 'backend/src/dl/providers/moviesdrive.ts'
+      - 'backend/src/dl/providers/fourkhdhub.ts'
+      - 'backend/src/dl/helpers.ts'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dl-moviesdrive-live-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: MoviesDrive exact movie, season, episode, and actual MKV bytes
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build standalone download adapter
+        run: npm ci --no-audit --no-fund && npm run build:backend
+      - name: Probe fixed title and episode identities; verify direct MKV bytes
+        env:
+          DL_MOVIESDRIVE_REPORT: ${{ runner.temp }}/dl-moviesdrive-${{ github.run_id }}.json
+        run: node backend/test/dl-moviesdrive-live-research.mjs
+      - name: Upload sanitized title evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: dl-moviesdrive-live-research-${{ github.run_id }}
+          path: ${{ runner.temp }}/dl-moviesdrive-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30
