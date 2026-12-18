@@ -17,6 +17,22 @@ const API_HOSTS = new Set(API_BASES.map((base) => new URL(base).hostname));
 const MAX_BODY_BYTES = 512 * 1024;
 const TIMEOUT_MS = 20_000;
 const REPORT_PATH = process.env.HINDIANIME_REPORT_PATH;
+let currentStage = 'startup';
+let partialReport = null;
+let fatalHandled = false;
+async function saveFatal(error) {
+  if (fatalHandled) return;
+  fatalHandled = true;
+  const fatal = { stage: currentStage, errorName: String(error?.name || 'Error').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'Error' };
+  if (partialReport) partialReport.fatal = fatal;
+  console.error(`HindiAnime probe stopped at ${fatal.stage} (${fatal.errorName}).`);
+  if (REPORT_PATH) {
+    await writeFile(REPORT_PATH, JSON.stringify(partialReport || { candidate: 'HindiAnime', fatal }, null, 2)).catch(() => {});
+  }
+  process.exit(1);
+}
+process.on('unhandledRejection', (error) => { void saveFatal(error); });
+process.on('uncaughtException', (error) => { void saveFatal(error); });
 const CANARIES = [
   { title: 'Naruto', tmdbId: '46260', anilistId: '20', season: 1, episode: 1 },
   { title: 'Demon Slayer: Kimetsu no Yaiba', tmdbId: '85937', anilistId: '101922', season: 1, episode: 1 },
@@ -203,8 +219,13 @@ const report = {
   requestBudget: { maxApiRequests: CANARIES.length * API_BASES.length, maxProxyRequests: CANARIES.length },
   canaries: [],
 };
+partialReport = report;
+if (REPORT_PATH) await writeFile(REPORT_PATH, JSON.stringify(report, null, 2));
+console.log(`HindiAnime probe started: ${CANARIES.length} fixed AniList IDs, ${API_BASES.length} API replicas, at most ${CANARIES.length} proxy reads.`);
 
-for (const canary of CANARIES) {
+for (let canaryIndex = 0; canaryIndex < CANARIES.length; canaryIndex++) {
+  const canary = CANARIES[canaryIndex];
+  currentStage = `api-${canaryIndex + 1}`;
   const endpoint = (base) => `${base}/hindiapi/episode?anilistId=${encodeURIComponent(canary.anilistId)}&season=${canary.season}&episode=${canary.episode}&type=series`;
   const results = await Promise.all(API_BASES.map((base, index) => fetchApi(index, endpoint(base))));
   const canaryResult = {
@@ -219,6 +240,7 @@ for (const canary of CANARIES) {
   const preferred = results.find((entry) => entry.sources.some((source) => source.supportedProvider && source.hasUrl));
   const chosen = preferred?.sources.find((source) => source.supportedProvider && source.hasUrl);
   if (preferred && chosen) {
+    currentStage = `proxy-${canaryIndex + 1}`;
     const index = preferred.result.apiReplica - 1;
     canaryResult.proxyManifest = await inspectProxy(API_BASES[index], chosen);
     canaryResult.selectedProvider = chosen.provider;
@@ -226,8 +248,11 @@ for (const canary of CANARIES) {
     canaryResult.providerReportedHindiHint = chosen.reportedHindiHint;
   }
   report.canaries.push(canaryResult);
+  currentStage = `save-canary-${canaryIndex + 1}`;
+  if (REPORT_PATH) await writeFile(REPORT_PATH, JSON.stringify(report, null, 2));
 }
 
+currentStage = 'finalize';
 report.summary = {
   totalApiRequests: report.canaries.reduce((sum, canary) => sum + canary.replicas.length, 0),
   supportedReplicaResults: report.canaries.reduce((sum, canary) => sum + canary.replicas.filter((replica) => replica.outcome === 'supported-provider-result').length, 0),
@@ -235,7 +260,7 @@ report.summary = {
   hindiHlsLanguageTags: report.canaries.filter((canary) => canary.proxyManifest?.hindiLanguageTag).length,
 };
 
-assert.equal(report.totalApiRequests, CANARIES.length * API_BASES.length, 'probe must stay inside its fixed API request budget');
+assert.equal(report.summary.totalApiRequests, CANARIES.length * API_BASES.length, 'probe must stay inside its fixed API request budget');
 if (REPORT_PATH) await writeFile(REPORT_PATH, JSON.stringify(report, null, 2));
 const summary = [
   '# HindiAnime live qualification — research only',
