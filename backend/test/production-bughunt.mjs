@@ -110,6 +110,8 @@ const safePayloadClass=body=>{
   if(ascii.startsWith('ID3'))return 'id3';
   if(ascii.startsWith('WEBVTT'))return 'webvtt';
   if(ascii.startsWith('wOFF')||ascii.startsWith('wOF2'))return 'font-binary';
+  if(ascii.startsWith('OTTO')||ascii.startsWith('true')||ascii.startsWith('typ1'))return 'font-binary';
+  if(bytes.length>=12&&bytes[0]===0&&bytes[1]===1&&bytes[2]===0&&bytes[3]===0)return 'font-binary';
   const text=bytes.toString('utf8').trimStart(),lower=text.toLowerCase();
   if(lower.startsWith('<!doctype html')||lower.startsWith('<html'))return 'html-text';
   if(text.startsWith('/*')||lower.startsWith('@charset')||text.startsWith('.')||text.startsWith('#'))return 'css-text';
