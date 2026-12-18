@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { createDlApi } from '../../dist/backend/dl/index.js';
 import { createFourKHdHubSource, fourkhdhubInternals } from '../../dist/backend/dl/providers/fourkhdhub.js';
 import { createDramachiSource } from '../../dist/backend/dl/providers/dramachi.js';
+import { createHdhub4uSource } from '../../dist/backend/dl/providers/hdhub4u.js';
 import { createBackendServer } from '../../dist/backend/index.js';
 
 const query = { type: 'movie', tmdbId: '123', season: undefined, episode: undefined };
@@ -41,6 +42,43 @@ const redirectFetch = async (input, init = {}) => {
 };
 const redirectSource = createFourKHdHubSource({ baseUrl: 'https://4khdhub.one/', fetchImpl: redirectFetch });
 assert.equal((await redirectSource.resolve(query, metadata)).length, 1);
+
+// HDHub4u download-catalog fixture: exact title/year/type, season/episode identity,
+// resolver-host filtering, and live MKV-byte validation all remain mandatory.
+const hdhubFetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') return mkvRangeResponse();
+  if (url.hostname === 'search.pingora.fyi') {
+    const tv = url.searchParams.get('q') === 'Example Series';
+    return Response.json({ hits: tv ? [
+      { document: { post_title: 'Example Series (2018)', category: 'TV Series', permalink: 'https://hdhub4u.test/series/example-series-2018/' } },
+      { document: { post_title: 'Example Series (2018)', category: 'Movies', permalink: 'https://hdhub4u.test/movie/wrong-type/' } },
+    ] : [
+      { document: { post_title: 'Example Film (2019)', category: 'Movies', permalink: 'https://hdhub4u.test/movie/wrong-year/' } },
+      { document: { post_title: 'Example Film (2020)', category: 'Movies', permalink: 'https://hdhub4u.test/movie/example-film-2020/' } },
+      { document: { post_title: 'Example Film (2020)', category: 'TV Series', permalink: 'https://hdhub4u.test/series/wrong-type/' } },
+    ] });
+  }
+  if (url.hostname === 'hdhub4u.test' && url.pathname === '/movie/example-film-2020/') {
+    return new Response('<h3><a href="https://cdn.example/files/example-film-1080.mkv">Example Film (2020) 1080p Hindi English</a></h3>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (url.hostname === 'hdhub4u.test' && url.pathname === '/series/example-series-2018/') {
+    return new Response('<h4>Season 1</h4><h5><a href="https://cdn.example/files/example-series-s01e01.mkv">Episode 1</a></h5><h5><a href="https://cdn.example/files/example-series-s01e10.mkv">Episode 10</a></h5><h4>Season 2</h4><h5><a href="https://cdn.example/files/example-series-s02e01.mkv">Episode 1</a></h5>', { headers: { 'content-type': 'text/html' } });
+  }
+  throw new Error(`unexpected HDHub4u fixture route ${url.hostname}${url.pathname}`);
+};
+const hdhub = createHdhub4uSource({ baseUrl: 'https://hdhub4u.test/', fetchImpl: hdhubFetch });
+const hdhubMovie = await hdhub.resolve(query, metadata);
+assert.equal(hdhubMovie.length, 1);
+assert.match(hdhubMovie[0].name, /Example Film 2020 1080p Hindi \+ English\.mkv/);
+assert.equal(hdhubMovie[0].downloadUrl, 'https://cdn.example/files/example-film-1080.mkv');
+const hdhubTv = await hdhub.resolve(
+  { type: 'tv', tmdbId: '789', season: 1, episode: 1 },
+  { title: 'Example Series', originalTitle: 'Example Series', year: '2018', imdbId: 'tt1234567' },
+);
+assert.equal(hdhubTv.length, 1);
+assert.match(hdhubTv[0].name, /S01E01\.mkv/);
+assert.equal(hdhubTv[0].downloadUrl, 'https://cdn.example/files/example-series-s01e01.mkv');
 
 const b64 = (value) => Buffer.from(value, 'utf8').toString('base64');
 const rot13 = (value) => value.replace(/[a-z]/gi, (char) => String.fromCharCode((char.charCodeAt(0) - (char <= 'Z' ? 65 : 97) + 13) % 26 + (char <= 'Z' ? 65 : 97)));

@@ -194,7 +194,7 @@ function possibleDirectFileUrl(raw: string): string | null {
   return null;
 }
 
-async function verifyMkvBytes(raw: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<boolean> {
+export async function verifyMkvBytes(raw: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<boolean> {
   let current = safePublicHttpsUrl(raw);
   if (!current) return false;
   for (let redirects = 0; redirects <= 3; redirects += 1) {
@@ -307,6 +307,10 @@ async function resolveMirror(raw: string, fetchImpl: typeof fetch, signal?: Abor
   if (providerBrand(url.hostname, 'hubcloud')) return resolveHubCloud(url.toString(), fetchImpl, signal);
   if (providerBrand(url.hostname, 'hubdrive')) return resolveHubDrive(url.toString(), fetchImpl, signal);
   return [url.toString()];
+}
+
+export async function resolveDownloadMirror(raw: string, fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<string[]> {
+  return resolveMirror(raw, fetchImpl, signal);
 }
 
 async function mapLimit<T, R>(values: T[], limit: number, fn: (value: T) => Promise<R>): Promise<R[]> {

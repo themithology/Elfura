@@ -3,11 +3,13 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createFourKHdHubSource } from '../../dist/backend/dl/providers/fourkhdhub.js';
 import { createDramachiSource } from '../../dist/backend/dl/providers/dramachi.js';
+import { createHdhub4uSource } from '../../dist/backend/dl/providers/hdhub4u.js';
 import { safePublicHttpsUrl } from '../../dist/backend/dl/helpers.js';
 
 const sourceFactories = [
   ['4KHDHub', () => createFourKHdHubSource()],
   ['Dramachi', () => createDramachiSource()],
+  ['HDHub4u', () => createHdhub4uSource()],
 ];
 const cases = [
   { label: 'Inception · English · 2010', expectedLanguage: 'English', query: { type: 'movie', tmdbId: '27205' }, metadata: { title: 'Inception', originalTitle: 'Inception', year: '2010', imdbId: 'tt1375666' } },

@@ -4,6 +4,7 @@ import type { DlCandidate, DlMetadata, DlQuery, DlSource } from './types.js';
 import { dedupeCandidates } from './helpers.js';
 import { createFourKHdHubSource } from './providers/fourkhdhub.js';
 import { createDramachiSource } from './providers/dramachi.js';
+import { createHdhub4uSource } from './providers/hdhub4u.js';
 
 export interface DlApiOptions {
   apiKeys: string;
@@ -161,5 +162,5 @@ export function createDefaultDlSources() {
   // its signed MP4 links HTTP 426 and no accessible MKV body. The TUI's regional
   // BDIX providers are also omitted: one uses private LAN addresses and the other
   // is HTTP-only, unsuitable for a public HTTPS API.
-  return [createFourKHdHubSource(), createDramachiSource()] as DlSource[];
+  return [createFourKHdHubSource(), createHdhub4uSource(), createDramachiSource()] as DlSource[];
 }
