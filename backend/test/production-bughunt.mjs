@@ -34,7 +34,7 @@ await page.addInitScript(() => {
       const response=xhr.response;
       if(!(response instanceof ArrayBuffer))return 'opaque';
       const bytes=new Uint8Array(response).subarray(0,564),ascii=String.fromCharCode(...bytes.subarray(0,32));
-      if(bytes.length>=564&&bytes[0]===0x47&&bytes[188]===0x47&&bytes[376]===0x47)return 'mpeg-ts';
+      if(bytes.length>=564)for(let i=0;i<188;i++)if(bytes[i]===0x47&&bytes[i+188]===0x47&&bytes[i+376]===0x47)return 'mpeg-ts';
       if(bytes.length>=8&&['ftyp','styp','moof','moov'].includes(String.fromCharCode(...bytes.subarray(4,8))))return 'mp4';
       if(ascii.startsWith('ID3'))return 'id3';
       if(ascii.startsWith('WEBVTT'))return 'webvtt';
@@ -103,6 +103,21 @@ const consoleLines=[];
 const networkFailures=[];
 const keep=(list,value,max=40)=>{list.push(value);if(list.length>max)list.shift();};
 const simulatedNonMediaRejects=[];
+const safePayloadClass=body=>{
+  const bytes=body.subarray(0,564),ascii=bytes.subarray(0,32).toString('latin1');
+  if(bytes.length>=564)for(let i=0;i<188;i++)if(bytes[i]===0x47&&bytes[i+188]===0x47&&bytes[i+376]===0x47)return 'mpeg-ts';
+  if(bytes.length>=8&&['ftyp','styp','moof','moov'].includes(bytes.subarray(4,8).toString('latin1')))return 'mp4';
+  if(ascii.startsWith('ID3'))return 'id3';
+  if(ascii.startsWith('WEBVTT'))return 'webvtt';
+  if(ascii.startsWith('wOFF')||ascii.startsWith('wOF2'))return 'font-binary';
+  const text=bytes.toString('utf8').trimStart(),lower=text.toLowerCase();
+  if(lower.startsWith('<!doctype html')||lower.startsWith('<html'))return 'html-text';
+  if(text.startsWith('/*')||lower.startsWith('@charset')||text.startsWith('.')||text.startsWith('#'))return 'css-text';
+  if(text.startsWith('{')||text.startsWith('['))return 'json-text';
+  if(text.startsWith('//')||['const ','var ','let ','function ','import ','export '].some(prefix=>text.startsWith(prefix)))return 'script-text';
+  const printable=[...bytes.subarray(0,64)].filter(byte=>byte===9||byte===10||byte===13||(byte>=32&&byte<=126)).length;
+  return printable>48?'text-other':bytes.length?'binary-other':'empty';
+};
 const safeEndpoint=(raw)=>{try{const url=new URL(raw);return `${url.origin}${url.pathname}`;}catch{return null;}};
 if(process.env.SOURCE5_RELAY_GUARD_SIMULATION==='1'){
   // Production currently runs an older relay build. In the Source 5-only
@@ -116,7 +131,8 @@ if(process.env.SOURCE5_RELAY_GUARD_SIMULATION==='1'){
     const contentType=(response.headers()['content-type']||'').split(';')[0].toLowerCase();
     const nonMedia=/^(?:text\/(?:css|javascript)|application\/(?:javascript|x-javascript|json|font-[^;]+|x-font-[^;]+)|font\/)/.test(contentType);
     if(response.status()<400&&nonMedia){
-      keep(simulatedNonMediaRejects,{sourceId:playerContext.source,status:response.status(),contentType,at:Date.now()},80);
+      const signature=safePayloadClass(await response.body());
+      keep(simulatedNonMediaRejects,{sourceId:playerContext.source,status:response.status(),contentType,signature,at:Date.now()},80);
       return route.fulfill({status:502,contentType:'application/json; charset=utf-8',headers:{'cache-control':'no-store'},body:JSON.stringify({ok:false,error:'upstream returned non-media segment content'})});
     }
     return route.fulfill({response});
@@ -299,7 +315,7 @@ try{
       const relayTypes=sourceRelayEvents.reduce((counts,request)=>{const type=request.contentType||'(none)';counts[type]=(counts[type]||0)+1;return counts;},{});
       const relayHlsKinds=sourceRelayEvents.reduce((counts,request)=>{if(!request.hlsRequestKind)return counts;const key=`${request.hlsRequestKind}|${request.status||0}|${request.contentType||'(none)'}|${request.payloadClass||'opaque'}`;counts[key]=(counts[key]||0)+1;return counts;},{});
       const importantTimes=[...end.waitingSpans.map(span=>span.at),...end.hlsErrors.map(error=>error.at)];
-      const simulatedTypes=simulatedNonMediaRejects.reduce((counts,event)=>{counts[event.contentType]=(counts[event.contentType]||0)+1;return counts;},{});
+      const simulatedTypes=simulatedNonMediaRejects.reduce((counts,event)=>{const key=`${event.contentType}|${event.signature}`;counts[key]=(counts[key]||0)+1;return counts;},{});
       const relayAnomalies=sourceRelayEvents
         .filter(request=>request.status!==200||request.elapsedMs>=4000)
         .map(request=>({...request,nearbyMs:importantTimes.length?Math.min(...importantTimes.map(at=>Math.abs(at-(request.startedAt+request.elapsedMs)))):null}))
