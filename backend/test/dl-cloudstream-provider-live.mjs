@@ -231,4 +231,4 @@ const summary = { providers_tested: sites.map((x) => x.provider), provider_count
 console.log(JSON.stringify(summary, null, 2));
 const encoded = JSON.stringify(summary).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 console.log(`::warning title=TojiX live title and MKV-byte probe::${encoded}`);
-assert.equal(results.length, sites.length * 2);
+assert.equal(results.length, sites.length * 4);
