@@ -1,0 +1,53 @@
+name: Source 8 Castle local adapter live probe
+
+# Exercise Elfura's independently implemented Source 8 adapter from a clean
+# GitHub-hosted runner. This is an availability/manifest-byte probe, not
+# multilingual qualification: only measured HLS language metadata counts.
+on:
+  push:
+    paths:
+      - '.github/workflows/source8-castle-live-qualification.yml'
+      - 'backend/src/sources/castle.ts'
+      - 'backend/test/castle-source-contract.mjs'
+      - 'backend/test/source8-castle-live-qualification.mjs'
+      - 'backend/src/sources/index.ts'
+      - 'backend/src/restricted-fetch.ts'
+      - 'backend/src/security.ts'
+      - 'backend/src/sources/types.ts'
+      - 'package.json'
+      - 'package-lock.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source8-castle-local-live-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build the local production adapter
+        run: npm ci --no-audit --no-fund && npm run build:backend
+      - name: Probe fixed TMDB movie and TV canaries through Castle and inspect HLS evidence
+        env:
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/castle-source8-${{ github.run_id }}.json
+        run: node backend/test/source8-castle-live-qualification.mjs
+      - name: Preserve sanitized measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source8-castle-local-live-${{ github.run_id }}
+          path: ${{ runner.temp }}/castle-source8-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30

@@ -14,10 +14,11 @@
  * boundary. Playback integration is exercised separately by resolver and relay
  * tests.
  *
- * The active board has seven numbered lanes: Citadel/RiveStream, MultiMovies,
- * Nxsha, Vidly, AnimeSalt, the measured RiveStream provider pool, and AniXo.
- * Source 8 is intentionally vacant pending a replacement that passes live
- * reliability qualification. Source 2's sampled live movie/TV identity and
+ * The active board has eight numbered lanes: Citadel/RiveStream, MultiMovies,
+ * Nxsha, Vidly, AnimeSalt, the measured RiveStream provider pool, AniXo, and
+ * Castle. Source 8 is integrated behind the standard candidate/liveness/relay
+ * gates; its multilingual options are provider claims until manifest/audio
+ * metadata verifies the actual tracks. Source 2's sampled live movie/TV identity and
  * sealed-relay media-byte gates passed in GitHub Actions run 46722059704;
  * availability remains title/upstream-dependent. The registry
  * contains no numbered legacy-adapter imports; every source that can serve
@@ -46,6 +47,7 @@ import { createVidlyAdapter } from './vidly.js';
 import { createAnimesaltAdapter } from './animesalt.js';
 import { createProviderPoolAdapter } from './provider-pool.js';
 import { createAnixoAdapter } from './anixo.js';
+import { createCastleAdapter } from './castle.js';
 /**
  * What a source may read: `process.env`, already carrying the `.env` overlay.
  * `hydrateProcessEnvFromDotEnv()` runs before any adapter is constructed
@@ -170,6 +172,20 @@ export const APPROVED_SOURCES = [
         probes: [
             { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
             { type: 'tv', tmdbId: '95479', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-8',
+        envFlag: 'ELFURA_CASTLE_ENABLED',
+        healthVersion: 'castle-tmdb-hls-v1',
+        create: (fetchImpl?: typeof fetch) => createCastleAdapter({ fetchImpl }),
+        website: { name: 'Castle', url: 'https://api.hlowb.com' },
+        // TMDB metadata -> exact Castle title/year match -> per-language HLS
+        // candidates. Advertised track labels are internal hints only; actual
+        // playback-language choices come from measured manifests/media tracks.
+        probes: [
+            { type: 'movie', tmdbId: '550' },
+            { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
         ],
     },
 ];
