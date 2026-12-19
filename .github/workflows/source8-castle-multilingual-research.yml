@@ -1,14 +1,17 @@
 name: Source 8 candidate — Castle multilingual HLS probe
 
-# Research only. Castle's public API advertises per-language tracks; this run
-# checks each fixed TMDB canary for distinct language-labelled HLS options,
-# manifest responses, and segment bytes. It does not register or copy the
-# upstream provider. The pinned cb-providers repository is GPL-3.0, so any
-# production implementation requires independent protocol/legal review.
+# The first step exercises Elfura's independent production adapter with bounded
+# live requests. The following research-only comparison uses a pinned GPL-3.0
+# extractor, which is never copied into the product. Advertised language labels
+# and HLS bytes are not multilingual qualification unless manifest/audio-track
+# metadata provides measured language evidence.
 on:
   push:
     paths:
       - '.github/workflows/source8-castle-multilingual-research.yml'
+      - 'backend/src/sources/castle.ts'
+      - 'backend/test/source8-castle-live-qualification.mjs'
+      - 'backend/test/castle-source-contract.mjs'
   workflow_dispatch:
 
 permissions:
@@ -36,6 +39,12 @@ jobs:
           node-version: 22
       - name: Build the local Source 3 adapter for a same-canary baseline
         run: npm ci --no-audit --no-fund && npm run build:backend
+      - name: Probe the production Castle adapter with bounded live requests
+        id: castle-local
+        continue-on-error: true
+        env:
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/castle-local-${{ github.run_id }}.json
+        run: node backend/test/source8-castle-live-qualification.mjs
       - name: Create a label-preserving research wrapper
         env:
           CASTLE_PROVIDER_FILE: ${{ runner.temp }}/cb-providers/providers/castle.js
@@ -94,6 +103,7 @@ jobs:
         with:
           name: source8-castle-vs-source3-${{ github.run_id }}
           path: |
+            ${{ runner.temp }}/castle-local-${{ github.run_id }}.json
             ${{ runner.temp }}/source8-castle-${{ github.run_id }}.json
             ${{ runner.temp }}/source8-source3-${{ github.run_id }}.json
           if-no-files-found: warn
