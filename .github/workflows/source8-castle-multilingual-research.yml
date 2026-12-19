@@ -72,7 +72,9 @@ jobs:
                 .then(({ createNxshaAdapter }) => createNxshaAdapter({ fetchImpl: globalThis.fetch }));
             }
             const adapter = await adapterPromise;
-            const result = await adapter.resolve({ type, tmdbId: String(id), season, episode });
+            const diag = [];
+            const result = await adapter.resolve({ type, tmdbId: String(id), season, episode, diag });
+            process.stdout.write(`::notice title=Source3SameCanary::${JSON.stringify({ id, type, candidates: result.candidates?.length || 0, diagnostics: diag.map(({ lane, status, reason, ms }) => ({ lane, status, reason, ms })).slice(0, 4) })}${String.fromCharCode(10)}`);
             return (result.candidates || []).map((candidate) => ({
               ...candidate,
               name: [candidate.audioLabel, languageNames[candidate.claimedAudioLang], candidate.quality]
