@@ -34,6 +34,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Build the local Source 3 adapter for a same-canary baseline
+        run: npm ci --no-audit --no-fund && npm run build:backend
       - name: Create a label-preserving research wrapper
         env:
           CASTLE_PROVIDER_FILE: ${{ runner.temp }}/cb-providers/providers/castle.js
@@ -57,11 +59,40 @@ jobs:
           SOURCE8_CANARY_COUNT: '8'
           SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-castle-${{ github.run_id }}.json
         run: node backend/test/source8-multilingual-live-probe.mjs "$RUNNER_TEMP/castle-wrapper.cjs"
+      - name: Create a Source 3 adapter wrapper for the same TMDB canaries
+        run: |
+          cat > "$RUNNER_TEMP/source3-wrapper.cjs" <<'NODE'
+          const path = require('node:path');
+          const { pathToFileURL } = require('node:url');
+          const languageNames = { hi: 'Hindi', te: 'Telugu', ta: 'Tamil', ml: 'Malayalam', kn: 'Kannada', en: 'English', ja: 'Japanese', bn: 'Bengali' };
+          let adapterPromise;
+          module.exports.getStreams = async (id, type, season, episode) => {
+            if (!adapterPromise) {
+              adapterPromise = import(pathToFileURL(path.resolve('dist/backend/sources/nxsha.js')).href)
+                .then(({ createNxshaAdapter }) => createNxshaAdapter({ fetchImpl: globalThis.fetch }));
+            }
+            const adapter = await adapterPromise;
+            const result = await adapter.resolve({ type, tmdbId: String(id), season, episode });
+            return (result.candidates || []).map((candidate) => ({
+              ...candidate,
+              name: [candidate.audioLabel, languageNames[candidate.claimedAudioLang], candidate.quality]
+                .filter(Boolean).join(' '),
+            }));
+          };
+          NODE
+      - name: Measure Source 3 on the identical eight TMDB IDs
+        env:
+          SOURCE8_CANDIDATE: Source3-baseline
+          SOURCE8_CANARY_COUNT: '8'
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-source3-${{ github.run_id }}.json
+        run: node backend/test/source8-multilingual-live-probe.mjs "$RUNNER_TEMP/source3-wrapper.cjs"
       - name: Preserve sanitized research evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: source8-castle-${{ github.run_id }}
-          path: ${{ runner.temp }}/source8-castle-${{ github.run_id }}.json
+          name: source8-castle-vs-source3-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/source8-castle-${{ github.run_id }}.json
+            ${{ runner.temp }}/source8-source3-${{ github.run_id }}.json
           if-no-files-found: warn
           retention-days: 30
