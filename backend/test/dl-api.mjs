@@ -7,14 +7,14 @@ import { createHdhub4uSource, hdhub4uInternals } from '../../dist/backend/dl/pro
 import { createMoviesDriveSource, moviesDriveInternals } from '../../dist/backend/dl/providers/moviesdrive.js';
 import { createBackendServer } from '../../dist/backend/index.js';
 
-assert.deepEqual(createDefaultDlSources().map(({ id }) => id), ['4khdhub', 'dramachi', 'moviesdrive']);
+assert.deepEqual(createDefaultDlSources().map(({ id }) => id), ['4khdhub', 'dramachi', 'moviesdrive', 'hdhub4u']);
 
 const query = { type: 'movie', tmdbId: '123', season: undefined, episode: undefined };
 const metadata = { title: 'Example Film', originalTitle: 'Example Film', year: '2020', imdbId: 'tt1234567' };
 
 // 4KHDHub fixture: only exact-title/year matches and direct MKV file links pass.
-const mkvRangeResponse = () => new Response(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), {
-  status: 206, headers: { 'content-range': 'bytes 0-3/100', 'content-type': 'video/x-matroska' },
+const mkvRangeResponse = (filename = '') => new Response(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), {
+  status: 206, headers: { 'content-range': 'bytes 0-3/100', 'content-type': 'video/x-matroska', ...(filename ? { 'content-disposition': `attachment; filename=${filename}` } : {}) },
 });
 const fourkFetch = async (input, init = {}) => {
   const url = new URL(String(input));
@@ -48,9 +48,13 @@ assert.equal((await redirectSource.resolve(query, metadata)).length, 1);
 
 // HDHub4u download-catalog fixture: exact title/year/type, season/episode identity,
 // resolver-host filtering, and live MKV-byte validation all remain mandatory.
+let hdhubMovieFilename = 'Example Film 2020 1080p Hindi English.mkv';
+let hdhubEpisodeFilename = 'Example Series S01E01 1080p Hindi.mkv';
 const hdhubFetch = async (input, init = {}) => {
   const url = new URL(String(input));
-  if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') return mkvRangeResponse();
+  if (url.hostname === 'cdn.example' && init.headers?.range === 'bytes=0-3') {
+    return mkvRangeResponse(url.pathname.includes('example-film') ? hdhubMovieFilename : hdhubEpisodeFilename);
+  }
   if (url.hostname === 'search.pingora.fyi') {
     const tv = url.searchParams.get('q')?.startsWith('Example Series') || false;
     return Response.json({ hits: tv ? [
@@ -73,15 +77,22 @@ const hdhubFetch = async (input, init = {}) => {
 const hdhub = createHdhub4uSource({ baseUrl: 'https://hdhub4u.test/', fetchImpl: hdhubFetch });
 const hdhubMovie = await hdhub.resolve(query, metadata);
 assert.equal(hdhubMovie.length, 1);
-assert.match(hdhubMovie[0].name, /Example Film 2020 1080p Hindi \+ English\.mkv/);
+assert.equal(hdhubMovie[0].name, 'Example Film 2020 1080p Hindi English.mkv');
+assert.equal(hdhubMovie[0].language, 'Hindi + English');
 assert.equal(hdhubMovie[0].downloadUrl, 'https://cdn.example/files/example-film-1080.mkv');
 const hdhubTv = await hdhub.resolve(
   { type: 'tv', tmdbId: '789', season: 1, episode: 1 },
   { title: 'Example Series', originalTitle: 'Example Series', year: '2018', imdbId: 'tt1234567' },
 );
 assert.equal(hdhubTv.length, 1);
-assert.match(hdhubTv[0].name, /S01E01\.mkv/);
+assert.equal(hdhubTv[0].name, 'Example Series S01E01 1080p Hindi.mkv');
 assert.equal(hdhubTv[0].downloadUrl, 'https://cdn.example/files/example-series-s01e01.mkv');
+hdhubEpisodeFilename = 'Example Series S01E10 1080p Hindi.mkv';
+assert.equal((await hdhub.resolve({ type: 'tv', tmdbId: '789', season: 1, episode: 1 }, { title: 'Example Series', originalTitle: 'Example Series', year: '2018', imdbId: 'tt1234567' })).length, 0);
+hdhubEpisodeFilename = 'Example Series S01E01 1080p Hindi.mkv';
+hdhubMovieFilename = 'Example Film 2019 1080p Hindi English.mkv';
+assert.equal((await hdhub.resolve(query, metadata)).length, 0);
+hdhubMovieFilename = 'Example Film 2020 1080p Hindi English.mkv';
 const farziCatalogBase = new URL('https://new17.hdhub4u.cl/');
 const farziCatalogRow = {
   post_title: 'Farzi (Season 1) WEB-DL [Hindi DD5.1] 1080p | Full Series',
@@ -97,6 +108,12 @@ assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, post_title: far
 assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, imdb_id: undefined }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase)?.url.toString(), 'https://new17.hdhub4u.cl/series/farzi-season-1/');
 assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, imdb_id: 'tt0000000' }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase)?.url.toString(), 'https://new17.hdhub4u.cl/series/farzi-season-1/');
 assert.equal(hdhub4uInternals.catalogMatch({ ...farziCatalogRow, post_title: farziCatalogRow.post_title.replace('Season 1', 'Season 2'), imdb_id: 'tt0000000' }, farziCatalogQuery, farziCatalogMetadata, farziCatalogBase), null);
+assert.equal(hdhub4uInternals.filenameMatchesIdentity('Example Film 2020 1080p Hindi English.mkv', query, metadata), true);
+assert.equal(hdhub4uInternals.filenameMatchesIdentity('Example Film 2019 1080p Hindi English.mkv', query, metadata), false);
+const exampleEpisodeQuery = { type: 'tv', tmdbId: '789', season: 1, episode: 1 };
+const exampleEpisodeMetadata = { title: 'Example Series', originalTitle: 'Example Series', year: '2018', imdbId: 'tt1234567' };
+assert.equal(hdhub4uInternals.filenameMatchesIdentity('Example Series S01E01 1080p Hindi.mkv', exampleEpisodeQuery, exampleEpisodeMetadata), true);
+assert.equal(hdhub4uInternals.filenameMatchesIdentity('Example Series S01E10 1080p Hindi.mkv', exampleEpisodeQuery, exampleEpisodeMetadata), false);
 
 // MoviesDrive catalog fixture: exact movie year, exact series season/episode,
 // archive-link parsing, and direct MKV byte verification reject wrong editions.

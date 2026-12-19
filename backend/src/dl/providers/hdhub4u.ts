@@ -1,6 +1,6 @@
-import { languageFromName, normalizeTitle, qualityFromName, safePublicHttpsUrl } from '../helpers.js';
+import { hasExactIdentity, languageFromName, normalizeTitle, qualityFromName, safePublicHttpsUrl } from '../helpers.js';
 import type { DlCandidate, DlMetadata, DlQuery, DlSource } from '../types.js';
-import { verifyMkvBytes, resolveDownloadMirror } from './fourkhdhub.js';
+import { resolveDownloadMirror } from './fourkhdhub.js';
 
 // Independent adapter informed by the MIT-licensed Shreesh-o/nuvio-in provider
 // (pinned research commit 2d46b20a7cf2b2d47232b133b4f5c8119598a14c). The catalog
@@ -148,6 +148,77 @@ function allowedMirror(raw: string): boolean {
     host.endsWith('.cloudflarestorage.com') || host.endsWith('.r2.dev');
 }
 
+function releaseFilename(raw: string, response: Response): string {
+  const disposition = response.headers.get('content-disposition') || '';
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  const ordinary = /filename\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;]+))/i.exec(disposition);
+  let value = extended || (ordinary ? ordinary[1] || ordinary[2] || ordinary[3] || '' : '');
+  try { value = decodeURIComponent(value.trim()); } catch { value = value.trim(); }
+  if (!value) value = raw.split(/[?#]/, 1)[0].split('/').filter(Boolean).at(-1) || '';
+  value = value.split(/[\\/]/).filter(Boolean).at(-1) || '';
+  value = value.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  return /\.mkv$/i.test(value) && value.length <= 240 ? value : '';
+}
+
+function filenameMatchesIdentity(filename: string, query: DlQuery, metadata: DlMetadata): boolean {
+  if (!/\.mkv$/i.test(filename)) return false;
+  const stem = filename.replace(/\.mkv$/i, '');
+  if (query.type === 'movie') {
+    if (parseEpisode(stem)) return false;
+    const year = /\b(?:19|20)\d{2}\b/.exec(stem)?.[0] || '';
+    return hasExactIdentity(releaseTitle(stem), year, query, metadata);
+  }
+  const parsed = parseEpisode(stem);
+  const marker = /(?:\bs(?:eason)?\s*0*\d{1,3}\s*e(?:p(?:isode)?)?\s*0*\d{1,4}(?!\d)|\bseason\s*0*\d{1,3}\s+episode\s*0*\d{1,4}(?!\d))/i.exec(stem);
+  if (!parsed || !marker || parsed.season !== query.season || parsed.episode !== query.episode) return false;
+  const core = releaseTitle(stem.slice(0, marker.index));
+  return [metadata.title, metadata.originalTitle].filter(Boolean).some((title) => normalizeTitle(String(title)) === normalizeTitle(core));
+}
+
+async function inspectMkvFile(raw: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<{ url: URL; filename: string } | null> {
+  let current = safePublicHttpsUrl(raw);
+  if (!current) return null;
+  for (let redirects = 0; redirects <= 4; redirects += 1) {
+    let response: Response;
+    try {
+      response = await fetchImpl(current, {
+        headers: { range: 'bytes=0-3', 'user-agent': UA }, redirect: 'manual',
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000),
+      });
+    } catch { return null; }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => {});
+      if (!location) return null;
+      try { current = safePublicHttpsUrl(new URL(location, current).toString()); } catch { return null; }
+      if (!current) return null;
+      continue;
+    }
+    if ((response.status !== 200 && response.status !== 206) || !response.body ||
+        (response.status === 206 && !/^bytes\s+0-\d+\//i.test(response.headers.get('content-range') || ''))) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const filename = releaseFilename(current.toString(), response);
+    if (!filename) { await response.body.cancel().catch(() => {}); return null; }
+    const reader = response.body.getReader();
+    const prefix: Uint8Array[] = [];
+    let length = 0;
+    try {
+      while (length < 4) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const bytes = value.subarray(0, 4 - length);
+        prefix.push(bytes);
+        length += bytes.byteLength;
+      }
+    } finally { await reader.cancel().catch(() => {}); }
+    const magic = Buffer.concat(prefix.map((part) => Buffer.from(part)), length);
+    return length === 4 && magic.equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) ? { url: current, filename } : null;
+  }
+  return null;
+}
+
 function parseEpisode(text: string): { season: number; episode: number } | null {
   const match = /(?:s(?:eason)?\s*0*(\d{1,3})\s*e(?:p(?:isode)?)?\s*0*(\d{1,4})(?!\d)|\bseason\s*0*(\d{1,3})\s+episode\s*0*(\d{1,4})(?!\d))/i.exec(text);
   return match ? { season: Number(match[1] ?? match[3]), episode: Number(match[2] ?? match[4]) } : null;
@@ -261,12 +332,12 @@ export function createHdhub4uSource(options: { baseUrl?: string; fetchImpl?: typ
         const tasks = mirrors.map(async (mirror) => {
           const targets = await mirrorLinks(mirror.href, fetchImpl, signal);
           for (const downloadUrl of targets.slice(0, 8)) {
-            if (!allowedMirror(downloadUrl) || !await verifyMkvBytes(downloadUrl, fetchImpl, signal)) continue;
-            const quality = qualityFromName(mirror.name) || qualityFromName(mirror.href);
-            const language = languageFromName(`${mirror.name} ${match.title}`);
-            const episodeLabel = query.type === 'tv' ? ` S${String(query.season).padStart(2, '0')}E${String(query.episode).padStart(2, '0')}` : '';
-            const name = `${metadata.title} ${metadata.year}${episodeLabel}${quality ? ` ${quality}` : ''}${language ? ` ${language}` : ''}.mkv`.replace(/\s+/g, ' ').slice(0, 220);
-            output.push({ name, quality, size: '', language, downloadUrl, source: `HDHub4u · ${new URL(downloadUrl).hostname}` });
+            if (!allowedMirror(downloadUrl)) continue;
+            const inspected = await inspectMkvFile(downloadUrl, fetchImpl, signal);
+            if (!inspected || !filenameMatchesIdentity(inspected.filename, query, metadata)) continue;
+            const quality = qualityFromName(inspected.filename);
+            const language = languageFromName(inspected.filename);
+            output.push({ name: inspected.filename, quality, size: '', language, downloadUrl: inspected.url.toString(), source: `HDHub4u · ${inspected.url.hostname}` });
           }
         });
         await Promise.all(tasks);
@@ -276,4 +347,4 @@ export function createHdhub4uSource(options: { baseUrl?: string; fetchImpl?: typ
   };
 }
 
-export const hdhub4uInternals = { catalogMatch, releaseTitle, parseEpisode, episodeLinkBlocks, movieLinkBlocks, allowedMirror, searchCatalog };
+export const hdhub4uInternals = { catalogMatch, releaseTitle, parseEpisode, releaseFilename, filenameMatchesIdentity, episodeLinkBlocks, movieLinkBlocks, allowedMirror, searchCatalog };

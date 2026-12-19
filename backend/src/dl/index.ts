@@ -5,6 +5,7 @@ import { dedupeCandidates } from './helpers.js';
 import { createFourKHdHubSource } from './providers/fourkhdhub.js';
 import { createDramachiSource } from './providers/dramachi.js';
 import { createMoviesDriveSource } from './providers/moviesdrive.js';
+import { createHdhub4uSource } from './providers/hdhub4u.js';
 
 export interface DlApiOptions {
   apiKeys: string;
@@ -162,7 +163,11 @@ export function createDefaultDlSources() {
   // its signed MP4 links HTTP 426 and no accessible MKV body. Dramachi remains
   // qualified by verified direct MKV bytes for Game of Thrones S01E01; its other
   // probes were empty, so retain it narrowly while broadening live coverage.
+  // HDHub4u is included after repeated filename-level identity plus Matroska-byte
+  // confirmation for Inception, Jawan, and Dangal; the adapter now exposes only
+  // the upstream filename and derives language from that filename. TV coverage
+  // remains unqualified until matching episode filenames and bytes are observed.
   // The TUI's regional BDIX providers are also omitted: one uses private LAN
   // addresses and the other is HTTP-only, unsuitable for a public HTTPS API.
-  return [createFourKHdHubSource(), createDramachiSource(), createMoviesDriveSource()] as DlSource[];
+  return [createFourKHdHubSource(), createDramachiSource(), createMoviesDriveSource(), createHdhub4uSource()] as DlSource[];
 }
