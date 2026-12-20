@@ -104,7 +104,7 @@ async function inspectCandidate(candidate) {
   return { manifestCount, audioRenditions, languages: [...languages].sort(), segmentBytes };
 }
 
-async function probePlayer() {
+async function probePlayer(mediaPath) {
   for (const key of [
     'ELFURA_CITADEL_ENABLED', 'ELFURA_MULTIMOVIES_ENABLED', 'ELFURA_NXSHA_ENABLED',
     'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED', 'ELFURA_PROVIDER_POOL_ENABLED',
@@ -155,7 +155,7 @@ async function probePlayer() {
         relay.push(item);
       }
     });
-    await page.goto(`${base}/embed/movie/550?source=source-8&autoplay=1&muted=1`, {
+    await page.goto(`${base}/embed/${mediaPath}?source=source-8&autoplay=1&muted=1`, {
       waitUntil: 'domcontentloaded', timeout: 30_000,
     });
     try {
@@ -222,7 +222,9 @@ for (const canary of CANARIES) {
   });
   await sleep(350);
 }
-const player = await probePlayer();
+const playerMovie = await probePlayer('movie/550');
+const playerTv = await probePlayer('tv/1399/1/1');
+const player = { movie: playerMovie, tv: playerTv };
 const summary = {
   canaryCount: results.length,
   candidates: results.reduce((sum, row) => sum + row.candidateCount, 0),
@@ -251,16 +253,19 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
     claimedLanguageCodes: summary.distinctClaimedLanguageCodes,
     measuredManifestLanguages: summary.distinctMeasuredManifestLanguages,
   },
-  player: {
-    playback: player.playback,
-    state: player.state,
-    playbackApi: player.api,
-    relayStatuses: player.relay.map(row => row.status),
-    pageErrorCount: player.pageErrors.length,
-  },
+  players: Object.fromEntries(Object.entries(player).map(([kind, result]) => [kind, {
+    playback: result.playback,
+    state: result.state,
+    playbackApi: result.api,
+    relayStatuses: result.relay.map(row => row.status),
+    pageErrorCount: result.pageErrors.length,
+  }])),
 })}`);
+const movieLanguageChoices = playerMovie.state?.reportedLanguages?.length || 0;
 if (summary.candidates === 0 || summary.manifests === 0 || summary.segmentBytes === 0 ||
-    !player.playback || player.state?.currentSourceId !== 'source-8' ||
-    !(player.state?.reportedLanguages?.length || player.api.some(row => row.reportedLanguages?.length))) {
+    !playerMovie.playback || playerMovie.state?.currentSourceId !== 'source-8' ||
+    movieLanguageChoices < 2 || !playerMovie.relay.some(row => row.status >= 200 && row.status < 300) ||
+    !playerTv.playback || playerTv.state?.currentSourceId !== 'source-8' ||
+    !playerTv.relay.some(row => row.status >= 200 && row.status < 300)) {
   process.exitCode = 1;
 }
