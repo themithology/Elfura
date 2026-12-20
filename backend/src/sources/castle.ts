@@ -39,10 +39,10 @@ interface CastleRequestState {
   requests: number;
 }
 
-function note(query: SourceQuery, started: number, status: string, count = 0): void {
+function note(query: SourceQuery, started: number, status: string, count = 0, detail = 'tmdb-title-exact-match'): void {
   query.diag?.push({
     adapter: 'source-8', lane: 'castle', ok: count > 0, ms: Date.now() - started,
-    detail: 'tmdb-title-exact-match', status, candidateCount: count,
+    detail, status, candidateCount: count,
   });
 }
 
@@ -369,12 +369,16 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
         }
         if (!matchedId) { note(query, started, 'no-exact-catalogue-match'); return empty; }
         let contentIdForEpisode = matchedId;
+        let selectedSeasonFound = false;
+        let selectedSeasonHasContentId = false;
         let details = await getDetails(matchedId, securityKey, fetchImpl, signal, state);
         if (query.type === 'tv') {
           const seasons = Array.isArray(details.seasons) ? details.seasons as Array<Record<string, unknown>> : [];
           const seasonNumber = query.season ?? 1;
           const season = seasons.find(row => Number(row.number ?? row.seasonNumber) === seasonNumber);
           const seasonId = season ? cleanString(season.movieId, 128) || contentId(season) : '';
+          selectedSeasonFound = Boolean(season);
+          selectedSeasonHasContentId = Boolean(seasonId);
           if (seasonId && seasonId !== matchedId) {
             contentIdForEpisode = seasonId;
             details = await getDetails(seasonId, securityKey, fetchImpl, signal, state);
@@ -386,7 +390,15 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
               (row.seasonNumber === undefined || Number(row.seasonNumber) === (query.season ?? 1)))
           : episodes[0];
         const episodeId = episode ? contentId(episode) : '';
-        if (!episodeId) { note(query, started, 'episode-not-found'); return empty; }
+        if (!episodeId) {
+          const numberSample = episodes.slice(0, 8)
+            .map(row => Number(row.number ?? row.episodeNumber))
+            .filter(value => Number.isSafeInteger(value) && value > 0)
+            .join(',') || 'none';
+          note(query, started, 'episode-not-found', 0,
+            `episode-rows=${episodes.length};season-match=${selectedSeasonFound ? 1 : 0};season-id=${selectedSeasonHasContentId ? 1 : 0};episode-numbers=${numberSample}`);
+          return empty;
+        }
         const tracks = Array.isArray(episode?.tracks) ? episode.tracks as Array<Record<string, unknown>> : [];
         const uniqueTracks = new Map<string, Record<string, unknown>>();
         for (const track of tracks) {

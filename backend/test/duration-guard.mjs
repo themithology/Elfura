@@ -13,7 +13,7 @@ const original = globalThis.fetch;
 
 /* ── the pure rule ── */
 assert.equal(DURATION_TOLERANCE_SEC.movie, 1200, 'movies get ±20 minutes');
-assert.equal(DURATION_TOLERANCE_SEC.tv, 300, 'episodes get ±5 minutes');
+assert.equal(DURATION_TOLERANCE_SEC.tv, 600, 'episodes get ±10 minutes to accommodate provider cuts');
 
 // Breaking Bad S1E1 is 47 minutes.
 assert.equal(durationFits(47 * 60, 47 * 60, 300), true, 'exact runtime');
@@ -24,6 +24,8 @@ assert.equal(durationFits(20, 47 * 60, 300), false, 'a 20-second bumper is not t
 assert.equal(durationFits(0, 47 * 60, 300), true, 'zero means unmeasured, and unmeasured never rejects');
 assert.equal(durationFits(null, 47 * 60, 300), true, 'unmeasurable is never rejected');
 assert.equal(durationFits(47 * 60, null, 300), true, 'unknown expected runtime never rejects');
+assert.equal(durationFits(53 * 60 + 8, 62 * 60, DURATION_TOLERANCE_SEC.tv), true, 'measured provider episode cut can differ from TMDB by under ten minutes');
+assert.equal(durationFits(47 * 60, 62 * 60, DURATION_TOLERANCE_SEC.tv), false, 'a substantially short episode is still rejected');
 assert.equal(durationFits(3 * 60, null, 300), true);
 
 // A double episode (94 min) must not pass as one 47-minute episode.
@@ -35,7 +37,7 @@ assert.equal(durationFits(40 * 60, 120 * 60, 1200), false, 'a 40-minute "movie" 
 // Short content keeps its own scale instead of being judged by ±20 min.
 assert.equal(durationToleranceSec('movie', 4 * 60), 120, 'a short film is judged on its own scale');
 assert.equal(durationToleranceSec('movie', 30), 60, 'the floor keeps tiny runtimes from collapsing to zero');
-assert.equal(durationToleranceSec('tv', 47 * 60), 300);
+assert.equal(durationToleranceSec('tv', 47 * 60), 600);
 
 /* ── playlist measurement ── */
 const vod = (segments) =>

@@ -258,6 +258,7 @@ for (const canary of CANARIES) {
     candidateCount: result.candidates.length,
     claimedLanguageCodes: [...new Set(result.candidates.map(candidate => candidate.claimedAudioLang).filter(Boolean))].sort(),
     inspections,
+    diagnosticDetail: String(diag.at(-1)?.detail || '').slice(0, 160),
     diagnosticStatus: (() => {
       const status = String(diag.at(-1)?.status || 'no-diagnostic');
       return /^(?:disabled|invalid-query|aborted|metadata-unavailable|security-key-unavailable|no-exact-catalogue-match|episode-not-found|candidates|no-playable-hls|request-cap|api-rejected|empty-response|provider-error|http-\d+)$/.test(status)
@@ -295,6 +296,7 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
       } : {}),
       measuredManifestLanguages: [...new Set(row.inspections.flatMap(item => item.languages || []))].sort(),
       diagnosticStatus: row.diagnosticStatus,
+      ...(row.tmdbId === '37854' ? { diagnosticDetail: row.diagnosticDetail } : {}),
     })),
     totalCandidates: summary.candidates,
     totalManifests: summary.manifests,

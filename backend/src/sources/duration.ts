@@ -7,12 +7,14 @@
  * with the runtime TMDB reports for this movie/episode can flag a mismatch;
  * metadata and playlist durations are not proof of a wrong video.
  *
- * Tolerance: ±20 minutes for a movie, ±5 minutes for one TV episode. Short
- * content (< 10 minutes) gets its own runtime as the window so a genuine 4-minute
- * short is not rejected by a percentage rule.
+ * Tolerance: ±20 minutes for a movie, ±10 minutes for one TV episode. Provider
+ * episode cuts can differ from TMDB runtime by several minutes (the live Castle
+ * Game of Thrones S1E1 probe measured 53m08s against TMDB's 62m). The wider
+ * episode window still rejects clips and double episodes. Short content (< 10
+ * minutes) gets its own runtime as the window so a genuine short is not rejected.
  */
 
-export const DURATION_TOLERANCE_SEC = { movie: 20 * 60, tv: 5 * 60 } as const;
+export const DURATION_TOLERANCE_SEC = { movie: 20 * 60, tv: 10 * 60 } as const;
 
 export function durationToleranceSec(type: 'movie' | 'tv', expectedSec: number | null | undefined): number {
   const base = DURATION_TOLERANCE_SEC[type] ?? DURATION_TOLERANCE_SEC.movie;
