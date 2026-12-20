@@ -139,6 +139,7 @@ async function probePlayer(mediaPath) {
   const pageErrors = [];
   let browser;
   let state = null;
+  let documentStatus = null;
   let playback = false;
   try {
     browser = await chromium.launch({
@@ -155,27 +156,32 @@ async function probePlayer(mediaPath) {
       let url;
       try { url = new URL(response.url()); } catch { return; }
       if (url.origin !== base) return;
-      const item = { status: response.status(), contentType: response.headers()['content-type'] || '' };
-      if (url.pathname === '/api/v1/playback' && api.length < 8) {
+      const item = { path: url.pathname, status: response.status(), contentType: response.headers()['content-type'] || '' };
+      if (url.pathname.startsWith('/api/v1/') && api.length < 12) {
         try {
-          const body = await response.json();
+          const rawBody = await response.text();
+          let body = {};
+          try { body = JSON.parse(rawBody); } catch { /* keep only safe response metadata below */ }
           const options = Array.isArray(body.sources) ? body.sources : Array.isArray(body.options) ? body.options : [];
           api.push({
-            status: item.status,
+            ...item,
+            queryKeys: [...new URL(response.url()).searchParams.keys()].sort(),
+            responseHint: typeof body.reason === 'string' ? body.reason : typeof body.error === 'string' ? body.error : 'non-json-or-no-error',
             optionCount: options.length,
             sourceIds: [...new Set(options.map(option => option.sourceId).filter(Boolean))],
             reportedLanguages: [...new Set(options.flatMap(option => option.reportedAudioLangs || []).filter(Boolean))].sort(),
             measuredLanguages: [...new Set(options.flatMap(option => option.availableAudioLangs || []).filter(Boolean))].sort(),
-            error: typeof body.reason === 'string' ? body.reason : undefined,
           });
         } catch { api.push({ ...item, body: 'unreadable' }); }
-      } else if (url.pathname === '/api/v1/stream' && relay.length < 30) {
-        relay.push(item);
       }
+      /* Playback response detail is limited to path, query-key names, counts,
+         source ids, language codes, and a short error hint. */
+      if (url.pathname === '/api/v1/stream' && relay.length < 30) relay.push(item);
     });
-    await page.goto(`${base}/embed/${mediaPath}?source=source-8&autoplay=1&muted=1`, {
+    const documentResponse = await page.goto(`${base}/embed/${mediaPath}?source=source-8&autoplay=1&muted=1`, {
       waitUntil: 'domcontentloaded', timeout: 30_000,
     });
+    documentStatus = documentResponse?.status() ?? null;
     try {
       await page.waitForFunction(() => {
         const video = window.__elfura?.player?.video;
@@ -207,7 +213,7 @@ async function probePlayer(mediaPath) {
     app.server.closeAllConnections();
     await new Promise(resolve => app.server.close(resolve));
   }
-  return { playback, state, api, relay, pageErrors, registryDiagnostic };
+  return { playback, state, documentStatus, api, relay, pageErrors, registryDiagnostic };
 }
 
 const adapter = createCastleAdapter({ enabled: () => true });
@@ -273,6 +279,7 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
   },
   players: Object.fromEntries(Object.entries(player).map(([kind, result]) => [kind, {
     playback: result.playback,
+    documentStatus: result.documentStatus,
     state: result.state,
     playbackApi: result.api,
     relayStatuses: result.relay.map(row => row.status),
