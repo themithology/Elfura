@@ -267,9 +267,26 @@ for (const canary of CANARIES) {
   });
   await sleep(350);
 }
-const playerMovie = await probePlayer('movie/550');
-const playerTv = await probePlayer('tv/1399/1/1');
+const playbackRounds = [];
+for (let round = 1; round <= 3; round++) {
+  const movie = await probePlayer('movie/550');
+  const tv = await probePlayer('tv/1399/1/1');
+  playbackRounds.push({ movie, tv });
+  if (round < 3) await sleep(15_000);
+}
+const playerMovie = playbackRounds[0].movie;
+const playerTv = playbackRounds[0].tv;
 const player = { movie: playerMovie, tv: playerTv };
+const roundEvidence = playbackRounds.map(({ movie, tv }, index) => ({
+  round: index + 1,
+  moviePlayed: movie.playback,
+  movieSource: movie.state?.currentSourceId ?? null,
+  tvPlayed: tv.playback,
+  tvSource: tv.state?.currentSourceId ?? null,
+  tvSeconds: Number((tv.state?.currentTime ?? 0).toFixed(2)),
+  movieRelay200: movie.relay.some(row => row.status === 200),
+  tvRelay200: tv.relay.some(row => row.status === 200),
+}));
 const summary = {
   canaryCount: results.length,
   candidates: results.reduce((sum, row) => sum + row.candidateCount, 0),
@@ -278,6 +295,7 @@ const summary = {
   distinctClaimedLanguageCodes: [...new Set(results.flatMap(row => row.claimedLanguageCodes))].sort(),
   distinctMeasuredManifestLanguages: [...new Set(results.flatMap(row => row.inspections.flatMap(item => item.languages || [])))].sort(),
   player,
+  playerRounds: roundEvidence,
   results,
 };
 if (process.env.SOURCE8_REPORT_PATH) {
@@ -304,22 +322,33 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
     claimedLanguageCodes: summary.distinctClaimedLanguageCodes,
     measuredManifestLanguages: summary.distinctMeasuredManifestLanguages,
   },
-  players: Object.fromEntries(Object.entries(player).map(([kind, result]) => [kind, {
-    playback: result.playback,
-    documentStatus: result.documentStatus,
-    state: { currentSourceId: result.state?.currentSourceId, candidateCount: result.state?.candidateCount, currentTime: result.state?.currentTime },
-    playbackApi: result.api.filter(row => row.path === '/api/v1/playback').map(row => ({ path: row.path, status: row.status, queryKeys: row.queryKeys, responseHint: row.responseHint, sourceIds: row.sourceIds })),
-    relayStatuses: result.relay.map(row => row.status),
-    pageErrorCount: result.pageErrors.length,
-    registryDiagnostic: result.registryDiagnostic,
-    serverDiagnostics: result.serverDiagnostics,
-  }])),  
+    players: {
+      movie: {
+        playback: playerMovie.playback,
+        documentStatus: playerMovie.documentStatus,
+        state: { currentSourceId: playerMovie.state?.currentSourceId, candidateCount: playerMovie.state?.candidateCount, currentTime: playerMovie.state?.currentTime },
+        relayStatuses: playerMovie.relay.map(row => row.status),
+        pageErrorCount: playerMovie.pageErrors.length,
+      },
+      tv: {
+        playback: playerTv.playback,
+        documentStatus: playerTv.documentStatus,
+        state: { currentSourceId: playerTv.state?.currentSourceId, candidateCount: playerTv.state?.candidateCount, currentTime: playerTv.state?.currentTime },
+        playbackApi: playerTv.api.filter(row => row.path === '/api/v1/playback').map(row => ({ status: row.status, responseHint: row.responseHint })),
+        relayStatuses: playerTv.relay.map(row => row.status),
+        pageErrorCount: playerTv.pageErrors.length,
+        registryDiagnostic: playerTv.registryDiagnostic,
+      },
+      rounds: roundEvidence,
+    },
 })}`);
 const movieLanguageChoices = playerMovie.state?.reportedLanguages?.length || 0;
 if (summary.candidates === 0 || summary.manifests === 0 || summary.segmentBytes === 0 ||
-    !playerMovie.playback || playerMovie.state?.currentSourceId !== 'source-8' ||
-    movieLanguageChoices < 2 || !playerMovie.relay.some(row => row.status >= 200 && row.status < 300) ||
-    !playerTv.playback || playerTv.state?.currentSourceId !== 'source-8' ||
-    !playerTv.relay.some(row => row.status >= 200 && row.status < 300)) {
+    !playbackRounds.every(({ movie, tv }) =>
+      movie.playback && movie.state?.currentSourceId === 'source-8' &&
+      movie.relay.some(row => row.status >= 200 && row.status < 300) &&
+      tv.playback && tv.state?.currentSourceId === 'source-8' &&
+      tv.relay.some(row => row.status >= 200 && row.status < 300)) ||
+    movieLanguageChoices < 2) {
   process.exitCode = 1;
 }

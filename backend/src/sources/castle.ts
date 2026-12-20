@@ -37,6 +37,7 @@ interface CastleMeta {
 }
 interface CastleRequestState {
   requests: number;
+  apiErrors: string[];
 }
 
 function note(query: SourceQuery, started: number, status: string, count = 0, detail = 'tmdb-title-exact-match'): void {
@@ -211,6 +212,7 @@ async function searchCastle(
     packageName: PACKAGE, page: '1', size: String(MAX_SEARCH_ROWS),
   });
   const payload = await requestJson(url, { method: 'GET' }, fetchImpl, signal, state, securityKey) as Record<string, unknown>;
+  if (rememberApiError(state, payload)) throw new Error('api-rejected');
   const data = payload && typeof payload.data === 'object' ? payload.data as Record<string, unknown> : payload;
   const rows = Array.isArray(data?.rows) ? data.rows : [];
   return rows.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object').slice(0, MAX_SEARCH_ROWS);
@@ -235,6 +237,38 @@ async function getDetails(
   return payload && typeof payload.data === 'object' ? payload.data as Record<string, unknown> : payload;
 }
 
+async function getDetailsWithRetry(
+  movieId: string,
+  securityKey: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+  state: CastleRequestState,
+): Promise<Record<string, unknown>> {
+  let details = await getDetails(movieId, securityKey, fetchImpl, signal, state);
+  if (Number(details.code) >= 500 && state.requests < MAX_REQUESTS && !signal.aborted) {
+    await new Promise<void>(resolve => setTimeout(resolve, 120));
+    if (!signal.aborted) details = await getDetails(movieId, securityKey, fetchImpl, signal, state);
+  }
+  return details;
+}
+
+function detailsApiError(details: Record<string, unknown>): string | null {
+  if (details.code === undefined || Number(details.code) === 200 || typeof details.msg !== 'string') return null;
+  const code = Number(details.code);
+  const safeCode = Number.isSafeInteger(code) ? String(code) : 'unknown';
+  const message = cleanString(details.msg, 128).toLowerCase();
+  const messageClass = /not found|no data|empty/.test(message) ? 'not-found'
+    : /key|sign|auth|token/.test(message) ? 'auth'
+      : /param|invalid|illegal/.test(message) ? 'invalid-request' : 'other';
+  return `provider-code=${safeCode};message-class=${messageClass}`;
+}
+
+function rememberApiError(state: CastleRequestState, payload: Record<string, unknown>): string | null {
+  const detail = detailsApiError(payload);
+  if (detail) state.apiErrors.push(detail);
+  return detail;
+}
+
 async function getVideo(
   movieId: string,
   episodeId: string,
@@ -257,6 +291,7 @@ async function getVideo(
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }, fetchImpl, signal, state);
   const payload = decryptJson(text, securityKey) as Record<string, unknown>;
+  if (rememberApiError(state, payload)) throw new Error('api-rejected');
   return payload && typeof payload.data === 'object' ? payload.data as Record<string, unknown> : payload;
 }
 
@@ -352,7 +387,7 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
       if (!valid) { note(query, started, 'invalid-query'); return empty; }
       const signal = query.signal ?? new AbortController().signal;
       if (signal.aborted) { note(query, started, 'aborted'); return empty; }
-      const state: CastleRequestState = { requests: 0 };
+      const state: CastleRequestState = { requests: 0, apiErrors: [] };
       try {
         let fallback: Awaited<ReturnType<NonNullable<SourceQuery['resolveMetaFallback']>>> | null = null;
         try { fallback = query.resolveMetaFallback ? await query.resolveMetaFallback() : null; } catch { /* metadata may already be in query */ }
@@ -374,22 +409,10 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
         let seasonRowsCount = 0;
         let seasonNumberSample = 'none';
         let detailKeySample = '';
-        let details = await getDetails(matchedId, securityKey, fetchImpl, signal, state);
-        if (Number(details.code) >= 500 && state.requests < MAX_REQUESTS && !signal.aborted) {
-          await new Promise<void>(resolve => setTimeout(resolve, 120));
-          details = await getDetails(matchedId, securityKey, fetchImpl, signal, state);
-        }
+        let details = await getDetailsWithRetry(matchedId, securityKey, fetchImpl, signal, state);
         detailKeySample = Object.keys(details).filter(key => /^[a-zA-Z0-9_]{1,32}$/.test(key)).slice(0, 12).join(',') || 'none';
-        if (details.code !== undefined && Number(details.code) !== 200 && typeof details.msg === 'string') {
-          const code = Number(details.code);
-          const safeCode = Number.isSafeInteger(code) ? String(code) : 'unknown';
-          const message = cleanString(details.msg, 128).toLowerCase();
-          const messageClass = /not found|no data|empty/.test(message) ? 'not-found'
-            : /key|sign|auth|token/.test(message) ? 'auth'
-              : /param|invalid|illegal/.test(message) ? 'invalid-request' : 'other';
-          note(query, started, 'api-rejected', 0, `details-code=${safeCode};message-class=${messageClass}`);
-          return empty;
-        }
+        const initialDetailsError = rememberApiError(state, details);
+        if (initialDetailsError) { note(query, started, 'api-rejected', 0, initialDetailsError); return empty; }
         if (query.type === 'tv') {
           const seasons = Array.isArray(details.seasons) ? details.seasons as Array<Record<string, unknown>> : [];
           seasonRowsCount = seasons.length;
@@ -404,8 +427,10 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
           selectedSeasonHasContentId = Boolean(seasonId);
           if (seasonId && seasonId !== matchedId) {
             contentIdForEpisode = seasonId;
-            details = await getDetails(seasonId, securityKey, fetchImpl, signal, state);
+            details = await getDetailsWithRetry(seasonId, securityKey, fetchImpl, signal, state);
             detailKeySample = Object.keys(details).filter(key => /^[a-zA-Z0-9_]{1,32}$/.test(key)).slice(0, 12).join(',') || 'none';
+            const seasonDetailsError = rememberApiError(state, details);
+            if (seasonDetailsError) { note(query, started, 'api-rejected', 0, seasonDetailsError); return empty; }
           }
         }
         const episodes = Array.isArray(details.episodes) ? details.episodes as Array<Record<string, unknown>> : [];
@@ -479,12 +504,16 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
           if (candidates.length >= MAX_CANDIDATES) break;
         }
         if (query.signal?.aborted) { note(query, started, 'aborted'); return empty; }
-        note(query, started, candidates.length ? 'candidates' : state.requests >= MAX_REQUESTS ? 'request-cap' : 'no-playable-hls', candidates.length);
+        const resultStatus = candidates.length ? 'candidates'
+          : state.apiErrors.length ? 'api-rejected'
+            : state.requests >= MAX_REQUESTS ? 'request-cap' : 'no-playable-hls';
+        note(query, started, resultStatus, candidates.length,
+          candidates.length ? 'tmdb-title-exact-match' : state.apiErrors.at(-1) ?? 'tmdb-title-exact-match');
         return { candidates, metaHint: { title: metadata.title, ...(metadata.year ? { year: metadata.year } : {}) } };
       } catch (error) {
         const status = signal.aborted ? 'aborted' : error instanceof Error && /^http-\d+$/.test(error.message)
           ? error.message : error instanceof Error ? error.message.slice(0, 64) : 'provider-error';
-        note(query, started, status);
+        note(query, started, status, 0, state.apiErrors.at(-1) ?? 'tmdb-title-exact-match');
         return empty;
       }
     },
