@@ -6,6 +6,7 @@ import { createBackendServer } from '../../dist/backend/index.js';
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { publicUpstreamFetchWithRedirects } from '../../dist/backend/restricted-fetch.js';
 import { createCastleAdapter } from '../../dist/backend/sources/castle.js';
+import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
@@ -73,6 +74,8 @@ async function inspectCandidate(candidate) {
   let audioRenditions = 0;
   let manifestCount = 0;
   let segmentBytes = 0;
+  const playlistDurationsSec = [];
+  let completePlaylist = false;
   for (let depth = 0; depth < 3; depth++) {
     const response = await publicUpstreamFetchWithRedirects(url, {
       method: 'GET', headers, signal: AbortSignal.timeout(9000),
@@ -85,6 +88,12 @@ async function inspectCandidate(candidate) {
       break;
     }
     manifestCount++;
+    const playlistDuration = text.split(/\r?\n/).reduce((sum, line) => {
+      const match = /^#EXTINF:([0-9]+(?:\.[0-9]+)?)/i.exec(line.trim());
+      return sum + (match ? Number(match[1]) : 0);
+    }, 0);
+    if (playlistDuration > 0) playlistDurationsSec.push(Math.round(playlistDuration));
+    if (/^#EXT-X-ENDLIST\s*$/im.test(text)) completePlaylist = true;
     const evidence = audioEvidence(text);
     audioRenditions = Math.max(audioRenditions, evidence.renditions);
     for (const lang of evidence.languages) languages.add(lang);
@@ -101,7 +110,7 @@ async function inspectCandidate(candidate) {
       break;
     }
   }
-  return { manifestCount, audioRenditions, languages: [...languages].sort(), segmentBytes };
+  return { manifestCount, audioRenditions, languages: [...languages].sort(), segmentBytes, playlistDurationsSec, completePlaylist };
 }
 
 async function probePlayer(mediaPath) {
@@ -128,7 +137,9 @@ async function probePlayer(mediaPath) {
     try {
       const diagnostics = await app.registry.diagnosePlayback({ type: 'tv', tmdbId: '1399', season: 1, episode: 1 });
       const castle = diagnostics.adapters.find(adapter => adapter.id === 'source-8');
+      const episodeMeta = await fetchTmdbMetadata(config.tmdb, { type: 'tv', tmdbId: '1399', season: 1, episode: 1 });
       registryDiagnostic = castle ? {
+        expectedRuntimeMin: episodeMeta.runtime ?? null,
         raw: castle.raw,
         retained: castle.retained,
         manifestReachable: castle.manifestReachable,
@@ -278,6 +289,10 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
       claimedLanguageCodes: row.claimedLanguageCodes,
       manifests: row.inspections.reduce((count, item) => count + (item.manifestCount || 0), 0),
       sampledSegmentBytes: row.inspections.reduce((count, item) => count + (item.segmentBytes || 0), 0),
+      ...(row.tmdbId === '1399' ? {
+        playlistDurationsSec: [...new Set(row.inspections.flatMap(item => item.playlistDurationsSec || []))].sort((a, b) => a - b),
+        completePlaylists: row.inspections.filter(item => item.completePlaylist).length,
+      } : {}),
       measuredManifestLanguages: [...new Set(row.inspections.flatMap(item => item.languages || []))].sort(),
       diagnosticStatus: row.diagnosticStatus,
     })),
