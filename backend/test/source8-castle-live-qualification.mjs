@@ -117,6 +117,13 @@ async function probePlayer(mediaPath) {
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   let registryDiagnostic = null;
+  const serverDiagnostics = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => {
+    const line = args.map(String).join(' ');
+    if (/\[elfura-resolve\].*(?:NO STREAMS|runtime mismatch)/.test(line) && serverDiagnostics.length < 4) serverDiagnostics.push(line.slice(0, 240));
+    originalWarn(...args);
+  };
   if (mediaPath.startsWith('tv/')) {
     try {
       const diagnostics = await app.registry.diagnosePlayback({ type: 'tv', tmdbId: '1399', season: 1, episode: 1 });
@@ -210,11 +217,12 @@ async function probePlayer(mediaPath) {
   } catch (error) {
     state = { failure: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'browser-error' };
   } finally {
+    console.warn = originalWarn;
     await browser?.close().catch(() => {});
     app.server.closeAllConnections();
     await new Promise(resolve => app.server.close(resolve));
   }
-  return { playback, state, documentStatus, api, relay, pageErrors, registryDiagnostic };
+  return { playback, state, documentStatus, api, relay, pageErrors, registryDiagnostic, serverDiagnostics };
 }
 
 const adapter = createCastleAdapter({ enabled: () => true });
@@ -271,6 +279,7 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
       manifests: row.inspections.reduce((count, item) => count + (item.manifestCount || 0), 0),
       sampledSegmentBytes: row.inspections.reduce((count, item) => count + (item.segmentBytes || 0), 0),
       measuredManifestLanguages: [...new Set(row.inspections.flatMap(item => item.languages || []))].sort(),
+      diagnosticStatus: row.diagnosticStatus,
     })),
     totalCandidates: summary.candidates,
     totalManifests: summary.manifests,
@@ -286,7 +295,8 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
     relayStatuses: result.relay.map(row => row.status),
     pageErrorCount: result.pageErrors.length,
     registryDiagnostic: result.registryDiagnostic,
-  }])), 
+    serverDiagnostics: result.serverDiagnostics,
+  }])),  
 })}`);
 const movieLanguageChoices = playerMovie.state?.reportedLanguages?.length || 0;
 if (summary.candidates === 0 || summary.manifests === 0 || summary.segmentBytes === 0 ||
