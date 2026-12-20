@@ -116,6 +116,7 @@ async function probePlayer(mediaPath) {
   const app = createBackendServer({ ...config, isProd: false, requireToken: false, resolveTimeoutMs: 30_000 });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
+  let registryDiagnostic = null;
   if (mediaPath.startsWith('tv/')) {
     try {
       const diagnostics = await app.registry.diagnosePlayback({ type: 'tv', tmdbId: '1399', season: 1, episode: 1 });
@@ -136,7 +137,6 @@ async function probePlayer(mediaPath) {
   const relay = [];
   const api = [];
   const pageErrors = [];
-  let registryDiagnostic = null;
   let browser;
   let state = null;
   let playback = false;
