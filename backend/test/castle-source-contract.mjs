@@ -116,6 +116,36 @@ assert.equal(tvResult.candidates.length, 1);
 assert.equal(tvResult.candidates[0].claimedAudioLang, 'ml');
 assert.equal(tvRequests.filter(request => request.url.pathname === '/film-api/v1.9.9/movie').length, 2);
 
+let transientDetailRequests = 0;
+const transientDetails = createCastleAdapter({
+  enabled: () => true,
+  fetchImpl: async (input, init = {}) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v0.1/system/getSecurityKey/1') return Response.json({ code: 200, data: KEY_B64 });
+    if (url.pathname === '/film-api/v1.1.0/movie/searchByKeyword') {
+      return new Response(encryptedJson({ data: { rows: [
+        { id: 'one-piece', title: 'One Piece', year: 1999, mediaType: 'tv' },
+      ] } }), { status: 200 });
+    }
+    if (url.pathname === '/film-api/v1.9.9/movie') {
+      transientDetailRequests++;
+      if (transientDetailRequests === 1) return new Response(encryptedJson({ code: 500, msg: 'temporary failure' }), { status: 200 });
+      return new Response(encryptedJson({ data: { episodes: [
+        { id: 'one-piece-s1e1', number: 1, tracks: [
+          { languageId: 'en-id', languageName: 'English', existIndividualVideo: true },
+        ] },
+      ] } }), { status: 200 });
+    }
+    if (url.pathname === '/film-api/v2.0.1/movie/getVideo2') {
+      return new Response(encryptedJson({ data: { videoUrl: hls('one-piece-s1e1') } }), { status: 200 });
+    }
+    throw new Error(`unexpected Castle transient retry request ${url.pathname}`);
+  },
+});
+const transientResult = await transientDetails.resolve({ type: 'tv', tmdbId: '37854', title: 'One Piece', year: '1999', season: 1, episode: 1 });
+assert.equal(transientDetailRequests, 2, 'a transient Castle detail API error is retried once');
+assert.equal(transientResult.candidates.length, 1, 'the successful retry may resolve its episode');
+
 const rejectedDetailsDiag = [];
 const rejectedDetails = createCastleAdapter({
   enabled: () => true,

@@ -375,6 +375,10 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
         let seasonNumberSample = 'none';
         let detailKeySample = '';
         let details = await getDetails(matchedId, securityKey, fetchImpl, signal, state);
+        if (Number(details.code) >= 500 && state.requests < MAX_REQUESTS && !signal.aborted) {
+          await new Promise<void>(resolve => setTimeout(resolve, 120));
+          details = await getDetails(matchedId, securityKey, fetchImpl, signal, state);
+        }
         detailKeySample = Object.keys(details).filter(key => /^[a-zA-Z0-9_]{1,32}$/.test(key)).slice(0, 12).join(',') || 'none';
         if (details.code !== undefined && Number(details.code) !== 200 && typeof details.msg === 'string') {
           const code = Number(details.code);
