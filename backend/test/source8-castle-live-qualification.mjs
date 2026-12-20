@@ -116,9 +116,27 @@ async function probePlayer(mediaPath) {
   const app = createBackendServer({ ...config, isProd: false, requireToken: false, resolveTimeoutMs: 30_000 });
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
+  if (mediaPath.startsWith('tv/')) {
+    try {
+      const diagnostics = await app.registry.diagnosePlayback({ type: 'tv', tmdbId: '1399', season: 1, episode: 1 });
+      const castle = diagnostics.adapters.find(adapter => adapter.id === 'source-8');
+      registryDiagnostic = castle ? {
+        raw: castle.raw,
+        retained: castle.retained,
+        manifestReachable: castle.manifestReachable,
+        types: castle.types,
+        error: castle.error,
+        claimedLanguages: [...new Set((castle.options || []).map(option => option.claimedAudio).filter(Boolean))].sort(),
+        manifestStatuses: [...new Set((castle.options || []).map(option => option.manifestStatus).filter(Boolean))].sort(),
+      } : { missingAdapter: true };
+    } catch (error) {
+      registryDiagnostic = { error: error instanceof Error ? error.name : 'diagnostic-error' };
+    }
+  }
   const relay = [];
   const api = [];
   const pageErrors = [];
+  let registryDiagnostic = null;
   let browser;
   let state = null;
   let playback = false;
@@ -189,7 +207,7 @@ async function probePlayer(mediaPath) {
     app.server.closeAllConnections();
     await new Promise(resolve => app.server.close(resolve));
   }
-  return { playback, state, api, relay, pageErrors, baseUrl: undefined };
+  return { playback, state, api, relay, pageErrors, registryDiagnostic };
 }
 
 const adapter = createCastleAdapter({ enabled: () => true });
@@ -259,7 +277,8 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
     playbackApi: result.api,
     relayStatuses: result.relay.map(row => row.status),
     pageErrorCount: result.pageErrors.length,
-  }])),
+    registryDiagnostic: result.registryDiagnostic,
+  }])), 
 })}`);
 const movieLanguageChoices = playerMovie.state?.reportedLanguages?.length || 0;
 if (summary.candidates === 0 || summary.manifests === 0 || summary.segmentBytes === 0 ||
