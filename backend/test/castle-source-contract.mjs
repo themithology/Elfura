@@ -116,6 +116,30 @@ assert.equal(tvResult.candidates.length, 1);
 assert.equal(tvResult.candidates[0].claimedAudioLang, 'ml');
 assert.equal(tvRequests.filter(request => request.url.pathname === '/film-api/v1.9.9/movie').length, 2);
 
+const rejectedDetailsDiag = [];
+const rejectedDetails = createCastleAdapter({
+  enabled: () => true,
+  fetchImpl: async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v0.1/system/getSecurityKey/1') return Response.json({ code: 200, data: KEY_B64 });
+    if (url.pathname === '/film-api/v1.1.0/movie/searchByKeyword') {
+      return new Response(encryptedJson({ data: { rows: [
+        { id: 'one-piece', title: 'One Piece', year: 1999, mediaType: 'tv' },
+      ] } }), { status: 200 });
+    }
+    if (url.pathname === '/film-api/v1.9.9/movie') {
+      return new Response(encryptedJson({ code: 404, msg: 'not found' }), { status: 200 });
+    }
+    throw new Error(`unexpected Castle rejection request ${url.pathname}`);
+  },
+});
+const rejectedResult = await rejectedDetails.resolve({
+  type: 'tv', tmdbId: '37854', title: 'One Piece', year: '1999', season: 1, episode: 1, diag: rejectedDetailsDiag,
+});
+assert.equal(rejectedResult.candidates.length, 0);
+assert.equal(rejectedDetailsDiag.at(-1).status, 'api-rejected', 'provider detail errors are not mislabeled as missing episodes');
+assert.equal(rejectedDetailsDiag.at(-1).detail, 'details-code=404;message-class=not-found');
+
 const noMatch = createCastleAdapter({
   enabled: () => true,
   fetchImpl: async (input) => {

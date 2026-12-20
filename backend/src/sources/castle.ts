@@ -376,6 +376,16 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
         let detailKeySample = '';
         let details = await getDetails(matchedId, securityKey, fetchImpl, signal, state);
         detailKeySample = Object.keys(details).filter(key => /^[a-zA-Z0-9_]{1,32}$/.test(key)).slice(0, 12).join(',') || 'none';
+        if (details.code !== undefined && Number(details.code) !== 200 && typeof details.msg === 'string') {
+          const code = Number(details.code);
+          const safeCode = Number.isSafeInteger(code) ? String(code) : 'unknown';
+          const message = cleanString(details.msg, 128).toLowerCase();
+          const messageClass = /not found|no data|empty/.test(message) ? 'not-found'
+            : /key|sign|auth|token/.test(message) ? 'auth'
+              : /param|invalid|illegal/.test(message) ? 'invalid-request' : 'other';
+          note(query, started, 'api-rejected', 0, `details-code=${safeCode};message-class=${messageClass}`);
+          return empty;
+        }
         if (query.type === 'tv') {
           const seasons = Array.isArray(details.seasons) ? details.seasons as Array<Record<string, unknown>> : [];
           seasonRowsCount = seasons.length;

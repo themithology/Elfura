@@ -26,7 +26,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Build the local production adapter
-        run: npm ci --no-audit --no-fund && npm run build:embed && npm run build:backend && node backend/test/duration-guard.mjs
+        run: npm ci --no-audit --no-fund && npm run build:embed && npm run build:backend && node backend/test/duration-guard.mjs && node backend/test/castle-source-contract.mjs
       - name: Probe fixed TMDB movie and TV canaries through Castle and inspect HLS evidence
         env:
           SOURCE8_REPORT_PATH: ${{ runner.temp }}/castle-source8-${{ github.run_id }}.json
