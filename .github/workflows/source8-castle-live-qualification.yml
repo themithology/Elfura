@@ -1,21 +1,9 @@
-name: Source 8 Castle local adapter live probe
+name: Source 8 Castle live playback qualification
 
 # Exercise Elfura's independently implemented Source 8 adapter from a clean
 # GitHub-hosted runner. This is an availability/manifest-byte probe, not
 # multilingual qualification: only measured HLS language metadata counts.
 on:
-  push:
-    paths:
-      - '.github/workflows/source8-castle-live-qualification.yml'
-      - 'backend/src/sources/castle.ts'
-      - 'backend/test/castle-source-contract.mjs'
-      - 'backend/test/source8-castle-live-qualification.mjs'
-      - 'backend/src/sources/index.ts'
-      - 'backend/src/restricted-fetch.ts'
-      - 'backend/src/security.ts'
-      - 'backend/src/sources/types.ts'
-      - 'package.json'
-      - 'package-lock.json'
   workflow_dispatch:
 
 permissions:
@@ -38,7 +26,7 @@ jobs:
           node-version: 22
           cache: npm
       - name: Build the local production adapter
-        run: npm ci --no-audit --no-fund && npm run build:backend
+        run: npm ci --no-audit --no-fund && npm run build:embed && npm run build:backend
       - name: Probe fixed TMDB movie and TV canaries through Castle and inspect HLS evidence
         env:
           SOURCE8_REPORT_PATH: ${{ runner.temp }}/castle-source8-${{ github.run_id }}.json

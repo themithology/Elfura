@@ -1,9 +1,13 @@
-// GitHub Actions live probe for the local Castle adapter. Emits only canary IDs,
-// counts, language codes, and sanitized status; never writes provider URLs,
-// headers, payloads, or security-key material into logs/artifacts.
+// GitHub Actions live probe for the local Castle adapter and the complete
+// production path (registry -> manifest verification -> sealed relay -> player).
+// Emits only canary IDs, counts, language codes, and sanitized HTTP status data.
 import { writeFile } from 'node:fs/promises';
+import { createBackendServer } from '../../dist/backend/index.js';
+import { loadBackendConfig } from '../../dist/backend/config.js';
 import { publicUpstreamFetchWithRedirects } from '../../dist/backend/restricted-fetch.js';
 import { createCastleAdapter } from '../../dist/backend/sources/castle.js';
+import { chromium } from 'playwright-core';
+import chromiumBinary from '@sparticuz/chromium';
 
 const CANARIES = [
   { type: 'movie', tmdbId: '550', title: 'Fight Club', year: '1999' },
@@ -100,6 +104,94 @@ async function inspectCandidate(candidate) {
   return { manifestCount, audioRenditions, languages: [...languages].sort(), segmentBytes };
 }
 
+async function probePlayer() {
+  for (const key of [
+    'ELFURA_CITADEL_ENABLED', 'ELFURA_MULTIMOVIES_ENABLED', 'ELFURA_NXSHA_ENABLED',
+    'ELFURA_VIDLY_ENABLED', 'ELFURA_ANIMESALT_ENABLED', 'ELFURA_PROVIDER_POOL_ENABLED',
+    'ELFURA_ANIXO_ENABLED',
+  ]) process.env[key] = '0';
+  process.env.ELFURA_CASTLE_ENABLED = '1';
+  process.env.OPENSUBTITLES_ENABLED = '0';
+  const config = loadBackendConfig({ ...process.env, ELFURA_SECRET: 'source8-live-probe-secret-2026' });
+  const app = createBackendServer({ ...config, isProd: false, requireToken: false, resolveTimeoutMs: 30_000 });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const relay = [];
+  const api = [];
+  const pageErrors = [];
+  let browser;
+  let state = null;
+  let playback = false;
+  try {
+    browser = await chromium.launch({
+      executablePath: await chromiumBinary.executablePath(),
+      args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
+    });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(15_000);
+    await page.route('**qz.eringosanfract.com/**', route => route.fulfill({
+      status: 200, contentType: 'application/javascript', body: '/* external ads stubbed for playback audit */',
+    }));
+    page.on('pageerror', error => { if (pageErrors.length < 12) pageErrors.push(error.name || 'page-error'); });
+    page.on('response', async response => {
+      let url;
+      try { url = new URL(response.url()); } catch { return; }
+      if (url.origin !== base) return;
+      const item = { status: response.status(), contentType: response.headers()['content-type'] || '' };
+      if (url.pathname === '/api/v1/playback' && api.length < 8) {
+        try {
+          const body = await response.json();
+          const options = Array.isArray(body.sources) ? body.sources : Array.isArray(body.options) ? body.options : [];
+          api.push({
+            status: item.status,
+            optionCount: options.length,
+            sourceIds: [...new Set(options.map(option => option.sourceId).filter(Boolean))],
+            reportedLanguages: [...new Set(options.flatMap(option => option.reportedAudioLangs || []).filter(Boolean))].sort(),
+            measuredLanguages: [...new Set(options.flatMap(option => option.availableAudioLangs || []).filter(Boolean))].sort(),
+            error: typeof body.reason === 'string' ? body.reason : undefined,
+          });
+        } catch { api.push({ ...item, body: 'unreadable' }); }
+      } else if (url.pathname === '/api/v1/stream' && relay.length < 30) {
+        relay.push(item);
+      }
+    });
+    await page.goto(`${base}/embed/movie/550?source=source-8&autoplay=1&muted=1`, {
+      waitUntil: 'domcontentloaded', timeout: 30_000,
+    });
+    try {
+      await page.waitForFunction(() => {
+        const video = window.__elfura?.player?.video;
+        return video && video.currentTime >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+      }, null, { timeout: 75_000 });
+      playback = true;
+    } catch { /* preserve state and network diagnostics below */ }
+    state = await page.evaluate(() => {
+      const player = window.__elfura?.player;
+      const video = player?.video;
+      const options = typeof player?.getSources === 'function' ? player.getSources() : [];
+      return {
+        currentSourceId: player?.currentSource?.sourceId || null,
+        currentTime: Number.isFinite(video?.currentTime) ? video.currentTime : 0,
+        width: video?.videoWidth || 0,
+        height: video?.videoHeight || 0,
+        readyState: video?.readyState || 0,
+        paused: video?.paused ?? true,
+        candidateCount: Array.isArray(options) ? options.length : 0,
+        sourceIds: [...new Set((Array.isArray(options) ? options : []).map(option => option?.sourceId).filter(Boolean))],
+        reportedLanguages: [...new Set((Array.isArray(options) ? options : []).flatMap(option => option?.reportedAudioLangs || []).filter(Boolean))].sort(),
+        measuredLanguages: [...new Set((Array.isArray(options) ? options : []).flatMap(option => option?.availableAudioLangs || []).filter(Boolean))].sort(),
+      };
+    }).catch(() => null);
+  } catch (error) {
+    state = { failure: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'browser-error' };
+  } finally {
+    await browser?.close().catch(() => {});
+    app.server.closeAllConnections();
+    await new Promise(resolve => app.server.close(resolve));
+  }
+  return { playback, state, api, relay, pageErrors, baseUrl: undefined };
+}
+
 const adapter = createCastleAdapter({ enabled: () => true });
 const results = [];
 for (const canary of CANARIES) {
@@ -130,22 +222,45 @@ for (const canary of CANARIES) {
   });
   await sleep(350);
 }
+const player = await probePlayer();
 const summary = {
   canaryCount: results.length,
   candidates: results.reduce((sum, row) => sum + row.candidateCount, 0),
   manifests: results.reduce((sum, row) => sum + row.inspections.reduce((n, item) => n + (item.manifestCount || 0), 0), 0),
   segmentBytes: results.reduce((sum, row) => sum + row.inspections.reduce((n, item) => n + (item.segmentBytes || 0), 0), 0),
+  distinctClaimedLanguageCodes: [...new Set(results.flatMap(row => row.claimedLanguageCodes))].sort(),
   distinctMeasuredManifestLanguages: [...new Set(results.flatMap(row => row.inspections.flatMap(item => item.languages || [])))].sort(),
+  player,
   results,
 };
 if (process.env.SOURCE8_REPORT_PATH) {
   await writeFile(process.env.SOURCE8_REPORT_PATH, JSON.stringify(summary, null, 2));
 }
-console.log(`::notice title=CastleLocalAdapterLive::${JSON.stringify({
-  canaries: summary.canaryCount,
-  candidates: summary.candidates,
-  manifests: summary.manifests,
-  segmentBytes: summary.segmentBytes,
-  measuredManifestLanguages: summary.distinctMeasuredManifestLanguages,
+console.log(`::notice title=CastleSource8Live::${JSON.stringify({
+  adapter: {
+    canaries: results.map(row => ({
+      tmdbId: row.tmdbId, type: row.type, candidates: row.candidateCount,
+      claimedLanguageCodes: row.claimedLanguageCodes,
+      manifests: row.inspections.reduce((count, item) => count + (item.manifestCount || 0), 0),
+      sampledSegmentBytes: row.inspections.reduce((count, item) => count + (item.segmentBytes || 0), 0),
+      measuredManifestLanguages: [...new Set(row.inspections.flatMap(item => item.languages || []))].sort(),
+    })),
+    totalCandidates: summary.candidates,
+    totalManifests: summary.manifests,
+    totalSampledSegmentBytes: summary.segmentBytes,
+    claimedLanguageCodes: summary.distinctClaimedLanguageCodes,
+    measuredManifestLanguages: summary.distinctMeasuredManifestLanguages,
+  },
+  player: {
+    playback: player.playback,
+    state: player.state,
+    playbackApi: player.api,
+    relayStatuses: player.relay.map(row => row.status),
+    pageErrorCount: player.pageErrors.length,
+  },
 })}`);
-if (summary.candidates === 0 || summary.manifests === 0 || summary.segmentBytes === 0) process.exitCode = 1;
+if (summary.candidates === 0 || summary.manifests === 0 || summary.segmentBytes === 0 ||
+    !player.playback || player.state?.currentSourceId !== 'source-8' ||
+    !(player.state?.reportedLanguages?.length || player.api.some(row => row.reportedLanguages?.length))) {
+  process.exitCode = 1;
+}

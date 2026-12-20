@@ -38,10 +38,9 @@ jobs:
         with:
           node-version: 22
       - name: Build the local Source 3 adapter for a same-canary baseline
-        run: npm ci --no-audit --no-fund && npm run build:backend
-      - name: Probe the production Castle adapter with bounded live requests
+        run: npm ci --no-audit --no-fund && npm run build:embed && npm run build:backend
+      - name: Test Castle through registry, relay, and browser; retain direct candidate probes
         id: castle-local
-        continue-on-error: true
         env:
           SOURCE8_REPORT_PATH: ${{ runner.temp }}/castle-local-${{ github.run_id }}.json
         run: node backend/test/source8-castle-live-qualification.mjs
