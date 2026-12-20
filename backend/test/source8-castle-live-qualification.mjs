@@ -129,6 +129,7 @@ async function probePlayer(mediaPath) {
         error: castle.error,
         claimedLanguages: [...new Set((castle.options || []).map(option => option.claimedAudio).filter(Boolean))].sort(),
         manifestStatuses: [...new Set((castle.options || []).map(option => option.manifestStatus).filter(Boolean))].sort(),
+        measuredDurationsSec: [...new Set((castle.options || []).map(option => option.probe?.durationSec).filter(value => Number.isFinite(value)))].sort((a, b) => a - b),
       } : { missingAdapter: true };
     } catch (error) {
       registryDiagnostic = { error: error instanceof Error ? error.name : 'diagnostic-error' };
