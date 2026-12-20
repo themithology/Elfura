@@ -280,8 +280,8 @@ console.log(`::notice title=CastleSource8Live::${JSON.stringify({
   players: Object.fromEntries(Object.entries(player).map(([kind, result]) => [kind, {
     playback: result.playback,
     documentStatus: result.documentStatus,
-    state: result.state,
-    playbackApi: result.api,
+    state: { currentSourceId: result.state?.currentSourceId, candidateCount: result.state?.candidateCount, currentTime: result.state?.currentTime },
+    playbackApi: result.api.filter(row => row.path === '/api/v1/playback').map(row => ({ path: row.path, status: row.status, queryKeys: row.queryKeys, responseHint: row.responseHint, sourceIds: row.sourceIds })),
     relayStatuses: result.relay.map(row => row.status),
     pageErrorCount: result.pageErrors.length,
     registryDiagnostic: result.registryDiagnostic,
