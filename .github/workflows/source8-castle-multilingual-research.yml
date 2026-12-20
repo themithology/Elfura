@@ -38,7 +38,7 @@ jobs:
         with:
           node-version: 22
       - name: Build the local Source 3 adapter for a same-canary baseline
-        run: npm ci --no-audit --no-fund && npm run build:embed && npm run build:backend
+        run: npm ci --no-audit --no-fund && npm run build:embed && npm run build:backend && node backend/test/duration-guard.mjs
       - name: Test Castle through registry, relay, and browser; retain direct candidate probes
         id: castle-local
         env:

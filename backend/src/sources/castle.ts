@@ -371,9 +371,18 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
         let contentIdForEpisode = matchedId;
         let selectedSeasonFound = false;
         let selectedSeasonHasContentId = false;
+        let seasonRowsCount = 0;
+        let seasonNumberSample = 'none';
+        let detailKeySample = '';
         let details = await getDetails(matchedId, securityKey, fetchImpl, signal, state);
+        detailKeySample = Object.keys(details).filter(key => /^[a-zA-Z0-9_]{1,32}$/.test(key)).slice(0, 12).join(',') || 'none';
         if (query.type === 'tv') {
           const seasons = Array.isArray(details.seasons) ? details.seasons as Array<Record<string, unknown>> : [];
+          seasonRowsCount = seasons.length;
+          seasonNumberSample = seasons.slice(0, 8)
+            .map(row => Number(row.number ?? row.seasonNumber))
+            .filter(value => Number.isSafeInteger(value) && value >= 0)
+            .join(',') || 'none';
           const seasonNumber = query.season ?? 1;
           const season = seasons.find(row => Number(row.number ?? row.seasonNumber) === seasonNumber);
           const seasonId = season ? cleanString(season.movieId, 128) || contentId(season) : '';
@@ -382,6 +391,7 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
           if (seasonId && seasonId !== matchedId) {
             contentIdForEpisode = seasonId;
             details = await getDetails(seasonId, securityKey, fetchImpl, signal, state);
+            detailKeySample = Object.keys(details).filter(key => /^[a-zA-Z0-9_]{1,32}$/.test(key)).slice(0, 12).join(',') || 'none';
           }
         }
         const episodes = Array.isArray(details.episodes) ? details.episodes as Array<Record<string, unknown>> : [];
@@ -396,7 +406,7 @@ export function createCastleAdapter(options: { fetchImpl?: typeof fetch; enabled
             .filter(value => Number.isSafeInteger(value) && value > 0)
             .join(',') || 'none';
           note(query, started, 'episode-not-found', 0,
-            `episode-rows=${episodes.length};season-match=${selectedSeasonFound ? 1 : 0};season-id=${selectedSeasonHasContentId ? 1 : 0};episode-numbers=${numberSample}`);
+            `episode-rows=${episodes.length};season-match=${selectedSeasonFound ? 1 : 0};season-id=${selectedSeasonHasContentId ? 1 : 0};season-rows=${seasonRowsCount};season-numbers=${seasonNumberSample};detail-keys=${detailKeySample};episode-numbers=${numberSample}`);
           return empty;
         }
         const tracks = Array.isArray(episode?.tracks) ? episode.tracks as Array<Record<string, unknown>> : [];
