@@ -1,0 +1,31 @@
+name: OpenSubtitles V3 bounded live rate probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - arena/5e75e6cf-elfura
+    paths:
+      - .github/workflows/opensubtitles-v3-bounded-rate-probe.yml
+      - backend/test/opensubtitles-v3-rate-probe.mjs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opensubtitles-v3-bounded-rate-probe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Send a capped 250-request, 60-second probe across 20 titles
+        run: node backend/test/opensubtitles-v3-rate-probe.mjs
