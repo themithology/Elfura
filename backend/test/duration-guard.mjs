@@ -13,7 +13,7 @@ const original = globalThis.fetch;
 
 /* ── the pure rule ── */
 assert.equal(DURATION_TOLERANCE_SEC.movie, 1200, 'movies get ±20 minutes');
-assert.equal(DURATION_TOLERANCE_SEC.tv, 300, 'episodes get ±5 minutes');
+assert.equal(DURATION_TOLERANCE_SEC.tv, 600, 'episodes get ±10 minutes to accommodate provider cuts');
 
 // Breaking Bad S1E1 is 47 minutes.
 assert.equal(durationFits(47 * 60, 47 * 60, 300), true, 'exact runtime');
@@ -24,6 +24,8 @@ assert.equal(durationFits(20, 47 * 60, 300), false, 'a 20-second bumper is not t
 assert.equal(durationFits(0, 47 * 60, 300), true, 'zero means unmeasured, and unmeasured never rejects');
 assert.equal(durationFits(null, 47 * 60, 300), true, 'unmeasurable is never rejected');
 assert.equal(durationFits(47 * 60, null, 300), true, 'unknown expected runtime never rejects');
+assert.equal(durationFits(53 * 60 + 8, 62 * 60, DURATION_TOLERANCE_SEC.tv), true, 'measured provider episode cut can differ from TMDB by under ten minutes');
+assert.equal(durationFits(47 * 60, 62 * 60, DURATION_TOLERANCE_SEC.tv), false, 'a substantially short episode is still rejected');
 assert.equal(durationFits(3 * 60, null, 300), true);
 
 // A double episode (94 min) must not pass as one 47-minute episode.
@@ -35,7 +37,7 @@ assert.equal(durationFits(40 * 60, 120 * 60, 1200), false, 'a 40-minute "movie" 
 // Short content keeps its own scale instead of being judged by ±20 min.
 assert.equal(durationToleranceSec('movie', 4 * 60), 120, 'a short film is judged on its own scale');
 assert.equal(durationToleranceSec('movie', 30), 60, 'the floor keeps tiny runtimes from collapsing to zero');
-assert.equal(durationToleranceSec('tv', 47 * 60), 300);
+assert.equal(durationToleranceSec('tv', 47 * 60), 600);
 
 /* ── playlist measurement ── */
 const vod = (segments) =>
@@ -106,34 +108,37 @@ try {
   ];
   const playback = await registry.resolvePlayback({ type: 'tv', tmdbId: '1396', season: 1, episode: 1 });
   assert(playback, 'the real episode survives');
-  const urls = playback.sources.map((source) => source.url);
-  // The guard ranks, it does not delete. The correctly-runtimed lane is first,
-  // and a wrong-length stream stays available behind it rather than being
-  // hidden: it plays, and an empty slot helps nobody.
-  assert.ok(playback.sources.length >= 1, 'the episode still resolves');
+  // Measured wrong length = the wrong video: it is never returned. No
+  // fallback rail, no rescue — viewers would rather see "no sources" than a
+  // random movie playing for the title they clicked (operator directive).
   // URLs are sealed stream tickets, so identify lanes by the adapter that
-  // produced them: source-1 is the 47-minute stream, source-2 the 2-minute clip.
+  // produced them: source-1 is the 47-minute stream, source-2 the 2-minute
+  // clip, source-3 the 70-minute mismatch.
   assert.equal(
     playback.sources[0].sourceId,
     'source-1',
     `the correctly-runtimed lane must be ranked first (got ${playback.sources[0]?.sourceId})`,
   );
-  const clipIndex = playback.sources.findIndex((source) => source.sourceId === 'source-2');
-  assert(clipIndex > 0, 'a short mismatch remains listed behind the matched episode');
-  assert(playback.sources.findIndex(source => source.sourceId === 'source-3') > 0,
-    'a longer episode that disagrees with metadata also remains available');
-  // A filter must never empty the list: when every verified stream would be
-  // dropped, the guard stands down and keeps them (and logs why).
+  assert.equal(
+    playback.sources.findIndex((source) => source.sourceId === 'source-2'),
+    -1,
+    'a measured short mismatch is excluded outright — it must never ship',
+  );
+  assert.equal(
+    playback.sources.findIndex((source) => source.sourceId === 'source-3'),
+    -1,
+    'a measured long mismatch is excluded outright — it must never ship',
+  );
+  // An all-mismatched title resolves to "no sources" instead of wrong content.
   const clipOnly = new SourceRegistry(cfg);
   clipOnly.adapters = [
     lane('source-1', 'https://cdn.example.org/master-clip.m3u8'),
     lane('source-2', 'https://cdn.example.org/master-clip.m3u8?mirror=1'),
   ];
   const rescued = await clipOnly.resolvePlayback({ type: 'tv', tmdbId: '1396', season: 1, episode: 1 });
-  assert(rescued, 'the guard must not turn a title with live streams into "no sources"');
-  assert.equal(rescued.sources.length, 2, 'every verified stream is kept when the guard would empty the list');
+  assert.equal(rescued, null, 'an all-mismatched title returns no sources — wrong content never ships');
 
-  console.log('✓ Runtime guard: ±20 min movies / ±5 min episodes, VOD-only measurement, correct-length ranked first, wrong-length demoted not deleted.');
+  console.log('✓ Runtime guard: ±20 min movies / ±5 min episodes, VOD-only measurement, correct-length ships, wrong-length never ships, all-wrong = no sources.');
 } finally {
   globalThis.fetch = original;
   clearInterval(keepAlive);

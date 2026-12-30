@@ -11,10 +11,13 @@ const siteReferer = 'https://nxsha.fixture/';
 const masterUrl = 'https://cdn.fixture/master.m3u8';
 const childUrl = 'https://cdn-variant.fixture/variant.m3u8';
 const segmentUrl = 'https://cdn-segment.fixture/segment.ts';
+const cssAsSegmentUrl = 'https://cdn-segment.fixture/player.css';
+const mislabeledTsSegmentUrl = 'https://cdn-segment.fixture/segment.js';
 const bareUrl = 'https://cdn.fixture/bare.m3u8';
 const unmarkedUrl = 'https://cdn.fixture/unmarked.m3u8';
 const mp4Url = 'https://cdn.fixture/uhd-2160.mp4';
 const transientMp4Url = 'https://cdn.fixture/transient-uhd-502.mp4';
+const transientManifestUrl = 'https://cdn.fixture/transient-manifest-502.m3u8';
 const mislabeledMatroskaUrl = 'https://cdn.fixture/claimed-mp4.mkv';
 const mislabeledWebmUrl = 'https://cdn.fixture/claimed-mp4.webm';
 const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=320x180\nhttps://cdn-variant.fixture/variant.m3u8\n';
@@ -71,6 +74,12 @@ globalThis.fetch = async (input, init = {}) => {
       headers: { 'content-type': 'application/json' },
     });
   }
+  if (url === transientManifestUrl) {
+    const attempts = calls.filter((call) => call.url === transientManifestUrl).length;
+    return attempts === 1
+      ? new Response('temporary edge failure', { status: 502 })
+      : new Response(master, { headers: { 'content-type': 'application/vnd.apple.mpegurl' } });
+  }
   if (url === mislabeledMatroskaUrl || url === mislabeledWebmUrl) {
     const media = url === mislabeledWebmUrl
       ? Buffer.concat([
@@ -87,6 +96,14 @@ globalThis.fetch = async (input, init = {}) => {
         'accept-ranges': 'bytes',
       },
     });
+  }
+  if (url === cssAsSegmentUrl) {
+    return new Response('body { color: red }', { headers: { 'content-type': 'text/css; charset=utf-8' } });
+  }
+  if (url === mislabeledTsSegmentUrl) {
+    const bytes = Buffer.alloc(188 * 3);
+    for (let offset = 0; offset < bytes.length; offset += 188) bytes[offset] = 0x47;
+    return new Response(bytes, { headers: { 'content-type': 'application/javascript' } });
   }
   if (url === segmentUrl) {
     const bytes = Buffer.alloc(188 * 3);
@@ -158,6 +175,29 @@ try {
   assert.equal(segmentResponse.status, 200);
   await segmentResponse.arrayBuffer();
   assert(calls.some((call) => call.url === segmentUrl && call.referer === siteReferer), 'the cross-origin media request keeps the working Referer');
+
+  const beforeTransientManifest = calls.filter((call) => call.url === transientManifestUrl).length;
+  const transientManifestTicket = sealStreamTicket(secret, { u: transientManifestUrl, k: 'm' });
+  const recoveredManifest = await get(transientManifestTicket);
+  assert.equal(recoveredManifest.status, 200,
+    'a transient HLS manifest 502 is retried and can recover before player failover');
+  assert.match(await recoveredManifest.text(), /^#EXTM3U/);
+  const manifestRetries = calls.filter((call) => call.url === transientManifestUrl).slice(beforeTransientManifest);
+  assert.equal(manifestRetries.length, 2, 'playlist retry is bounded to one retry before success');
+
+  const cssAsSegmentTicket = sealStreamTicket(secret, { u: cssAsSegmentUrl, k: 'a' });
+  const rejectedCssSegment = await get(cssAsSegmentTicket);
+  assert.equal(rejectedCssSegment.status, 502,
+    'a CSS player asset must not be returned as a successful HLS media fragment');
+  assert.equal((await rejectedCssSegment.json()).error, 'upstream returned non-media segment content');
+
+  const mislabeledTsTicket = sealStreamTicket(secret, { u: mislabeledTsSegmentUrl, k: 'a' });
+  const normalizedTsSegment = await get(mislabeledTsTicket);
+  assert.equal(normalizedTsSegment.status, 200,
+    'a valid transport stream must survive even when its upstream MIME says JavaScript');
+  assert.equal(normalizedTsSegment.headers.get('content-type'), 'video/mp2t',
+    'recognized transport bytes are normalized to the correct media MIME');
+  assert.equal((await normalizedTsSegment.arrayBuffer()).byteLength, 188 * 3);
 
   const beforeBareFetches = calls.filter((call) => call.url === bareUrl).length;
   const bareTicket = sealStreamTicket(secret, { u: bareUrl, k: 'm', rf: siteReferer });

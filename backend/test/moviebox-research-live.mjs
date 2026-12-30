@@ -76,7 +76,7 @@ const samples = [
   { type: 'movie', tmdbId: '27205', season: 0, episode: 0 }, // Inception
   { type: 'tv', tmdbId: '1399', season: 1, episode: 1 }, // Game of Thrones S1E1
 ];
-const expectedProductionSourceIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const expectedProductionSourceIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
 const report = {
   kind: 'moviebox-pre-integration-qualification',
   generatedAt: new Date().toISOString(),
@@ -1437,7 +1437,7 @@ async function runBrowserPlayback({ browser, base, option, meta, sample, caseKey
       viewport: { width: 1280, height: 720 },
       userAgent: USER_AGENT,
       acceptDownloads: false,
-    });
+    });await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
     page.setDefaultTimeout(BROWSER_TIMEOUT_MS);
     page.on('response', (response) => {
       try {
@@ -2205,7 +2205,8 @@ try {
     'ELFURA_NXSHA_ENABLED',
     'ELFURA_VIDLY_ENABLED',
     'ELFURA_ANIMESALT_ENABLED',
-    'ELFURA_VIDSYNC_R2_ENABLED',
+    'ELFURA_PROVIDER_POOL_ENABLED',
+    'ELFURA_ANIXO_ENABLED',
   ]) process.env[flag] = '0';
   process.env.ELFURA_RESOLVE_BUDGET_MS = '12000';
   process.env.ELFURA_RESOLVER_URL = '';

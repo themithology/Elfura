@@ -1,0 +1,34 @@
+name: Source ranking case study
+# Diagnoses "ranking picks bad sources / worst quality": dumps the player's
+# live source order, the chosen source, and the decoded-quality trajectory
+# (ABR bandwidth, level, real videoHeight over time) for representative titles.
+on:
+  workflow_dispatch:
+  push:
+    paths: [backend/test/source-ranking-case-study.mjs, .github/workflows/source-ranking-case-study.yml]
+permissions:
+  contents: read
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {type: movie, tmdb: '807'}        # Inception — heavy multi-source title
+          - {type: movie, tmdb: '693134'}     # real-startup matrix staple
+          - {type: tv, tmdb: '1396'}          # Breaking Bad s1e1
+          - {type: tv, tmdb: '95479'}         # One Piece — anime lanes, multi-audio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
+      - run: node backend/test/source-ranking-case-study.mjs
+        env:
+          TEST_TYPE: ${{ matrix.type }}
+          TEST_TMDB: ${{ matrix.tmdb }}

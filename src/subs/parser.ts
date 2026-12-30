@@ -358,9 +358,3 @@ export async function fetchSubtitleText(url: string, timeoutMs = 8000): Promise<
     clearTimeout(timer);
   }
 }
-
-/** Load and parse a remote subtitle file with a timeout. */
-export async function fetchCues(url: string, timeoutMs = 8000): Promise<{ cues: Cue[]; format: CueFormat; lang?: string }> {
-  const body = await fetchSubtitleText(url, timeoutMs);
-  return { ...parseCues(body, url) };
-}

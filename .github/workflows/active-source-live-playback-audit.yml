@@ -32,7 +32,7 @@ jobs:
       - name: Exercise all active sources through production resolution, relay, and player
         run: node backend/test/active-source-live-playback-audit.mjs
         env:
-          AUDIT_BASE_URL: https://embed.theogpiratebot.online
+          AUDIT_BASE_URL: https://embed.theogpiratebot.to
           AUDIT_HIGH_CONCURRENCY: '10'
           AUDIT_PLAYBACK_SECONDS: '6'
           AUDIT_PLAYER_TIMEOUT_MS: '20000'

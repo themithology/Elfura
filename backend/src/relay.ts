@@ -30,10 +30,11 @@ import {
   setCloudflareCache,
   verifyStreamTicketBinding,
 } from './security.js';
-import { restrictedFetchWithRedirects } from './restricted-fetch.js';
+import { fetchWithSafeUpstreamRedirects, restrictedFetchWithRedirects } from './restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './sources/lang.js';
 import { isImageContentType, isPng, sniffMediaBytes, unwrapPngTransportStream } from './sources/media-sniff.js';
 import { PolicyCache } from './memory-policy.js';
+import { rememberUnsupportedMediaContainer } from './sources/liveness.js';
 
 const DEFAULT_RELAY_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
@@ -1401,13 +1402,13 @@ export async function handleStreamRelay(
     };
     let upstreamRes = ticket.ro
       ? await restrictedFetchWithRedirects(ticket.u, upstreamInit, ticket.ro)
-      : await fetch(ticket.u, upstreamInit);
+      : await fetchWithSafeUpstreamRedirects(ticket.u, upstreamInit);
     const originalReferer = headerReferer(initialTicketHeaders);
     if (fallbackReferer && upstreamRes.status === 403 && originalReferer !== fallbackReferer) {
       await upstreamRes.body?.cancel().catch(() => {});
       const retryHeaders = withReferer(upstreamHeaders, fallbackReferer);
       const retryInit: RequestInit = { ...upstreamInit, headers: retryHeaders };
-      upstreamRes = await fetch(ticket.u, retryInit);
+      upstreamRes = await fetchWithSafeUpstreamRedirects(ticket.u, retryInit);
       if (upstreamRes.ok) {
         ticketHeaders = fallbackTicketHeaders;
         manifestCacheKey = fallbackManifestCacheKey || baseManifestCacheKey;
@@ -1416,6 +1417,25 @@ export async function handleStreamRelay(
           rememberAssetRefererFallback(assetFallbackKey, fallbackReferer, ticket.exp);
         }
       }
+    }
+
+    // CDN errors on both playlists and media are often short edge blips. Retry
+    // manifests on 408/425/429/5xx and media on 502/503/504, preserving the
+    // fast source-switch path for non-transient manifest failures. The bounded
+    // backoff adds at most 500ms. 403 handling
+    // remains the explicit Referer fallback above, never a generic retry.
+    const retryableTransient = (status: number) => ticket.k === 'm'
+      ? status === 502 || status === 503 || status === 504
+      : status === 408 || status === 425 || status === 429 || status >= 500;
+    for (let retry = 0; retry < 2 && retryableTransient(upstreamRes.status); retry++) {
+      if (upstreamInit.signal instanceof AbortSignal && upstreamInit.signal.aborted) break;
+      await upstreamRes.body?.cancel().catch(() => {});
+      await new Promise(resolve => setTimeout(resolve, retry === 0 ? 150 : 350));
+      if (upstreamInit.signal instanceof AbortSignal && upstreamInit.signal.aborted) break;
+      const retryInit: RequestInit = { ...upstreamInit, headers: ticketHeaders };
+      upstreamRes = ticket.ro
+        ? await restrictedFetchWithRedirects(ticket.u, retryInit, ticket.ro)
+        : await fetchWithSafeUpstreamRedirects(ticket.u, retryInit);
     }
 
     const finalUrl = upstreamRes.url || ticket.u;
@@ -1436,6 +1456,70 @@ export async function handleStreamRelay(
     }
 
     const ct = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+    // HLS providers occasionally return their player shell/static assets with
+    // HTTP 200 for a segment URL. Passing CSS, JavaScript, fonts, or JSON through
+    // as successful media strands hls.js in append/buffer-stall recovery. Make
+    // this a source-visible request failure so the player's bounded failover can
+    // move to a valid stream instead of appending non-media bytes indefinitely.
+    const nonMediaSegment = ticket.k === 'a' && (
+      ct.startsWith('text/css') || ct.startsWith('text/javascript') ||
+      ct.startsWith('application/javascript') || ct.startsWith('application/x-javascript') ||
+      ct.startsWith('application/json') || ct.startsWith('font/') ||
+      ct.startsWith('application/font-') || ct.startsWith('application/x-font-')
+    );
+    // Some upstreams mislabel valid MPEG-TS fragments as JavaScript. Inspect
+    // only a bounded prefix, then stream valid TS through with a normalized type;
+    // obvious static text/font payloads are rejected without buffering segments.
+    if (nonMediaSegment && req.method !== 'HEAD' && upstreamRes.body) {
+      const reader = upstreamRes.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      let done = false;
+      while (size < 564 && !done) {
+        const next = await reader.read();
+        done = next.done;
+        if (next.value) { chunks.push(next.value); size += next.value.length; }
+      }
+      const sample = Buffer.concat(chunks, size);
+      const htmlPrefix = /^\s*<(?:!doctype\s+html|html\b|head\b|body\b|script\b)/i.test(sample.toString('utf8').replace(/^\uFEFF/, ''));
+      let transport = false;
+      if (!htmlPrefix) for (let i = 0; i < 188 && i + 376 < sample.length; i++) {
+        if (sample[i] === 0x47 && sample[i + 188] === 0x47 && sample[i + 376] === 0x47) { transport = true; break; }
+      }
+      if (!transport) {
+        await reader.cancel().catch(() => {});
+        setResponseCache('no-store');
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'upstream returned non-media segment content' }));
+        return;
+      }
+      setResponseCache('segment');
+      const headers: Record<string, string> = { 'Content-Type': 'video/mp2t', 'X-Content-Type-Options': 'nosniff' };
+      for (const name of ['content-range', 'accept-ranges', 'etag', 'last-modified']) {
+        const value = upstreamRes.headers.get(name);
+        if (value) headers[name] = value;
+      }
+      res.writeHead(upstreamRes.status, headers);
+      const stream = Readable.from((async function* () {
+        try {
+          yield* chunks;
+          while (!done) {
+            const next = await reader.read();
+            done = next.done;
+            if (next.value) yield next.value;
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+      })());
+      await pipeline(stream, res);
+      return;
+    }
+    if (nonMediaSegment) {
+      await upstreamRes.body?.cancel().catch(() => {});
+      setResponseCache('no-store');
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'upstream returned non-media segment content' }));
+      return;
+    }
     const isBinaryMediaCt = ct.startsWith('video/') || ct.startsWith('audio/');
     const looksLikeHls =
       !isBinaryMediaCt &&
@@ -1693,6 +1777,10 @@ export async function handleStreamRelay(
       if (mediaKind === 'matroska' ||
           (declaredMatroska && mediaKind !== 'mp4' && mediaKind !== 'webm')) {
         await reader.cancel().catch(() => {});
+        // This is positive container evidence, not a transient liveness miss.
+        // Keep the candidate out of the resolver's next source list briefly so
+        // a mislabeled MKV does not keep reappearing as a playable MP4 option.
+        rememberUnsupportedMediaContainer(ticket.u, ticket.h, ticket.ro, fallbackReferer ?? undefined);
         setResponseCache('no-store');
         res.writeHead(415, {
           'Content-Type': 'application/json; charset=utf-8',

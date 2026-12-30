@@ -3,7 +3,7 @@
 import { appendFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
-const base = (process.env.AUDIT_BASE || 'https://embed.theogpiratebot.online').replace(/\/+$/, '');
+const base = (process.env.AUDIT_BASE || 'https://embed.theogpiratebot.to').replace(/\/+$/, '');
 const clean = (v) => String(v).replace(/[\r\n]+/g, ' ');
 const notice = (title, msg) => console.log(`::notice title=${clean(title)}::${clean(msg).slice(0, 900)}`);
 const errNote = (step, err) => console.log(`::error title=Probe::step=${clean(step)} ${clean(String(err?.name ?? 'Error'))}`);
@@ -33,7 +33,7 @@ try {
 
 let page;
 try {
-  page = await browser.newPage({ viewport: { width: 393, height: 873 }, isMobile: true, hasTouch: true, userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' });
+  page = await browser.newPage({ viewport: { width: 393, height: 873 }, isMobile: true, hasTouch: true, userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' });await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   await page.setDefaultTimeout(15000);
   notice('Probe', 'phase=newpage');
 } catch (e) {

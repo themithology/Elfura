@@ -1,0 +1,61 @@
+name: Pterodactyl release
+# The sandbox that builds the zip cannot reach uploads.github.com, so the
+# release + asset upload happen here instead: whenever the checked-in
+# deployment archive changes, publish (or refresh) the matching
+# pterodactyl-<sha> release with elfura-pterodactyl.zip attached. This is the
+# only way to get a stable /releases/download/ link for the archive.
+on:
+  push:
+    paths:
+      - 'elfura-pterodactyl.zip'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish release with the deployment zip
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse --short HEAD)"
+          TAG="pterodactyl-$SHA"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" elfura-pterodactyl.zip --clobber
+          else
+            gh release create "$TAG" elfura-pterodactyl.zip \
+              --title "Pterodactyl deployment ($SHA)" \
+              --latest \
+              --notes "Flat-root Pterodactyl deployment archive built from $SHA.
+
+          Includes justified late-source upgrades (healthy playback is no
+          longer cut over for marginally-ranked rows — only real gains:
+          higher ceiling, adaptive ladder, language match/breadth, sick lane,
+          leaving a 4K fallback), the post-switch stall watchdog
+          (source/language/quality switches that wedge after delivering bytes
+          now fail over within 25-45s instead of spinning forever), the
+          private-property meme
+          gate on /api/v1/stream (plain-text, word-for-word; production
+          refuses any stream request with no Sec-Fetch-Site), panel-only ad
+          policy with the static pop-under tag, resolver-test hardening,
+          dial-time DNS guard, proxy-header trust option, and the round-2
+          speedups.
+
+          Source-1 v2 multi-backend fan-out: the citadel lane now fans out
+          every backend from /api/providers (20+ live servers) behind the
+          legacy citadel-first ranking — corsflix-wrapped rows play as
+          measured (HLS/200), direct ngcloud rows accepted, mp4/embed still
+          rejected, discovery with static fallback, and a 900ms join bound so
+          resolve latency stays in check. Live before/after: Fight Club
+          2 to 22 candidates adding Hindi/Tamil/Telugu/Malayalam/Kannada
+          claims and a 1080p tier; multi-language source-1 coverage without
+          touching the player contract.
+
+          Bundles both @elfura/fast-relay native HLS bindings (linux-x64 gnu +
+          musl) with the pure-TS fallback always present. Smoke-tested: upgrade
+          preserves operator data, two-worker runtime starts, cluster strict
+          mode fails closed, no secrets inside."
+          fi

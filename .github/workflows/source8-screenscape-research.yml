@@ -1,0 +1,52 @@
+name: Source 8 candidate — ScreenScape live probe
+
+# Fresh, distinct upstream entry point (not a repeat of earlier candidates).
+# Research-only and pinned; four TMDB-ID canaries, no app secrets, public-HTTPS
+# allowlist, strict 100-request cap, and sanitized output only.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/source8-screenscape-research.yml'
+      - 'backend/test/source8-play4u-live-probe.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source8-screenscape-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Shreesh-o/nuvio-in
+          ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+          path: candidate/nuvio-in
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Load reviewed provider as isolated CommonJS
+        run: cp candidate/nuvio-in/providers/screenscape.js "$RUNNER_TEMP/screenscape.cjs"
+      - name: Probe four exact TMDB IDs and inspect media responses
+        env:
+          SOURCE8_CANDIDATE: ScreenScape
+          SOURCE8_CANARY_COUNT: '4'
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-screenscape-${{ github.run_id }}.json
+        run: node backend/test/source8-play4u-live-probe.mjs "$RUNNER_TEMP/screenscape.cjs"
+      - name: Upload sanitized research report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source8-screenscape-${{ github.run_id }}
+          path: ${{ runner.temp }}/source8-screenscape-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30

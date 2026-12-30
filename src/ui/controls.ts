@@ -136,6 +136,9 @@ const rewindIcon = (direction: 'back' | 'forward', step: number): string => {
   return skipBarSvg(direction === 'back' ? 'back' : 'fwd', step);
 };
 
+export const fmtSubtitleOffset = (sec: number): string =>
+  sec === 0 ? '0.0s' : `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
+
 export function fmtTime(s: number): string {
   if (!Number.isFinite(s) || s < 0) s = 0;
   const h = Math.floor(s / 3600);
@@ -151,6 +154,17 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, html?: 
   if (html !== undefined) n.innerHTML = html;
   return n;
 };
+/** Peak bandwidth, human-readable:25.8 Mbps /850 kbps / nothing when unknown. */
+const formatBitrate = (bps: number): string => {
+  if (!Number.isFinite(bps) || bps <= 0) return '';
+  if (bps >= 1_000_000) {
+    const mbps = bps / 1_000_000;
+    return `${mbps >= 100 ? Math.round(mbps) : mbps.toFixed(1)} Mbps`;
+  }
+  if (bps >= 100_000) return `${Math.round(bps / 1000)} kbps`;
+  return '';
+};
+
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
 
@@ -291,6 +305,15 @@ export class PlayerUI {
   private loadingProgressTimer = 0;
   private loadingDeadlineTimer = 0;
   private loadingHardStopTimer = 0;
+  private loadingAbsoluteTimer = 0;
+  /**
+   * Absolute ceiling for one loading episode. Progress signals and consumed
+   * notice claims can otherwise keep the progress screen alive indefinitely
+   * (the field-reported "Finding available sources… forever"): at this cap
+   * the attempt is cancelled outright and the normal all-sources-failed
+   * path shows the retryable unavailable screen. Overridable in tests.
+   */
+  private loadingAbsoluteCapMs = 120_000;
   private slowLoadingActive = false;
   private loadingQuoteIndex = 0;
   private loadingQuoteAbort: AbortController | null = null;
@@ -1010,6 +1033,11 @@ export class PlayerUI {
     clearTimeout(this.loadingProgressTimer);
     clearTimeout(this.loadingDeadlineTimer);
     clearTimeout(this.loadingHardStopTimer);
+    clearTimeout(this.loadingAbsoluteTimer);
+    this.loadingAbsoluteTimer = window.setTimeout(() => {
+      if (!this.loadingActive) return;
+      this.player.cancelStartup();
+    }, this.loadingAbsoluteCapMs);
     this.loadingScreen.dataset.progress = 'false';
     this.loadingStatus.textContent = 'Finding available sources…';
     this.loadingProgressTimer = window.setTimeout(() => {
@@ -1018,21 +1046,37 @@ export class PlayerUI {
     // Give mobile startup and the first media segment time to arrive before
     // warning. The slow-connect notice is intentionally later than a brief
     // source/manifest delay; playback continues if it eventually succeeds.
-    this.loadingDeadlineTimer = window.setTimeout(() => {
-      if (!this.loadingActive) return;
-      if (!this.claimSlowNotice()) {
-        // Retry attempts for the same title keep the progress state, but don't
-        // put the identical blocking warning back over the player.
-        this.loadingStatus.textContent = 'Still trying to connect…';
-        return;
-      }
-      this.hideInitialLoading(true);
-      this.slowLoadingActive = true;
-      this.unavailableTitle.textContent = 'Taking longer than expected';
-      this.unavailableMessage.textContent = 'Still connecting. You can wait or try again.';
-      this.syncStateArtwork(this.resolveDisplayMedia());
-      this.unavailableScreen.dataset.visible = 'true';
-    }, 20_000);
+    // The blocking "Taking longer than expected" screen must not cover a
+    // stream that is plainly arriving: a fresh byte pulse, decoded data, or a
+    // running language probe means the attempt is alive. Those attempts keep
+    // the progress screen (with an honest status) and re-check; a genuinely
+    // stalled attempt still earns the notice on the first 20 s deadline, and
+    // nothing alive hides behind it past a minute.
+    const slowNoticeStartedAt = Date.now();
+    const armSlowDeadline = (): void => {
+      this.loadingDeadlineTimer = window.setTimeout(() => {
+        if (!this.loadingActive) return;
+        const attemptLive = this.player.startupAttemptProgressing();
+        if (attemptLive && Date.now() - slowNoticeStartedAt < 60_000) {
+          this.loadingStatus.textContent = 'Still connecting — the stream is on its way…';
+          armSlowDeadline();
+          return;
+        }
+        if (!this.claimSlowNotice()) {
+          // Retry attempts for the same title keep the progress state, but don't
+          // put the identical blocking warning back over the player.
+          this.loadingStatus.textContent = 'Still trying to connect…';
+          return;
+        }
+        this.hideInitialLoading(true);
+        this.slowLoadingActive = true;
+        this.unavailableTitle.textContent = 'Taking longer than expected';
+        this.unavailableMessage.textContent = 'Still connecting. You can wait or try again.';
+        this.syncStateArtwork(this.resolveDisplayMedia());
+        this.unavailableScreen.dataset.visible = 'true';
+      }, 20_000);
+    };
+    armSlowDeadline();
     // Bound genuine no-progress cases without calling a slow stream dead early.
     // A wall-clock cancel here used to murder attempts that were alive but
     // slow — a failover chain cycles lanes every 10-25 s, so at 45 s it is
@@ -1124,6 +1168,8 @@ export class PlayerUI {
     clearInterval(this.loadingQuoteTimer);
     clearTimeout(this.loadingProgressTimer);
     clearTimeout(this.loadingDeadlineTimer);
+    clearTimeout(this.loadingAbsoluteTimer);
+    this.loadingAbsoluteTimer = 0;
     if (!keepHardStop) { clearTimeout(this.loadingHardStopTimer); this.loadingHardStopTimer = 0; this.slowLoadingActive = false; }
     this.loadingDeadlineTimer = 0;
     this.loadingQuoteTimer = 0;
@@ -1463,7 +1509,16 @@ export class PlayerUI {
         this.closeEpisodeWheel();
       }
     };
-    this.epWheelList.addEventListener('scroll', () => this.syncWheelCurve(), { passive: true });
+    let wheelCurveFrame = 0;
+    this.epWheelList.addEventListener('scroll', () => {
+      // Coalesce layout reads to one rAF per frame — raw scroll handlers that
+      // read getBoundingClientRect() cause visible jank on long episode lists.
+      if (wheelCurveFrame) return;
+      wheelCurveFrame = requestAnimationFrame(() => {
+        wheelCurveFrame = 0;
+        this.syncWheelCurve();
+      });
+    }, { passive: true });
 
     // Hold on the `1x` speed pill ALSO triggers temporary 2x boost!
     let speedBtnHoldTimer = 0;
@@ -1642,6 +1697,9 @@ export class PlayerUI {
     bus.on('subtitleChange', () => {
       this.syncCapabilities();
       this.rebuildPanelIfOpen();
+    });
+    bus.on('subtitleOffsetChange', (d) => {
+      this.syncSubSyncBars((d as { offsetSec?: number })?.offsetSec ?? this.player.getSubtitleOffset());
     });
     bus.on('subtitleError', (d) => {
       const message = (d as { message?: string })?.message ?? 'Subtitle track could not be loaded';
@@ -2971,6 +3029,56 @@ export class PlayerUI {
     this.panelBody.appendChild(section);
   }
 
+  /**
+   * Quick sync controls pinned to the top of the subtitles sources list so
+   * viewers can nudge timing while watching the actual video — the settings
+   * drawer syncs against a static preview, which is exactly the complaint.
+   */
+  private subtitleSyncBar(offsetSec: number): HTMLElement {
+    const bar = el('div', 'elf-sub-sync-bar');
+    bar.dataset.subSyncBar = '';
+    bar.appendChild(el('span', 'elf-sub-sync-title', 'Sync subtitles'));
+    const value = el('span', 'elf-sub-sync-value', fmtSubtitleOffset(offsetSec));
+    value.dataset.subSyncValue = '';
+    value.setAttribute('aria-live', 'polite');
+    bar.appendChild(value);
+    const buttons = el('div', 'elf-sub-sync-buttons');
+    const steps: Array<[number, string]> = [
+      [-0.5, '\u22120.5'], [-0.1, '\u22120.1'], [0.1, '+0.1'], [0.5, '+0.5'],
+    ];
+    for (const [delta, label] of steps) {
+      const chip = el('button', 'elf-qol-chip elf-sub-sync-step', label) as HTMLButtonElement;
+      chip.type = 'button';
+      chip.dataset.step = String(delta);
+      chip.setAttribute(
+        'aria-label',
+        `Shift subtitles ${delta > 0 ? 'later' : 'earlier'} by ${Math.abs(delta)} seconds`,
+      );
+      chip.onclick = () => this.player.nudgeSubtitleOffset(delta);
+      buttons.appendChild(chip);
+    }
+    const reset = el('button', 'elf-qol-chip elf-sub-sync-reset', 'Reset') as HTMLButtonElement;
+    reset.type = 'button';
+    reset.dataset.subSyncReset = '';
+    reset.disabled = offsetSec === 0;
+    reset.setAttribute('aria-label', 'Reset subtitle sync offset to zero');
+    reset.onclick = () => this.player.setSubtitleOffset(0);
+    buttons.appendChild(reset);
+    bar.appendChild(buttons);
+    return bar;
+  }
+
+  private syncSubSyncBars(offsetSec: number): void {
+    if (!this.panelBody?.isConnected && !this.panelBody) return;
+    const label = fmtSubtitleOffset(offsetSec);
+    for (const node of this.panelBody.querySelectorAll('[data-sub-sync-value]')) {
+      node.textContent = label;
+    }
+    for (const node of this.panelBody.querySelectorAll('[data-sub-sync-reset]')) {
+      (node as HTMLButtonElement).disabled = offsetSec === 0;
+    }
+  }
+
   private renderTracks(): void {
     const st = this.player.getState();
     const subtitleActive = st.subtitlesOn && Boolean(st.subtitleId || st.subtitleLang);
@@ -3003,6 +3111,7 @@ export class PlayerUI {
     const subtitleSection = el('section', 'elf-as-col elf-track-column');
     subtitleSection.dataset.settingsSection = 'subtitle-tracks';
     subtitleSection.appendChild(this.drawerHeading('Subtitles', I.subtitlesDuotone));
+    subtitleSection.appendChild(this.subtitleSyncBar(st.subtitleOffsetSec ?? this.player.getSubtitleOffset()));
     const subtitleList = el('div', 'elf-col-list');
     subtitleList.appendChild(this.row('Off', '', !subtitleActive, () => {
       void this.player.setSubtitle(null);
@@ -3103,7 +3212,7 @@ export class PlayerUI {
     appearance.appendChild(styleBtn);
     this.panelBody.appendChild(appearance);
 
-    const fmtOffset = (sec: number) => sec === 0 ? '0.0s' : `${sec > 0 ? '+' : ''}${sec.toFixed(1)}s`;
+    const fmtOffset = fmtSubtitleOffset;
     const curOffset = this.player.getSubtitleOffset();
     const syncSection = el('section', 'elf-settings-section elf-subtitle-sync');
     syncSection.dataset.settingsSection = 'subtitle-sync';
@@ -3175,12 +3284,16 @@ export class PlayerUI {
       ? []
       : [...new Set((activeSource?.qualityLadder ?? []).filter((height) => Number.isFinite(height) && height > 0))]
         .sort((a, b) => b - a);
-    const choices = engineLevels.length ? engineLevels : measuredHeights.map((height) => ({ height, label: `${height}p` }));
+    const choices = engineLevels.length
+      ? engineLevels
+      : measuredHeights.map((height) => ({ height, label: `${height}p`, bitrate: 0 }));
     const seenHeights = new Set<number>();
     for (const level of choices) {
       if (!level.height || level.height <= 0 || seenHeights.has(level.height)) continue;
       seenHeights.add(level.height);
-      list.appendChild(this.row(level.label || `${level.height}p`, '', st.qualityMode === String(level.height), () => {
+      // Each quality option carries its own measured bandwidth.
+      const levelBitrate = 'bitrate' in level ? formatBitrate(level.bitrate ?? 0) : '';
+      list.appendChild(this.row(level.label || `${level.height}p`, levelBitrate, st.qualityMode === String(level.height), () => {
         this.player.setQuality(level.height);
         this.renderPanelBody(true);
       }));
@@ -3220,7 +3333,9 @@ export class PlayerUI {
         ? `${qualityBadge ? `${qualityBadge} · ` : ''}${optionCount} QUALITIES`
         : qualityBadge;
       const bufferingBadge = this.player.isSourceBufferingProne(source.sourceId) ? 'OFTEN BUFFERS' : '';
-      const badge = [languageSuffix, quality, bufferingBadge].filter(Boolean).join(' · ');
+      // Peak of the measured ladder: the headline number for quality seekers.
+      const bitrateBadge = formatBitrate(source.maxBitrate ?? 0);
+      const badge = [bitrateBadge, languageSuffix, quality, bufferingBadge].filter(Boolean).join(' · ');
       const selected = source.id === st.source;
       const option = this.row(source.label, badge, selected, () => {
         void this.player.setSource(source.id);
@@ -3233,6 +3348,7 @@ export class PlayerUI {
       option.dataset.sourceOptionId = source.id;
       option.setAttribute('aria-label', [
         source.label,
+        bitrateBadge ? `Max bitrate: ${bitrateBadge}` : '',
         audioBadge ? `Audio: ${audioBadge}` : '',
         quality ? `Video: ${quality}` : '',
         bufferingBadge ? 'Often buffers on this browser' : '',

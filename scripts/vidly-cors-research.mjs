@@ -10,7 +10,7 @@
  * Shapes only — never URLs with tokens, never bodies.
  */
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
-const EMBED_ORIGIN = 'https://embed.theogpiratebot.online';
+const EMBED_ORIGIN = 'https://embed.theogpiratebot.to';
 const notice = (title, msg) => console.log(`::notice title=${String(title).slice(0, 200)}::${String(msg ?? '').replace(/[\r\n]+/g, ' ').slice(0, 850)}`);
 const get = async (url, headers = {}, method = 'GET') => {
   try {

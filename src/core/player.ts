@@ -24,6 +24,8 @@ import type { MediaPlayerClass, MediaInfo } from 'dashjs';
 import { dashHevcDefinitelyUnsupported } from './dash-codecs';
 import { hlsCodecSetIsHevcOnly, hlsHevcCodecMimeTypes, hlsHevcDefinitelyUnsupported } from './hls-codecs';
 import { playbackTimeouts } from './playback-timing';
+import { evaluateAvResync, type AvResyncState } from './av-sync';
+import { learnSubtitleOffset, recallSubtitleOffset, subSyncKey, type SubSyncStorage } from './sub-sync';
 
 type HlsCtor = typeof Hls;
 
@@ -74,22 +76,6 @@ interface LoadedSubtitle {
   assContent?: string;
 }
 
-/**
- * A measured stream size as the viewer should read it.
- *
- * "1376MB" is a number from a vendor dashboard; "1.4 GB" is what a person
- * compares against their data plan. Returns '' when the stream was never
- * measured — an unknown size is not a size of zero, and printing "0 MB" would
- * be a lie the viewer cannot check.
- */
-export function formatStreamSize(bytes?: number): string {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
-  const gb = bytes / 1024 ** 3;
-  if (gb >= 1) return `${gb.toFixed(1)} GB`;
-  const mb = bytes / 1024 ** 2;
-  return mb >= 1 ? `${Math.round(mb)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
 export interface QualityLevel {
   id: number;
   height: number;
@@ -111,6 +97,8 @@ export interface SourceOption {
   fourKCapable?: boolean;
   /** Measured quality-option count; not enough by itself to establish a real ladder. */
   qualityOptions?: number;
+  /** Highest variant bandwidth (bits/s) measured from the manifest (HLS BANDWIDTH / DASH bandwidth / engine levels). */
+  maxBitrate?: number;
   qualityLabelsUnreliable?: boolean;
   fingerprint?: string;
   latencyHintMs?: number;
@@ -213,6 +201,22 @@ function sourceHasRealQualityLadder(source: SourceOption): boolean {
   return sourceMeasuredQualityHeights(source).length > 1;
 }
 
+/**
+ * Title-duration gate — twin of backend/src/sources/duration.ts.
+ * The backend excludes streams whose measured length disagrees with the title;
+ * this same rule runs again in the player against the element's real duration,
+ * so an unmeasured wrong-content lane (random movie behind the right id) is
+ * rejected the moment metadata arrives — before any of it is watched.
+ */
+const DURATION_TOLERANCE_SEC: Record<'movie' | 'tv', number> = { movie: 20 * 60, tv: 5 * 60 };
+function playbackDurationToleranceSec(type: 'movie' | 'tv', expectedSec: number): number {
+  const base = DURATION_TOLERANCE_SEC[type] ?? DURATION_TOLERANCE_SEC.movie;
+  // Short content is judged on its own scale (a4-minute short is not a
+  // "movie that failed ±20 min"), mirroring the backend rule exactly.
+  if (expectedSec < 600) return Math.max(60, Math.round(expectedSec / 2));
+  return base;
+}
+
 /** Provider claims stay distinct from measured tracks, but may be source choices when no measured language exists. */
 function reportedSourceLanguages(source: Pick<SourceOption, 'audioLang' | 'availableAudioLangs' | 'reportedAudioLangs'>): string[] {
   if (sourceHasMeasuredAudioLanguage(source)) return [];
@@ -239,6 +243,7 @@ interface SourceManifestMetadata {
   audioLangs?: string[];
   qualityLadder?: number[];
   qualityOptions?: number;
+  maxBitrate?: number;
 }
 
 interface SourceBufferingStat {
@@ -254,11 +259,24 @@ interface SourceBufferingObservation {
   startedAt: number;
 }
 
+interface SourceBufferingCleanSession {
+  sourceId: string;
+  optionId: string;
+  loadSeq: number;
+  lastProgressAt: number;
+  lastMediaTime: number;
+  cleanMs: number;
+}
+
 const SOURCE_BUFFERING_HISTORY_KEY = 'elfura:source-buffering:v1';
 const SOURCE_BUFFERING_HISTORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SOURCE_BUFFERING_HISTORY_MAX_SOURCES = 32;
-const SOURCE_BUFFERING_MIN_STALL_MS = 2_000;
+// Count sub-second recovery waits too; repeated waits can add up to a real
+// viewing interruption even when one individual `waiting` event is brief.
+const SOURCE_BUFFERING_MIN_STALL_MS = 500;
 const SOURCE_BUFFERING_MAX_STALL_MS = 120_000;
+const SOURCE_BUFFERING_CLEAN_DECAY_MS = 5 * 60 * 1_000;
+const SOURCE_BUFFERING_MAX_PROGRESS_GAP_MS = 5_000;
 
 function isSourceBufferingProne(stat?: SourceBufferingStat, now = Date.now()): boolean {
   if (!stat || now - stat.updatedAt > SOURCE_BUFFERING_HISTORY_TTL_MS || stat.updatedAt > now + 60_000) {
@@ -312,21 +330,27 @@ function persistSourceBufferingHistory(history: Map<string, SourceBufferingStat>
   }
 }
 
-/** Extract distinct measured HLS rendition heights; provider labels are not evidence. */
-function extractHlsQualityEvidence(manifest: string): Pick<SourceManifestMetadata, 'qualityLadder' | 'qualityOptions'> {
+/** Extract distinct measured HLS rendition heights and peak variant bandwidth; provider labels are not evidence. */
+function extractHlsQualityEvidence(
+  manifest: string,
+): Pick<SourceManifestMetadata, 'qualityLadder' | 'qualityOptions' | 'maxBitrate'> {
   const heights = new Set<number>();
   let variants = 0;
+  let maxBitrate = 0;
   for (const line of manifest.split(/\r?\n/)) {
     if (!/^#EXT-X-STREAM-INF\b/i.test(line.trim())) continue;
     variants++;
     const match = line.match(/\bRESOLUTION\s*=\s*\d+\s*x\s*(\d+)/i);
     const height = Number(match?.[1]);
     if (Number.isFinite(height) && height > 0) heights.add(height);
+    const bw = Number(line.match(/\bBANDWIDTH\s*=\s*(\d+)/i)?.[1]);
+    if (Number.isFinite(bw) && bw > maxBitrate) maxBitrate = bw;
   }
   const qualityLadder = [...heights].sort((a, b) => b - a);
   return {
     qualityOptions: variants ? qualityLadder.length : 1,
     qualityLadder,
+    ...(maxBitrate > 0 ? { maxBitrate } : {}),
   };
 }
 
@@ -336,6 +360,11 @@ function extractDashManifestMetadata(mpd: string): SourceManifestMetadata {
   for (const match of mpd.matchAll(/<(?:[\w.-]+:)?Representation\b[^>]*\bheight\s*=\s*["'](\d+)["'][^>]*>/gi)) {
     const height = Number(match[1]);
     if (Number.isFinite(height) && height > 0) heights.add(height);
+  }
+  let maxBitrate = 0;
+  for (const match of mpd.matchAll(/<(?:[\w.-]+:)?Representation\b[^>]*\bbandwidth\s*=\s*["'](\d+)["'][^>]*>/gi)) {
+    const bps = Number(match[1]);
+    if (Number.isFinite(bps) && bps > maxBitrate) maxBitrate = bps;
   }
 
   const attribute = (tag: string, name: string): string => {
@@ -373,6 +402,7 @@ function extractDashManifestMetadata(mpd: string): SourceManifestMetadata {
     audioLangs: [...audioLangs],
     qualityLadder,
     qualityOptions: qualityLadder.length,
+    ...(maxBitrate > 0 ? { maxBitrate } : {}),
   };
 }
 
@@ -538,9 +568,28 @@ interface NativeAudioTrackListLike {
  * source/language re-attach buffers around the playhead instead of second 0;
  * -1 keeps hls.js's default (live edge / playlist start for VOD).
  */
+/**
+ * Fragment load budget for one lane. Fragment SIZE scales with the lane's
+ * measured peak bitrate (a2160p chunk is10-30 MB; a480p chunk is ~1 MB), so a
+ * flat budget silently executed every high-bitrate lane: hls.js migrated the
+ * legacy `fragLoadingTimeOut` key into `fragLoadPolicy.default.maxLoadTimeMs`,
+ * the first4K fragment blew past it, `fragLoadTimeOut` fired twice during
+ * startup, and our fatal tripwire declared the source dead at 00:00 — the
+ * "tap the4K source → source failed" bug. Measured peak bitrate scales the
+ * budget in4 Mbps tiers (the authentic signal, never an estimate); unmeasured
+ * lanes keep the proven flat ladder.
+ */
+export function fragLoadBudgetMs(baseFragmentMs: number, maxBitrateBps = 0): number {
+  const base = Number.isFinite(baseFragmentMs) && baseFragmentMs > 0 ? baseFragmentMs : 7_000;
+  if (!Number.isFinite(maxBitrateBps) || maxBitrateBps <= 0) return base;
+  const tiers = Math.max(1, Math.ceil(maxBitrateBps / 4_000_000));
+  return Math.min(60_000, base * tiers);
+}
+
 export function hlsEngineConfig(
   timeouts: { manifest: number; level: number; fragment: number },
   startHintSec?: number,
+  maxBitrateBps = 0,
 ): {
   enableWorker: boolean;
   capLevelToPlayerSize: boolean;
@@ -550,10 +599,16 @@ export function hlsEngineConfig(
   maxMaxBufferLength: number;
   startFragPrefetch: boolean;
   startPosition: number;
-  manifestLoadingTimeOut: number;
-  levelLoadingTimeOut: number;
-  fragLoadingTimeOut: number;
+  manifestLoadPolicy: { default: { maxTimeToFirstByteMs: number; maxLoadTimeMs: number; timeoutRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number }; errorRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number } } };
+  playlistLoadPolicy: { default: { maxTimeToFirstByteMs: number; maxLoadTimeMs: number; timeoutRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number }; errorRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number } } };
+  fragLoadPolicy: { default: { maxTimeToFirstByteMs: number; maxLoadTimeMs: number; timeoutRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number }; errorRetry: { maxNumRetry: number; retryDelayMs: number; maxRetryDelayMs: number } } };
 } {
+  // hls.js ≥1.5 reads loading budgets from *LoadPolicy only; the legacy
+  // *LoadingTimeOut keys are migrated (manifest/level → TTFB AND total both
+  // clamped to the same value), which is how a flat7 s fragment budget
+  // survived here while looking configured. Pass the policies explicitly.
+  // First-byte budgets stay on the tight playbackTimeouts() ladder (dead-lane
+  // detection); total-load budgets get room for real payload size.
   return {
     enableWorker: true,
     capLevelToPlayerSize: true,
@@ -563,9 +618,32 @@ export function hlsEngineConfig(
     maxMaxBufferLength: 45,
     startFragPrefetch: true,
     startPosition: startHintSec && Number.isFinite(startHintSec) ? startHintSec : -1,
-    manifestLoadingTimeOut: timeouts.manifest,
-    levelLoadingTimeOut: timeouts.level,
-    fragLoadingTimeOut: timeouts.fragment,
+    manifestLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: timeouts.manifest,
+        maxLoadTimeMs: Math.max(timeouts.manifest * 3, 20_000),
+        timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 1, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+      },
+    },
+    playlistLoadPolicy: {
+      default: {
+        maxTimeToFirstByteMs: timeouts.level,
+        maxLoadTimeMs: Math.max(timeouts.level * 3, 20_000),
+        timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 2, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+      },
+    },
+    fragLoadPolicy: {
+      default: {
+        // First byte is size-independent: keep a floor at the hls.js default
+        // so a cold CDN is not beheaded, with the slow-ladder value above it.
+        maxTimeToFirstByteMs: Math.max(10_000, timeouts.fragment),
+        maxLoadTimeMs: fragLoadBudgetMs(timeouts.fragment, maxBitrateBps),
+        timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+        errorRetry: { maxNumRetry: 6, retryDelayMs: 1_000, maxRetryDelayMs: 8_000 },
+      },
+    },
   };
 }
 
@@ -614,7 +692,7 @@ export class ElfuraPlayer {
   /** Source options already inspected for manifest metadata without activation. */
   private sourceMetadataProbeKeys = new Set<string>();
   // Generic source groups supplied by the backend; fallback supports older servers.
-  private sourceGroups: string[] = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+  private sourceGroups: string[] = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
   private pendingSourceGroups: string[] = [];
   private lateHydrationToken = 0;
   /** Do not start another promotion until the current automatic source is playing. */
@@ -639,11 +717,17 @@ export class ElfuraPlayer {
   /** Any deliberate source pick pins that source against automatic upgrades until the episode changes. */
   private manualSourceAutoUpgradeBlocked = false;
   private failedSourceIds = new Set<string>();
+  /** False while the current load still owes the title a duration confirmation. */
+  private durationGateSettled = true;
   private failedFingerprints = new Set<string>();
   private measuredRttByFp = new Map<string, number>();
   /** Local browser history of sources that have repeatedly stalled during playback. */
   private sourceBufferingHistory = loadSourceBufferingHistory();
   private sourceBufferingObservation: SourceBufferingObservation | null = null;
+  /** Permit one real buffering observation while a replacement source seeks
+   * back to the outgoing playhead; ordinary viewer scrubs remain excluded. */
+  private sourceSwitchBufferingGraceOptionId: string | null = null;
+  private sourceBufferingCleanSession: SourceBufferingCleanSession | null = null;
   private audioTracks: AudioTrack[] = [];
   private currentAudio: AudioTrack | null = null;
   private subtitleTracks: SubtitleTrack[] = [];
@@ -698,6 +782,9 @@ export class ElfuraPlayer {
   bridge!: PostMessageBridge;
 
   private fatalCount = 0;
+  /** Repeated HTTP or playlist/fragment request failures on the active HLS
+   * lane are source-health signals even when hls.js marks retries non-fatal. */
+  private recentHlsRequestFailures: number[] = [];
   private engineLoadSeq = 0;
   /** Set when a language search dead-ends (nothing verified, and restoring a
    * fallback does not prove the requested language either). Without this,
@@ -729,12 +816,32 @@ export class ElfuraPlayer {
     settle: (res: { ok: boolean; loadFailed?: boolean }) => void;
   } | null = null;
   private startupWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private stallWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private stallWatchdogDeadline = 0;
+  /** First `playing` ever seen on the current engine: startup errors count until then. */
+  private hasStartedPlayback = false;
+  private avSyncTimer: ReturnType<typeof setInterval> | null = null;
+  private avFrameHandle: number | null = null;
+  private avLastFrameMediaTime: number | null = null;
+  private avLastFrameAtMs: number | null = null;
+  private avLastResyncAtMs = 0;
+  private avLastSeekAtMs = 0;
+  /** Test seam: an injected storage wins over globalThis.localStorage. */
+  private subSyncStorage: SubSyncStorage | null = null;
+  /** Test seam: 0 = derive from playbackTimeouts (25 s floor, 2× startup). */
+  private stallWatchdogMs = 0;
+  /** Test seam: 0 = derive from playbackTimeouts(...).startup. */
+  private startupWatchdogMs = 0;
+  /** Epoch ms of the last `playing` — 0 until this player has ever played. */
+  private lastPlayingAt = 0;
   private resolveGeneration = 0;
   /** Invalidates stale seek restores, probes and prewarms across episodes. */
   private episodeGeneration = 0;
   private resolveAbort: AbortController | null = null;
   private exhaustedRecoveryAttempted = false;
   private exhaustedRecoveryInFlight = false;
+  /** Consecutive failovers since a stream last started — bounds dead-title storms. */
+  private noStartFailoverStreak = 0;
   private codecSupportCache = new Map<string, boolean>();
   private nativeVideoFullscreen = false;
   private destroyed = false;
@@ -913,6 +1020,16 @@ export class ElfuraPlayer {
     return Date.now() - this.attemptPulseAt <= 25_000;
   }
 
+  /** True when the current startup attempt is visibly making progress:
+   * decoded data exists, a language probe is running, or bytes moved in the
+   * last 4 s. The loading UI uses this to keep its progress screen up instead
+   * of covering a live attempt with the blocking slow-connect notice. */
+  startupAttemptProgressing(): boolean {
+    if (this.video.readyState >= 2) return true;
+    if (this.activeProbe) return true;
+    return Date.now() - this.attemptPulseAt <= 4_000;
+  }
+
   /**
    * Mint a fresh playback token for this document.
    *
@@ -954,6 +1071,7 @@ export class ElfuraPlayer {
     this.cancelStartup(true);
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
+    this.noStartFailoverStreak = 0;
     if (this.input.config.tmdb) {
       await this.resolveFromBackend();
     } else if (this.input.config.src) {
@@ -995,6 +1113,7 @@ export class ElfuraPlayer {
     this.manualSourceGroup = opt.sourceId;
     this.manualSourceAutoUpgradeBlocked = true;
     this.languageSearchDeadended = false;
+    this.noStartFailoverStreak = 0;
     const optionAudioLang = sourceSingleAudioLang(opt);
     if (canonLang(optionAudioLang) !== 'und') {
       this.desiredAudioLang = canonLang(optionAudioLang);
@@ -1026,7 +1145,9 @@ export class ElfuraPlayer {
 
   private beginSourceBufferingObservation(): void {
     const source = this.currentSource;
-    if (!source?.sourceId || this.video.paused || this.video.ended || this.video.seeking) return;
+    const replacementSeek = !!source && this.sourceSwitchBufferingGraceOptionId === source.id;
+    if (!source?.sourceId || this.video.paused || this.video.ended ||
+        (this.video.seeking && !replacementSeek)) return;
     if (this.sourceBufferingObservation?.loadSeq === this.engineLoadSeq) return;
     this.sourceBufferingObservation = {
       sourceId: source.sourceId,
@@ -1038,6 +1159,71 @@ export class ElfuraPlayer {
 
   private clearSourceBufferingObservation(): void {
     this.sourceBufferingObservation = null;
+  }
+
+  private clearSourceBufferingCleanSession(): void {
+    this.sourceBufferingCleanSession = null;
+  }
+
+  private beginSourceBufferingCleanSession(): void {
+    const source = this.currentSource;
+    if (!source?.sourceId || this.video.paused || this.video.ended || this.video.seeking) {
+      this.clearSourceBufferingCleanSession();
+      return;
+    }
+    if (this.sourceBufferingCleanSession?.loadSeq === this.engineLoadSeq &&
+        this.sourceBufferingCleanSession.optionId === source.id) return;
+    this.sourceBufferingCleanSession = {
+      sourceId: source.sourceId,
+      optionId: source.id,
+      loadSeq: this.engineLoadSeq,
+      lastProgressAt: Date.now(),
+      lastMediaTime: this.video.currentTime,
+      cleanMs: 0,
+    };
+  }
+
+  private recordSourceBufferingCleanProgress(): void {
+    const session = this.sourceBufferingCleanSession;
+    const source = this.currentSource;
+    if (!session || !source || session.loadSeq !== this.engineLoadSeq ||
+        session.optionId !== source.id || session.sourceId !== source.sourceId ||
+        this.video.paused || this.video.ended || this.video.seeking) {
+      this.clearSourceBufferingCleanSession();
+      return;
+    }
+    const mediaTime = this.video.currentTime;
+    if (!Number.isFinite(mediaTime) || mediaTime <= session.lastMediaTime) return;
+    const now = Date.now();
+    const elapsed = now - session.lastProgressAt;
+    session.lastProgressAt = now;
+    session.lastMediaTime = mediaTime;
+    // timeupdate is throttled in background tabs. Never count a long gap as
+    // evidence of a clean viewing session; progress must be observed regularly.
+    if (elapsed <= 0 || elapsed > SOURCE_BUFFERING_MAX_PROGRESS_GAP_MS) return;
+    session.cleanMs += elapsed;
+    while (session.cleanMs >= SOURCE_BUFFERING_CLEAN_DECAY_MS) {
+      session.cleanMs -= SOURCE_BUFFERING_CLEAN_DECAY_MS;
+      this.decaySourceBufferingHistory(session.sourceId, now);
+    }
+  }
+
+  private decaySourceBufferingHistory(sourceId: string, now: number): void {
+    const history = this.sourceBufferingHistory;
+    const previous = history?.get(sourceId);
+    if (!previous) return;
+    const wasBufferingProne = isSourceBufferingProne(previous, now);
+    const stat: SourceBufferingStat = {
+      stallCount: Math.floor(previous.stallCount / 2),
+      totalStallMs: Math.floor(previous.totalStallMs / 2),
+      updatedAt: now,
+    };
+    history.set(sourceId, stat);
+    persistSourceBufferingHistory(history);
+    if (wasBufferingProne !== isSourceBufferingProne(stat, now)) {
+      this.sortSourcesForDisplay();
+      this.emit('sourcesUpdated', this.sources);
+    }
   }
 
   private finishSourceBufferingObservation(): void {
@@ -1075,9 +1261,27 @@ export class ElfuraPlayer {
     }
     persistSourceBufferingHistory(history);
 
-    if (wasBufferingProne !== isSourceBufferingProne(stat, now)) {
+    const isBufferingProneNow = isSourceBufferingProne(stat, now);
+    if (wasBufferingProne !== isBufferingProneNow) {
       this.sortSourcesForDisplay();
       this.emit('sourcesUpdated', this.sources);
+    }
+    // Repeated stalls are stronger evidence than one long silent wait. Leave a
+    // lane once it crosses the measured-prone threshold; if an earlier episode
+    // already established that threshold, any subsequent real stall should also
+    // trigger failover instead of waiting for another 12–45s watchdog window.
+    if (isBufferingProneNow && this.hasStartedPlayback &&
+        !this.destroyed && !this.activeProbe && this.currentSource?.sourceId === sourceId &&
+        !this.video.paused && !this.video.ended) {
+      const hasAlternative = this.sources.some(option =>
+        option.id !== this.currentSource?.id && !this.isCandidateFailed(option),
+      );
+      if (hasAlternative) queueMicrotask(() => {
+        if (!this.destroyed && !this.activeProbe && !this.video.paused && !this.video.ended &&
+            this.currentSource?.sourceId === sourceId && this.isSourceBufferingProne(sourceId)) {
+          this.failover();
+        }
+      });
     }
   }
 
@@ -1154,6 +1358,39 @@ export class ElfuraPlayer {
     return changed;
   }
 
+  /** Raise a source's measured peak bandwidth (never lower it); mirrors the ladder-evidence targets. */
+  private recordDiscoveredMaxBitrate(opt: SourceOption, maxBitrate: number | undefined): boolean {
+    if (!Number.isFinite(maxBitrate) || !maxBitrate || maxBitrate <= 0) return false;
+    const fp = opt.fingerprint;
+    const targets = new Set<SourceOption>([opt]);
+    for (const source of this.sources) {
+      if (source.id === opt.id || (fp && source.fingerprint === fp)) targets.add(source);
+    }
+    let changed = false;
+    for (const source of targets) {
+      if ((source.maxBitrate ?? 0) < maxBitrate) {
+        source.maxBitrate = maxBitrate;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * Raise the LIVE fragment load budget once the engine has MEASURED the
+   * lane's peak bitrate from its own levels (BANDWIDTH/Representation — never
+   * inferred). Construction-time config only saw the backend's value, which
+   * production often serves as0; the first heavy4K fragment loads after
+   * MANIFEST_PARSED, so this is the authentic moment to widen the budget.
+   * Only ever raises — a backend-provided budget is never shrunk here.
+   */
+  private syncFragLoadBudget(hls: { config?: { fragLoadPolicy?: { default?: { maxLoadTimeMs?: number } } } } | null | undefined, peakBps: number): void {
+    const def = hls?.config?.fragLoadPolicy?.default;
+    if (!def || !Number.isFinite(peakBps) || peakBps <= 0) return;
+    const wanted = fragLoadBudgetMs(playbackTimeouts(this.currentSource?.traits).fragment, peakBps);
+    if (Number.isFinite(def.maxLoadTimeMs ?? 0) && (def.maxLoadTimeMs ?? 0) < wanted) def.maxLoadTimeMs = wanted;
+  }
+
   private recordSourceManifestMetadata(opt: SourceOption, metadata: SourceManifestMetadata): boolean {
     const audioChanged = metadata.audioLangs?.length
       ? this.recordDiscoveredAudioLangs(opt, metadata.audioLangs)
@@ -1161,7 +1398,13 @@ export class ElfuraPlayer {
     const qualityChanged = metadata.qualityOptions !== undefined
       ? this.recordDiscoveredQualityEvidence(opt, metadata.qualityLadder ?? [], metadata.qualityOptions)
       : false;
-    return audioChanged || qualityChanged;
+    const bitrateChanged = this.recordDiscoveredMaxBitrate(opt, metadata.maxBitrate);
+    if (audioChanged || qualityChanged || bitrateChanged) {
+      // New measured evidence can re-order the list (bitrate tie-break);
+      // re-sort before the caller's sourcesUpdated render.
+      this.sortSourcesForDisplay(this.automaticSourcePriorityLanguage());
+    }
+    return audioChanged || qualityChanged || bitrateChanged;
   }
 
   private effectiveSpeedScore(opt: SourceOption): number {
@@ -1237,6 +1480,10 @@ export class ElfuraPlayer {
       changed = true;
     } else if (candidate.runtimeMatch === false && existing.runtimeMatch === undefined) {
       existing.runtimeMatch = false;
+      changed = true;
+    }
+    if (typeof candidate.maxBitrate === 'number' && candidate.maxBitrate > (existing.maxBitrate ?? 0)) {
+      existing.maxBitrate = candidate.maxBitrate;
       changed = true;
     }
     if (candidate.qualityLabelsUnreliable === true && existing.qualityLabelsUnreliable !== true) {
@@ -1367,6 +1614,32 @@ export class ElfuraPlayer {
   }
 
   /** Return every currently eligible, strictly higher-ranked late HLS option. */
+  /**
+   * May an automatic late-source upgrade cut away from a stream that is
+   * currently playing? Only for a gain the viewer can feel:
+   *  1. a higher ceiling (more pixels when the rendition lands),
+   *  2. a real adaptive ladder over a fixed rendition,
+   *  3. a better match for the viewer's language,
+   *  4. measured language breadth at a tied ceiling (an extra audio track the
+   *     viewer can actually switch to — locked by the equal-resolution
+   *     promotion scenario),
+   *  5. fleeing a lane this browser has actually suffered stalls on,
+   *  6. or leaving a 4K last-resort fallback for any normal lane.
+   * Pure tiebreak wins (speed, bytes, provider identity) keep governing the
+   * INITIAL pick and failover, but never tear down healthy mid-playback video
+   * for nothing — that was the live case-study churn (healthy 720p streams
+   * cut at 9/12/15s for zero visible gain).
+   */
+  private lateUpgradeJustified(current: SourceOption, best: SourceOption, preferredLang: string | null): boolean {
+    if (this.qualityRank(best) > this.qualityRank(current)) return true;
+    if (sourceHasRealQualityLadder(best) && !sourceHasRealQualityLadder(current)) return true;
+    if (this.sourceLanguagePreferenceTier(best, preferredLang) < this.sourceLanguagePreferenceTier(current, preferredLang)) return true;
+    if (sourceMeasuredLanguageCodes(best).length > sourceMeasuredLanguageCodes(current).length) return true;
+    if (this.isSourceBufferingProne(current.sourceId)) return true;
+    if (sourceHas4KCapability(current) && !sourceHas4KCapability(best)) return true;
+    return false;
+  }
+
   private lateSourceUpgradeCandidates(current: SourceOption, preferredLang: string | null): SourceOption[] {
     const requiredSource = this.manualSourceGroup ??
       (this.input.config.source ? String(this.input.config.source) : null);
@@ -1493,6 +1766,12 @@ export class ElfuraPlayer {
 
     this.lateSourceUpgradePending = false;
     this.clearLateSourceUpgradeWait();
+    // A marginally higher-ranked row is not worth a mid-playback cutover:
+    // every cut tears down the engine and re-attaches at the playhead, which
+    // is exactly the "slow and jerky" churn the live case study recorded
+    // (healthy 720p streams cut at 9/12/15s for zero visible gain). Cut only
+    // for a gain the viewer can feel.
+    if (!this.lateUpgradeJustified(current, best, preferredLang)) return;
     const hasPreferredLang = !!preferredLang && canonLang(preferredLang) !== 'und';
     const candidatePreferredLang = hasPreferredLang &&
       this.sourceLanguagePreferenceTier(best, preferredLang) > 0
@@ -1968,6 +2247,9 @@ export class ElfuraPlayer {
                 // A multi-audio lane is always a language carrier candidate; the
                 // engine probe verifies it before the switch is announced.
                 s.multiAudio)) {
+              // New measured/sidecar evidence is exactly the case the dead-end
+              // comment allows to retry: re-arm the breaker for this call only.
+              this.languageSearchDeadended = false;
               void this.setInitialAudioPreference(wanted);
             }
           }
@@ -2019,6 +2301,47 @@ export class ElfuraPlayer {
   private markCandidateFailed(opt: SourceOption): void {
     this.failedSourceIds.add(opt.id);
     if (opt.fingerprint) this.failedFingerprints.add(opt.fingerprint);
+  }
+
+  /**
+   * The stream must confirm its duration against the title before the viewer
+   * sees any of it. The backend never returns a measured mismatch, but an
+   * unmeasured wrong-content lane can still reach playback — the moment the
+   * media element reports a finite length that disagrees with the title
+   * runtime (same tolerances as the backend guard), the source is failed and
+   * the player failovers instead of playing the wrong video. Live streams
+   * report Infinity (skipped); an unknown title runtime cannot be checked.
+   */
+  private confirmLoadedDurationMatchesTitle(v: HTMLMediaElement): void {
+    if (this.destroyed || this.durationGateSettled || !this.currentSource) return;
+    // Past the opening seconds the viewer is already watching: a late-arriving
+    // runtime or duration must never cut a running stream mid-play. Settle and
+    // stop judging this load — the wrong-content rejection happens at t≈0.
+    if (typeof v.currentTime === 'number' && v.currentTime > 10) {
+      this.durationGateSettled = true;
+      return;
+    }
+    const expectedMin = this.mediaInfo?.runtime;
+    if (typeof expectedMin !== 'number' || !Number.isFinite(expectedMin) || expectedMin <= 0) return;
+    const actual = v.duration;
+    if (!Number.isFinite(actual) || actual <= 0) return; // live edge or not reported yet
+    const type = this.mediaInfo?.type === 'tv' ? 'tv' : 'movie';
+    const expectedSec = expectedMin * 60;
+    const toleranceSec = playbackDurationToleranceSec(type, expectedSec);
+    if (Math.abs(actual - expectedSec) <= toleranceSec) {
+      this.durationGateSettled = true; // confirmed — stop re-checking this load
+      return;
+    }
+    this.durationGateSettled = true;
+    const source = this.currentSource;
+    console.warn(
+      `[elfura-player] duration mismatch: ${source.sourceId} reports ${Math.round(actual / 60)}min, ` +
+      `title expects ${expectedMin}min ±${Math.round(toleranceSec / 60)}min — rejecting source, wrong content never plays`,
+    );
+    this.markCandidateFailed(source);
+    queueMicrotask(() => {
+      if (!this.destroyed && this.currentSource?.id === source.id) this.failover();
+    });
   }
 
   /**
@@ -2375,6 +2698,14 @@ export class ElfuraPlayer {
     if (bufferingDiff) return bufferingDiff;
     const capabilityDiff = this.compareWithinSourcePriorityTier(a, b);
     if (capabilityDiff) return capabilityDiff;
+
+    // Equal measured capability: the higher-bandwidth rendition first. The
+    // hierarchy above is untouched; this only orders otherwise-tied rows
+    // (max manifest bitrate, high to low) for quality-seeking viewers.
+    const bitrateA = typeof a.maxBitrate === 'number' && a.maxBitrate > 0 ? a.maxBitrate : -1;
+    const bitrateB = typeof b.maxBitrate === 'number' && b.maxBitrate > 0 ? b.maxBitrate : -1;
+    const bitrateDiff = bitrateB - bitrateA;
+    if (bitrateDiff) return bitrateDiff;
 
     // Source identity is only a final media-priority tie-break. Keep Source 1
     // behind other eligible lanes even when no language preference is active.
@@ -2817,6 +3148,7 @@ export class ElfuraPlayer {
     const controller = new AbortController();
     this.resolveAbort = controller;
     this.languageSearchDeadended = false;
+    this.noStartFailoverStreak = 0;
     const generation = ++this.resolveGeneration;
     const fetchForRecovery = globalThis.fetch.bind(globalThis);
     const isCurrent = () => !this.destroyed && this.resolveGeneration === generation && !controller.signal.aborted;
@@ -2973,7 +3305,7 @@ export class ElfuraPlayer {
       if (Array.isArray(data.sourceGroups)) {
         this.sourceGroups = [...new Set(data.sourceGroups.filter((id): id is string => typeof id === 'string' && /^source-[1-9]\d{0,3}$/.test(id)))].slice(0, 32);
       } else {
-        this.sourceGroups = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+        this.sourceGroups = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
       }
       if (data.media) {
         const previousMedia = this.mediaInfo;
@@ -3146,6 +3478,9 @@ export class ElfuraPlayer {
                     (source.audioTracks ?? []).some((track) => matchScore(wanted, track.lang) >= 0) ||
                     source.multiAudio
                   ))) {
+                // A recovery group that actually reports the language is new
+                // evidence — re-arm the dead-end breaker for this retry.
+                this.languageSearchDeadended = false;
                 void this.setInitialAudioPreference(wanted);
               }
               // Group recovery is a separate late-arrival path from wave
@@ -3213,6 +3548,7 @@ export class ElfuraPlayer {
     const episodeGeneration = this.episodeGeneration;
     const prevTime = preservePosition && Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
     const wasPlaying = preservePosition && !this.video.paused;
+    this.sourceSwitchBufferingGraceOptionId = prevTime > 0.5 ? opt.id : null;
 
     this.currentSource = opt;
     cfg.src = opt.url;
@@ -3433,10 +3769,16 @@ export class ElfuraPlayer {
     this.confirmAudioTrack(track, true);
   }
 
-  private switchHlsAudioTrack(trackId: number, requestSeq: number, timeoutMs = 6_000): Promise<boolean> {
+  private switchHlsAudioTrack(trackId: number, requestSeq: number, timeoutMs?: number): Promise<boolean> {
     const hls = this.hls;
     const Hls = this.HlsClass;
     if (!hls || !Hls) return Promise.resolve(false);
+    // The switch ack (AUDIO_TRACK_SWITCHED) only lands after the target audio
+    // playlist loads. A flat6 s budget timed out on slow lanes, reverted the
+    // switch, and dumped the viewer into the exhaustive source search — the
+    // "pick one audio → every source fails" cascade. Scale with the lane's
+    // manifest ladder like every other load budget.
+    const budget = timeoutMs ?? Math.max(6_000, playbackTimeouts(this.currentSource?.traits).manifest + 2_000);
     const target = hls.audioTracks.find((track, index) => (track.id ?? index) === trackId);
     if (!target) return Promise.resolve(false);
     const previousTrackId = hls.audioTrack;
@@ -3467,7 +3809,7 @@ export class ElfuraPlayer {
       };
 
       hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, onSwitched);
-      timer = window.setTimeout(() => finish(false), timeoutMs);
+      timer = window.setTimeout(() => finish(false), budget);
       try {
         hls.audioTrack = trackId;
       } catch {
@@ -3606,10 +3948,13 @@ export class ElfuraPlayer {
       return false;
     }
 
-    // A user-requested language switch is a fresh attempt. Startup/failover
-    // probes may have marked a usable dub as failed after a transient timeout;
-    // setSource already clears these flags for manual server picks, so do the
-    // same here before searching language-compatible candidates.
+    // A language switch (manual or automatic re-application) starts from a
+    // fresh failure set: startup/failover probes may have marked a usable dub
+    // failed after a transient timeout, and display ranking must reflect the
+    // measured metadata again. The Hindi "switching forever at 00:00" storm is
+    // bounded elsewhere — the sticky dead-end below stops automatic gauntlet
+    // re-entry, and the no-start failover cap stops chain walking — so this
+    // clear must stay for the late-wave priority self-heal.
     this.failedSourceIds.clear();
     this.failedFingerprints.clear();
 
@@ -3768,6 +4113,11 @@ export class ElfuraPlayer {
     allowReportedSourceChoice = false,
     manualRequest = false,
   ): Promise<boolean> {
+    // A dead-end gauntlet is sticky for automatic requests: track-discovery
+    // and late-evidence re-applications used to re-enter it (the impl resets
+    // the breaker on entry), restarting the whole probe chain on every lane
+    // death. The viewer's explicit request still re-probes.
+    if (this.languageSearchDeadended && !manualRequest) return Promise.resolve(false);
     const inflight = this.audioSearchInflight ??= new Map();
     const inflightKey = `${targetLang}\n${allowReportedSourceChoice ? 'reported' : 'measured'}\n${manualRequest ? 'manual' : 'automatic'}`;
     const running = inflight.get(inflightKey);
@@ -3804,6 +4154,15 @@ export class ElfuraPlayer {
         : null;
     const savedTime = Number.isFinite(this.video.currentTime) ? this.video.currentTime : 0;
     const wasPlaying = !this.video.paused;
+    // A manual audio pick must never leave the viewer worse off than before the
+    // tap: if the requested language cannot be satisfied, the source that was
+    // already playing keeps playing. Production trace: picking "Bangla" from
+    // the startup picker tore the healthy source down, dead-ended the search
+    // and churned failovers — one audio tap reported as "all sources fail".
+    // Automatic language searches (boot preferences) keep the fallback path.
+    const manualPreserve = manualRequest && prevWorkingSource
+      ? { source: prevWorkingSource, time: savedTime, playing: wasPlaying }
+      : null;
 
     const matchesOrCanCarryLang = (source: SourceOption): boolean => {
       if (targetLang === 'und') {
@@ -3875,6 +4234,8 @@ export class ElfuraPlayer {
         !measuredSingleLanguageMatches && !measuredSidecarMatch;
       if ((hasMeasuredMultipleLanguages && !nativeMatch && !externalMatch) ||
           (reportOnlyMatch && !nativeMatch && !externalMatch && !allowReportedSourceChoice)) return false;
+      const reportOnlySelection = reportOnlyMatch && allowReportedSourceChoice &&
+        !nativeMatch && !externalMatch;
 
       // A sidecar matched during the engine probe still needs to be attached to
       // the video clock. Merely setting currentAudio would change the label while
@@ -3918,8 +4279,6 @@ export class ElfuraPlayer {
           ref: targetLang,
           default: true,
         };
-      const reportOnlySelection = reportOnlyMatch && allowReportedSourceChoice &&
-        !nativeMatch && !externalMatch;
       if (!reportOnlySelection) this.currentAudio = matchedTrack;
       else if (this.currentAudio?.reported) this.currentAudio = null;
       if (this.input.config.persistAudio && targetLang !== 'und') savePreferredAudio(targetLang);
@@ -4080,6 +4439,33 @@ export class ElfuraPlayer {
     const cleanName = displayLabel || languageLabel(targetLang);
     const unavailableMessage = `No ${cleanName} audio was found in the available sources.`;
 
+    if (manualPreserve) {
+      // Unsatisfiable manual pick: keep the viewer exactly where they were.
+      const intact =
+        !attachedViaProbe.has(manualPreserve.source.id) &&
+        this.currentSource?.id === manualPreserve.source.id &&
+        !this.isCandidateFailed(this.currentSource!);
+      if (intact) {
+        this.shell.dataset.buffering = 'false';
+        this.emit(this.video.paused ? 'pause' : 'play');
+      } else {
+        await this.activateSourceOption(manualPreserve.source, manualPreserve.time > 0.5);
+        if (manualPreserve.time > 0.5 && manualPreserve.playing) {
+          void this.play();
+        } else {
+          this.emit(this.video.paused ? 'pause' : 'play');
+        }
+      }
+      this.emit('audio:unavailable', {
+        lang: targetLang,
+        label: cleanName,
+        triedSources: candidates.length,
+        message: unavailableMessage,
+        manual: true,
+      });
+      return false;
+    }
+
     // Restore playable video so the player does not remain on a dead/unloaded screen
     const fallbackOpt =
       prevWorkingSource ?? this.sources.find((s) => !this.isCandidateFailed(s)) ?? null;
@@ -4237,6 +4623,7 @@ export class ElfuraPlayer {
       this.currentSubtitle = track;
       this.renderer?.setEnabled(true);
       this.renderer?.setCues(this.cues);
+      this.applyLearnedSubtitleOffset();
       this.emit('subtitleChange', { id: track.id, lang: track.lang, label: track.label });
       return true;
     } catch (err) {
@@ -4494,6 +4881,37 @@ export class ElfuraPlayer {
     this.renderer?.refresh();
     this.assRenderer?.setTimeOffset(-this.subtitleOffsetSec);
     this.emit('subtitleOffsetChange', { offsetSec: this.subtitleOffsetSec });
+    // Remember the dial-in for this provider + language so the next episode
+    // opens already synced instead of asking the viewer to redo it.
+    const key = this.currentSubtitleSyncKey();
+    if (key) learnSubtitleOffset(this.resolveSubSyncStorage(), key, this.subtitleOffsetSec);
+  }
+
+  private resolveSubSyncStorage(): SubSyncStorage | null {
+    if (this.subSyncStorage) return this.subSyncStorage;
+    try {
+      return (globalThis as { localStorage?: SubSyncStorage }).localStorage ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private currentSubtitleSyncKey(): string | null {
+    const track = this.currentSubtitle;
+    if (!track) return null;
+    const sourceId = this.currentSource?.sourceId ?? this.subtitleSourceKey;
+    if (!sourceId) return null;
+    return subSyncKey(sourceId, track);
+  }
+
+  /** Re-apply a previously learned offset when the same provider track loads. */
+  private applyLearnedSubtitleOffset(): void {
+    const key = this.currentSubtitleSyncKey();
+    if (!key) return;
+    const learned = recallSubtitleOffset(this.resolveSubSyncStorage(), key);
+    if (learned !== null && learned !== this.subtitleOffsetSec) {
+      this.setSubtitleOffset(learned);
+    }
   }
 
   nudgeSubtitleOffset(deltaSec: number): number {
@@ -5022,17 +5440,124 @@ export class ElfuraPlayer {
     }
   }
 
+  private clearStallWatchdog(): void {
+    if (this.stallWatchdogTimer) {
+      clearTimeout(this.stallWatchdogTimer);
+      this.stallWatchdogTimer = null;
+    }
+  }
+
+  /**
+   * Post-join stall recovery. The startup watchdog dies on `loadeddata`, so a
+   * source that delivers some bytes and then wedges — the classic
+   * switch-language / switch-quality / switch-source infinite spinner —
+   * previously had NO recovery path at all: `waiting` fired, no timer was
+   * armed, and the viewer stared at the spinner forever.
+   *
+   * Arm on `waiting`, disarm on `playing`. A recent byte pulse (same 8 s
+   * window the startup watchdog trusts) re-arms so a slow lane is not
+   * condemned. Clean-history lanes get the normal 45 s episode budget; sources
+   * already measured as stall-prone are capped at 12 s so repeat buffering
+   * cannot pin the viewer indefinitely.
+   */
+  private stallWatchdogEpisodeMs(): number {
+    const sourceId = this.currentSource?.sourceId;
+    // Once a lane has accumulated repeated, measured stalls, stop granting it
+    // the full 45-second grace period on every subsequent buffering episode.
+    return sourceId && this.isSourceBufferingProne(sourceId) ? 12_000 : 45_000;
+  }
+
+  private stallWatchdogInterval(): number {
+    // Recovery, not a join race: give a source with a clean history the normal
+    // patient window. A lane already proven stall-prone gets a shorter check so
+    // its bounded episode budget can actually advance rather than re-arming for
+    // another 25–30 seconds after each HTTP/byte pulse.
+    const sourceId = this.currentSource?.sourceId;
+    if (sourceId && this.isSourceBufferingProne(sourceId)) {
+      return Math.min(this.stallWatchdogMs || 5_000, 5_000);
+    }
+    return this.stallWatchdogMs ||
+      Math.max(25_000, playbackTimeouts(this.currentSource?.traits).startup * 2);
+  }
+
+  private armStallWatchdog(): void {
+    this.clearStallWatchdog();
+    if (this.destroyed) return;
+    // First join of a never-played player is the startup watchdog's domain —
+    // keep its exact pre-existing semantics untouched. This watchdog exists
+    // for POST-playback wedges: the viewer was watching, switched
+    // source/language/quality, and the new lane froze after delivering bytes.
+    if (!this.lastPlayingAt) return;
+    if (!this.stallWatchdogDeadline) this.stallWatchdogDeadline = Date.now() + this.stallWatchdogEpisodeMs();
+    const seq = this.engineLoadSeq;
+    const timeout = this.stallWatchdogInterval();
+    this.stallWatchdogTimer = setTimeout(() => {
+      this.stallWatchdogTimer = null;
+      // A newer engine load owns recovery; its own `waiting` arms a fresh one.
+      if (this.destroyed || seq !== this.engineLoadSeq) return;
+      if (this.video.ended) {
+        this.stallWatchdogDeadline = 0;
+        return;
+      }
+      // Stale timer: playback already resumed.
+      if (this.shell.dataset.buffering !== 'true') {
+        this.stallWatchdogDeadline = 0;
+        return;
+      }
+      // The viewer paused mid-stall — keep the budget ticking, never fail over
+      // a deliberately paused player.
+      if (this.video.paused) {
+        this.armStallWatchdog();
+        return;
+      }
+      // Language probes carry their own deadlines; they also re-enter `waiting`.
+      if (this.activeProbe) {
+        this.armStallWatchdog();
+        return;
+      }
+      const withinDeadline = Date.now() < this.stallWatchdogDeadline;
+      if (withinDeadline && Date.now() - this.attemptPulseAt <= 8_000) {
+        this.armStallWatchdog();
+        return;
+      }
+      this.stallWatchdogDeadline = 0;
+      this.failover();
+    }, timeout);
+  }
+
   private armStartupWatchdog(expectedSourceId: string | undefined, gaveProgressGrace = false): void {
     this.clearStartupWatchdog();
     if (!expectedSourceId || this.activeProbe) return;
+    const armedTime = this.video.currentTime;
     this.startupWatchdogTimer = setTimeout(() => {
       this.startupWatchdogTimer = null;
       if (
         this.destroyed ||
         this.activeProbe ||
-        this.currentSource?.id !== expectedSourceId ||
-        this.video.readyState >= 2
+        this.currentSource?.id !== expectedSourceId
       ) {
+        return;
+      }
+      if (this.video.readyState >= 2) {
+        // Data is present but the stream may still be wedged (a dead level that
+        // never delivers a first frame, or a decoder that never starts) — the
+        // old early-return here left those hung forever at e.g. "480p".
+        if (this.video.paused || this.video.ended) return;
+        if (this.video.currentTime > armedTime + 0.05) {
+          // Media time advanced: alive, keep watching the join.
+          this.armStartupWatchdog(expectedSourceId, true);
+          return;
+        }
+        if (!gaveProgressGrace) {
+          // One extra window so a healthy-but-slow first frame is never
+          // condemned. Byte pulses deliberately do NOT extend this branch
+          // further: a lane that keeps fetching while the media clock never
+          // moves is a decoder wedge, and the pulse-driven re-arm pinned it
+          // at 00:00 forever.
+          this.armStartupWatchdog(expectedSourceId, true);
+          return;
+        }
+        this.failover();
         return;
       }
       // A parsed manifest proves the stream made progress; let playlists and
@@ -5051,11 +5576,85 @@ export class ElfuraPlayer {
         return;
       }
       this.failover();
-    }, playbackTimeouts(this.currentSource?.traits).startup);
+    }, this.startupWatchdogMs || playbackTimeouts(this.currentSource?.traits).startup);
+  }
+
+  /**
+   * Decoder-wedge recovery: video frames can freeze while the media clock
+   * (and the audio) keeps running, leaving A/V mismatched until the viewer
+   * seeks by hand. While playing, watch presented-frame time against the
+   * clock and issue a tiny back-seek to flush the decoder queue when they
+   * drift past tolerance. Uses requestVideoFrameCallback (frame callbacks
+   * stop firing outright when the decoder wedges) plus a 1s tick for the
+   * frozen-frame case; entirely inert when the API is missing or the tab
+   * is hidden.
+   */
+  private startAvSyncWatchdog(): void {
+    this.stopAvSyncWatchdog();
+    if (this.destroyed) return;
+    const v = this.video as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: (now: number, meta: { mediaTime: number }) => void) => number;
+      cancelVideoFrameCallback?: (handle: number) => void;
+    };
+    if (typeof v.requestVideoFrameCallback !== 'function') return;
+    const step = (_now: number, meta: { mediaTime: number }) => {
+      if (this.destroyed || v.paused || v.ended) {
+        this.avFrameHandle = null;
+        return;
+      }
+      this.avLastFrameMediaTime = Number.isFinite(meta?.mediaTime) ? meta.mediaTime : null;
+      this.avLastFrameAtMs = Date.now();
+      this.avFrameHandle = v.requestVideoFrameCallback!(step);
+    };
+    this.avFrameHandle = v.requestVideoFrameCallback(step);
+    this.avSyncTimer = setInterval(() => this.avResyncTick(), 1_000);
+  }
+
+  private stopAvSyncWatchdog(): void {
+    if (this.avSyncTimer) {
+      clearInterval(this.avSyncTimer);
+      this.avSyncTimer = null;
+    }
+    if (this.avFrameHandle !== null) {
+      const v = this.video as HTMLVideoElement & { cancelVideoFrameCallback?: (handle: number) => void };
+      if (typeof v.cancelVideoFrameCallback === 'function') {
+        try { v.cancelVideoFrameCallback(this.avFrameHandle); } catch { /* already fired */ }
+      }
+      this.avFrameHandle = null;
+    }
+    this.avLastFrameMediaTime = null;
+    this.avLastFrameAtMs = null;
+  }
+
+  private avResyncTick(): void {
+    if (this.destroyed) return;
+    const v = this.video;
+    const state: AvResyncState = {
+      currentTime: v.currentTime,
+      lastFrameMediaTime: this.avLastFrameMediaTime,
+      lastFrameAtMs: this.avLastFrameAtMs,
+      nowMs: Date.now(),
+      paused: v.paused,
+      ended: v.ended,
+      buffering: this.shell.dataset.buffering === 'true',
+      seeking: v.seeking,
+      hidden: typeof document !== 'undefined' ? document.hidden : false,
+      lastResyncAtMs: this.avLastResyncAtMs,
+      lastSeekAtMs: this.avLastSeekAtMs,
+    };
+    if (!evaluateAvResync(state)) return;
+    this.avLastResyncAtMs = Date.now();
+    // A tiny back-seek re-positions the media pipeline at the clock, flushing
+    // the stalled decoder queue — the same recovery a viewer performs by hand.
+    try {
+      v.currentTime = Math.max(0, v.currentTime - 0.05);
+    } catch { /* detached or seeking already */ }
   }
 
   private teardownEngine(): void {
     this.subtitleRequestSeq++;
+    this.hasStartedPlayback = false;
+    this.stopAvSyncWatchdog();
     this.clearStartupWatchdog();
     this.clearNativeAudioTrackListeners();
     // Native media uses a property handler (rather than an engine instance), so
@@ -5234,7 +5833,7 @@ export class ElfuraPlayer {
     // XHR progress (see xhrSetup) count as signs of life for this attempt.
     const timeouts = playbackTimeouts(this.currentSource?.traits);
     const hls = new Hls({
-      ...hlsEngineConfig(timeouts, startHintSec),
+      ...hlsEngineConfig(timeouts, startHintSec, this.currentSource?.maxBitrate ?? 0),
       xhrSetup: (xhr, reqUrl) => {
         // Any byte that actually moves proves the attempt is alive. Without
         // this, a trickle-speed pipe (slow manifest, 40 KB/s segments) looked
@@ -5262,6 +5861,7 @@ export class ElfuraPlayer {
     }
 
     let startupFragErrors = 0;
+    this.recentHlsRequestFailures = [];
     hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
       // Guard against HEVC-only levels on MSE engines without hardware HEVC support
       const hasPlayableCodec =
@@ -5294,6 +5894,11 @@ export class ElfuraPlayer {
       if (this.currentSource && !this.currentSource.qualityLabelsUnreliable && data.levels.length) {
         const heights = [...new Set(this.qualityLevels.map(level => level.height).filter(height => height > 0))];
         this.recordDiscoveredQualityEvidence(this.currentSource, heights, heights.length);
+        const peak = this.qualityLevels.reduce((max, level) => Math.max(max, level.bitrate || 0), 0);
+        if (peak > 0) {
+          this.recordDiscoveredMaxBitrate(this.currentSource, peak);
+          this.syncFragLoadBudget(this.hls, peak);
+        }
       }
       this.emit('qualityLevels', this.qualityLevels);
       this.applyQualityCap();
@@ -5353,6 +5958,9 @@ export class ElfuraPlayer {
 
     hls.on(Hls.Events.FRAG_LOADED, () => {
       startupFragErrors = 0;
+      // A successful media fragment proves the lane recovered; do not carry an
+      // old burst of 403/429 responses into a later unrelated request.
+      this.recentHlsRequestFailures = [];
     });
 
     // The truth behind "Auto": what ABR is really serving right now.
@@ -5387,9 +5995,17 @@ export class ElfuraPlayer {
         return;
       }
 
+      const responseCode = Number(data.response?.code ?? data.networkDetails?.status);
+      if (!data.fatal && this.hasStartedPlayback && !this.activeProbe &&
+          this.shouldFailoverRepeatedHlsRequestFailure(details, responseCode)) {
+        this.recentHlsRequestFailures = [];
+        this.handleFatal(data.type, true);
+        return;
+      }
+
       if (
         !data.fatal &&
-        this.video.readyState === 0 &&
+        !this.hasStartedPlayback &&
         /^(?:fragLoadError|fragLoadTimeOut|keyLoadError|keyLoadTimeOut|levelLoadError|levelLoadTimeOut|audioTrackLoadError|audioTrackLoadTimeOut)$/i.test(details)
       ) {
         startupFragErrors++;
@@ -5417,6 +6033,11 @@ export class ElfuraPlayer {
     if (this.currentSource && !this.currentSource.qualityLabelsUnreliable) {
       const heights = [...new Set(this.qualityLevels.map(level => level.height).filter(height => height > 0))];
       this.recordDiscoveredQualityEvidence(this.currentSource, heights, heights.length);
+      const peak = this.qualityLevels.reduce((max, level) => Math.max(max, level.bitrate || 0), 0);
+      if (peak > 0) {
+        this.recordDiscoveredMaxBitrate(this.currentSource, peak);
+        this.syncFragLoadBudget(this.hls, peak);
+      }
     }
     this.emit('qualityLevels', this.qualityLevels);
   }
@@ -5805,6 +6426,25 @@ export class ElfuraPlayer {
     }
   }
 
+  private shouldFailoverRepeatedHlsRequestFailure(details: string, status: number, now = Date.now()): boolean {
+    // Authentication/permission, missing segments, rate-limit, upstream server
+    // and repeated playlist/fragment timeouts do not become healthy merely
+    // because hls.js labels each retry non-fatal. Ignore buffer/decoder and
+    // aborted-switch events; only count actual media request failures.
+    const requestFailure = /^(?:frag|level|audioTrack|key)Load(?:Error|TimeOut)$/i.test(details);
+    const httpFailure = status === 401 || status === 403 || status === 429 || (status >= 500 && status <= 599);
+    if (!requestFailure && !httpFailure) return false;
+    this.recentHlsRequestFailures = this.recentHlsRequestFailures.filter(at => now - at <= 20_000);
+    this.recentHlsRequestFailures.push(now);
+    // Production Source 5 evidence shows missing fragments and HTTP-200 CSS/JS
+    // assets masquerading as media. The relay now rejects those assets with 502
+    // after its own bounded upstream retries. One 404/502 may be an edge blip;
+    // two within 20s are enough to abandon the broken lane before a third HLS
+    // retry cycle compounds the stall.
+    const threshold = status === 404 || status === 502 ? 2 : 3;
+    return this.recentHlsRequestFailures.length >= threshold;
+  }
+
   private handleFatal(type: string, immediateFailover = false): void {
     if (this.activeProbe) {
       this.activeProbe.settle({ ok: false, loadFailed: true });
@@ -5919,13 +6559,25 @@ export class ElfuraPlayer {
    */
   private failover(): void {
     this.clearLateSourceUpgradeInFlight();
+    this.noStartFailoverStreak = this.hasStartedPlayback ? 0 : (this.noStartFailoverStreak ?? 0) + 1;
     if (this.sources.length > 1) {
       if (this.currentSource) this.markCandidateFailed(this.currentSource);
+
+      // Four consecutive failovers without a single started stream is a dead
+      // title (or a dead language set), not a ranking problem: skip the rest
+      // of the chain and take the one-shot recovery/terminal path instead of
+      // hopping sources for minutes at 00:00.
+      if (!this.activeProbe && !this.hasStartedPlayback && (this.noStartFailoverStreak ?? 0) >= 4) {
+        this.recoverExhaustedSources();
+        return;
+      }
 
       // A URL audio hint only ranks the initial choice; it must not start a
       // language gauntlet or bias later failover. Explicit/stored preferences
       // retain their language-aware recovery behavior.
       const failoverLang = this.hasInitialOnlyUrlAudioPreference() ? '' : this.desiredAudioLang;
+      const requestedGroup = this.manualSourceGroup ??
+        (this.input.config.source ? String(this.input.config.source) : null);
       const hasEligibleMultiQualityFallback = this.sources.some(source =>
         source.id !== this.currentSource?.id &&
         !this.isCandidateFailed(source) &&
@@ -5933,7 +6585,7 @@ export class ElfuraPlayer {
         source.runtimeMatch !== false &&
         sourceHasRealQualityLadder(source),
       );
-      if (failoverLang && !this.languageSearchDeadended && !this.manualSourceGroup &&
+      if (failoverLang && !this.languageSearchDeadended && !requestedGroup &&
           !hasEligibleMultiQualityFallback) {
         void this.searchRawSourcesForLanguage(failoverLang, languageLabel(failoverLang), new Set(this.failedSourceIds));
         return;
@@ -5943,10 +6595,11 @@ export class ElfuraPlayer {
       const ordered = [...this.sources.slice(curIdx + 1), ...this.sources.slice(0, Math.max(0, curIdx))].filter(
         (s) => !this.isCandidateFailed(s),
       );
-      // A manual server choice is a preference for that provider family, not
-      // just one row. Try its remaining options before crossing to another one.
-      const selectedManualGroup = this.currentSource?.sourceId === this.manualSourceGroup
-        ? this.manualSourceGroup : null;
+      // An explicit URL-selected provider, like a manual server pick, is a
+      // preference during failover. Do not silently cross providers while a
+      // usable lane from the requested family remains.
+      const selectedManualGroup = this.currentSource?.sourceId === requestedGroup
+        ? requestedGroup : null;
       // After a requested-language search dead-ends, keep that choice first
       // where evidence allows, then use the same language-aware priority order.
       const lang = failoverLang;
@@ -6369,26 +7022,57 @@ export class ElfuraPlayer {
     v.addEventListener('play', () => this.emit('play', {}));
     v.addEventListener('pause', () => {
       this.clearSourceBufferingObservation();
+      this.clearSourceBufferingCleanSession();
+      this.stopAvSyncWatchdog();
       this.emit('pause', {});
     });
-    v.addEventListener('seeking', () => this.clearSourceBufferingObservation());
+    v.addEventListener('seeking', () => {
+      // A source replacement seeks back to the outgoing playhead as part of its
+      // own startup. Keep the replacement lane's wait observation intact; only
+      // ordinary viewer-initiated seeks should clear stall measurement.
+      if (this.sourceSwitchBufferingGraceOptionId !== this.currentSource?.id) {
+        this.clearSourceBufferingObservation();
+      }
+      this.clearSourceBufferingCleanSession();
+      this.avLastSeekAtMs = Date.now();
+    });
+    v.addEventListener('seeked', () => {
+      if (!v.paused && !v.ended) this.beginSourceBufferingCleanSession();
+    });
     const retryPendingLateSourceUpgrade = () => {
       if (this.lateSourceUpgradePending) this.maybeUpgradeToBetterLateSource();
     };
     v.addEventListener('canplay', retryPendingLateSourceUpgrade);
     v.addEventListener('seeked', retryPendingLateSourceUpgrade);
     v.addEventListener('ended', () => {
+      this.stopAvSyncWatchdog();
       this.emit('ended', {});
       if (this.input.config.autoplayNextEp || this.input.config.next) this.emit('episode:next', {});
     });
     v.addEventListener('waiting', () => {
+      this.clearSourceBufferingCleanSession();
       this.beginSourceBufferingObservation();
+      this.armStallWatchdog();
+      // Before the first `playing` the stall watchdog is inert; keep the
+      // startup watchdog watching joins that stall between data and frames.
+      if (!this.lastPlayingAt && !this.startupWatchdogTimer && this.currentSource) {
+        this.armStartupWatchdog(this.currentSource.id);
+      }
       this.emit('buffering', {});
     });
-    v.addEventListener('loadeddata', () => this.clearStartupWatchdog());
     v.addEventListener('playing', () => {
       this.finishSourceBufferingObservation();
+      if (this.sourceSwitchBufferingGraceOptionId === this.currentSource?.id) {
+        this.sourceSwitchBufferingGraceOptionId = null;
+      }
+      this.beginSourceBufferingCleanSession();
       this.clearStartupWatchdog();
+      this.clearStallWatchdog();
+      this.stallWatchdogDeadline = 0;
+      this.lastPlayingAt = Date.now();
+      this.hasStartedPlayback = true;
+      this.noStartFailoverStreak = 0;
+      this.startAvSyncWatchdog();
       this.emit('buffered', {});
       // A better source must prove it can play before we consider another
       // promotion. The engine sequence prevents a stale event from the previous
@@ -6408,13 +7092,17 @@ export class ElfuraPlayer {
     v.addEventListener('loadedmetadata', () => {
       this.captureSubtitleStreamDuration();
       void this.fetchBackgroundSkipMarkers();
+      this.durationGateSettled = false;
+      this.confirmLoadedDurationMatchesTitle(v);
     });
     v.addEventListener('durationchange', () => {
+      if (!this.durationGateSettled) this.confirmLoadedDurationMatchesTitle(v);
       this.emit('durationchange', { duration: v.duration });
       if (this.subtitleDurationLoadSeq === this.engineLoadSeq) this.captureSubtitleStreamDuration();
       this.emit('segments:invalidate', {});
     });
     v.addEventListener('timeupdate', () => {
+      this.recordSourceBufferingCleanProgress();
       const d = Number.isFinite(v.duration) ? v.duration : 0;
       const payload = { time: v.currentTime, duration: d };
       this.bus.emit('timeupdate', payload);

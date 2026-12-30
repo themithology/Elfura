@@ -51,7 +51,7 @@ jobs:
       - name: Probe deployed site end to end
         run: node backend/test/live-site-probe.mjs
         env:
-          SITE_ORIGIN: https://embed.theogpiratebot.online
+          SITE_ORIGIN: https://embed.theogpiratebot.to
           PROBE_TYPE: ${{ matrix.type }}
           PROBE_TMDB: ${{ matrix.tmdb }}
 
@@ -68,7 +68,7 @@ jobs:
       - name: Probe the deployed Source 6 through the production relay
         run: node backend/test/live-site-probe.mjs
         env:
-          SITE_ORIGIN: https://embed.theogpiratebot.online
+          SITE_ORIGIN: https://embed.theogpiratebot.to
           PROBE_TYPE: movie
           PROBE_TMDB: '693134'
           PROBE_SOURCE: source-6
@@ -86,7 +86,7 @@ jobs:
       - name: Probe the deployed Source 5 through the production relay
         run: node backend/test/live-site-probe.mjs
         env:
-          SITE_ORIGIN: https://embed.theogpiratebot.online
+          SITE_ORIGIN: https://embed.theogpiratebot.to
           PROBE_TYPE: tv
           PROBE_TMDB: '46260'
           PROBE_SEASON: '1'

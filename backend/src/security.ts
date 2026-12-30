@@ -16,13 +16,28 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
 import zlib from 'node:zlib';
+import { lookup as dnsLookup } from 'node:dns';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 /* ------------------------------------------------------------------ */
 /* Client identity & Origin checks                                     */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Client identity trust policy.
+ *
+ * `CF-Connecting-IP` / `X-Forwarded-For` are only meaningful when a trusted
+ * reverse proxy (Cloudflare) sets them. When Elfura is exposed directly, any
+ * client can forge them and rotate the identity that rate limiters and
+ * playback-token IP binding key on. Operators running without a trusted proxy
+ * MUST set `ELFURA_TRUST_PROXY_HEADERS=0` so identity falls back to the real
+ * socket address. The default keeps the historical trusting behaviour for
+ * proxied deployments (the documented production topology).
+ */
+const trustProxyHeaders = process.env.ELFURA_TRUST_PROXY_HEADERS !== '0';
+
 export function getClientIp(req: IncomingMessage): string {
+  if (!trustProxyHeaders) return req.socket.remoteAddress || '0.0.0.0';
   const cf = req.headers['cf-connecting-ip'];
   if (typeof cf === 'string' && cf.trim()) return cf.trim();
   const xff = req.headers['x-forwarded-for'];
@@ -36,7 +51,7 @@ function uaFingerprint(req: IncomingMessage): string {
 }
 
 const BOT_UA_RE =
-  /\b(curl|wget|python-requests|python-urllib|aiohttp|httpx|scrapy|go-http-client|libwww-perl|yt-dlp|youtube-dl|ffmpeg|lavf|libavformat|aria2)\b/i;
+  /\b(curl|wget|python-requests|python-urllib|aiohttp|httpx|scrapy|go-http-client|libwww-perl|yt-dlp|youtube-dl|ffmpeg|lavf|libavformat|aria2|okhttp|dalvik|exoplayer|axios|postman|powershell|faraday|winhttp|wininet)\b/i;
 
 export function isLikelyAutomatedScraper(req: IncomingMessage, isProd: boolean): boolean {
   if (!isProd) return false;
@@ -411,8 +426,70 @@ export function matchesRestrictedOrigin(rawUrl: string, origin: string): boolean
     if (!isPublicMediaUrl(url.href)) return false;
     if (origin === '*public*') return true;
     const allowed = new URL(origin);
-    return allowed.protocol === 'https:' && allowed.origin === origin && !allowed.username && !allowed.password && url.origin === origin;
+    if (allowed.protocol !== 'https:' || allowed.origin !== origin || allowed.username || allowed.password) return false;
+    if (url.origin === origin) return true;
+    // Confinement is apex-scoped: a measured origin may serve manifests and
+    // segments from sibling subdomains of one apex (the vidly rotation split
+    // masters on api.* from segments on simp.*). Same host, subdomains of the
+    // allowed host, nothing else — foreign apexes and suffix spoofs
+    // (safe.example.evil.example) stay refused.
+    return url.protocol === 'https:' && url.hostname.endsWith(`.${allowed.hostname}`);
   } catch { return false; }
+}
+
+/** True for IPv4 addresses the relay must never dial (loopback, RFC1918, link-local, CGNAT, multicast). */
+function isPrivateIpv4Host(a: number, b: number): boolean {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
+  );
+}
+
+/**
+ * True for IPv6 literals that are private or can embed a private IPv4 address.
+ *
+ * The URL parser canonicalizes IPv4-mapped literals to hex pairs
+ * (`https://[::ffff:127.0.0.1]/` becomes `::ffff:7f00:1`), so a dotted-quad
+ * check alone never sees the embedded address — that gap let mapped loopback
+ * and cloud-metadata targets slip past the guard. NAT64 (`64:ff9b::/96`),
+ * 6to4 (`2002::/16`) and Teredo (`2001:0::/32`) embed IPv4 the same way and
+ * fail closed here; every other global-unicast literal stays allowed, matching
+ * the case-study rule that public mapped addresses (e.g. `::ffff:808:808`) are
+ * not private.
+ */
+function isPrivateIpv6Host(host: string): boolean {
+  if (host === '::' || host === '::1') return true;
+  // fc00::/7 unique-local, fe80::/10 link-local, ff00::/8 multicast
+  if (host.startsWith('fc') || host.startsWith('fd') || /^fe[89ab]/.test(host) || host.startsWith('ff')) {
+    return true;
+  }
+  if (host.startsWith('::ffff:')) {
+    const mapped = host.slice('::ffff:'.length);
+    if (net.isIP(mapped) === 4) {
+      const [a, b] = mapped.split('.').map(Number);
+      return isPrivateIpv4Host(a, b);
+    }
+    // Canonical hex-pair form, e.g. 7f00:1 -> 127.0.0.1, a9fe:a9fe -> 169.254.169.254.
+    // Only the first two octets decide every private-range rule, so only the
+    // high word is classified; a low word of 255.255 still lands in >=224 via it.
+    const words = mapped.split(':');
+    if (words.length === 2 && words.every((word) => /^[0-9a-f]{1,4}$/.test(word))) {
+      const high = Number.parseInt(words[0], 16);
+      return isPrivateIpv4Host(high >> 8, high & 255);
+    }
+    return true; // Unexpected mapped representation: fail closed.
+  }
+  // Special-purpose ranges that embed or alias IPv4: fail closed.
+  if (host.startsWith('64:ff9b:') || host.startsWith('2002:') || host.startsWith('2001:0:') || host.startsWith('2001:db8')) {
+    return true;
+  }
+  return false;
 }
 
 export function isSafeUpstreamUrl(rawUrl: string): boolean {
@@ -423,36 +500,25 @@ export function isSafeUpstreamUrl(rawUrl: string): boolean {
     return false;
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
   if (!host || host.endsWith('.local') || host.endsWith('.internal')) {
     return false;
   }
   const allowTestLoopback =
     process.env.NODE_ENV === 'test' && process.env.ELFURA_ALLOW_LOOPBACK_TEST === '1';
-  if (!allowTestLoopback && (host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '::1')) {
-    return false;
+  const ipVersion = net.isIP(host);
+  if (ipVersion === 6) {
+    // IPv6 literals: fail closed except the explicit test-loopback escape.
+    if (allowTestLoopback && host === '::1') return true;
+    return !isPrivateIpv6Host(host);
   }
-  // IPv6 loopback / unique-local / link-local
-  if ((!allowTestLoopback && host === '::1') || host === '::' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
-    return false;
-  }
-  // IPv4 private / loopback / link-local / CGNAT / metadata
-  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+  if (ipVersion === 4) {
+    const [a, b] = host.split('.').map(Number);
     if (allowTestLoopback && a === 127) return true;
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      a >= 224
-    ) {
-      return false;
-    }
+    return !isPrivateIpv4Host(a, b);
+  }
+  if (!allowTestLoopback && (host === 'localhost' || host.endsWith('.localhost'))) {
+    return false;
   }
   return true;
 }
@@ -496,4 +562,70 @@ export function setCloudflareCache(
       res.setHeader('CDN-Cache-Control', 'public, max-age=31536000, immutable');
       break;
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Dial-time public-only DNS for outbound liveness probes              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * `dns.lookup` wrapper used as the connect-time resolver for outbound probe
+ * fetches. Every address is checked against the same private/loopback/
+ * link-local policy as `isSafeUpstreamUrl`, at the moment the socket is
+ * dialed: a hostname that rebinds to a private address between a pre-flight
+ * check and the connection (classic DNS rebinding, e.g. TTL-0 answers) never
+ * gets a socket. Fails closed — a name with no public answer is an error, so
+ * the probe degrades exactly like an unreachable host.
+ */
+function publicOnlyLookup(
+  hostname: string,
+  options: { all?: boolean } | ((...args: never[]) => void),
+  callback?: (err: NodeJS.ErrnoException | null, address?: unknown, family?: number) => void,
+): void {
+  const cb = (typeof options === 'function' ? options : callback) as (
+    err: NodeJS.ErrnoException | null,
+    address?: unknown,
+    family?: number,
+  ) => void;
+  const wantAll = typeof options === 'object' && !!options?.all;
+  dnsLookup(hostname, { all: true, family: 0 }, (err, addresses) => {
+    if (err) return cb(err);
+    const kept = (addresses ?? []).filter((entry) => {
+      if (entry.family === 6) return !isPrivateIpv6Host(entry.address);
+      const quad = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(entry.address);
+      if (!quad) return false; // unexpected shape: fail closed
+      return !isPrivateIpv4Host(Number(quad[1]), Number(quad[2]));
+    });
+    if (kept.length === 0) {
+      const error: NodeJS.ErrnoException = new Error(`no public address for ${hostname}`);
+      error.code = 'ENOTFOUND';
+      return cb(error);
+    }
+    if (wantAll) return cb(null, kept);
+    cb(null, kept[0].address, kept[0].family);
+  });
+}
+
+/**
+ * One shared keep-alive Agent whose connections resolve through
+ * `publicOnlyLookup`. `safeProbeInit` adds it to a probe fetch's init; the
+ * extra `dispatcher` key is ignored by the mocked `globalThis.fetch` that
+ * fixture tests install, so test behaviour is unchanged.
+ */
+let probeDispatcher: unknown = null;
+export function safeProbeInit(init: RequestInit = {}): RequestInit {
+  if (!probeDispatcher && typeof require === 'function') {
+    try {
+      // Non-literal require: keeps esbuild-bundled test/browser bundles from
+      // following this edge (their ESM output cannot `require` builtins), while
+      // the compiled CJS backend loads the real Agent at runtime.
+      const undiciPackage = 'undici';
+      const { Agent } = require(undiciPackage) as typeof import('undici');
+      probeDispatcher = new Agent({ connect: { lookup: publicOnlyLookup as never } });
+    } catch {
+      probeDispatcher = null;
+    }
+  }
+  if (!probeDispatcher) return init;
+  return { ...init, dispatcher: probeDispatcher } as RequestInit;
 }

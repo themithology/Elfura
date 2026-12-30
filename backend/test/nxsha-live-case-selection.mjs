@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   MAX_NXSHA_LIVE_CASES,
   classifyNxshaUhdAttemptFailure,
+  classifyNxshaUhdAudit,
   selectNxshaLiveCases,
 } from './nxsha-live-case-utils.mjs';
 
@@ -58,4 +59,16 @@ const decodedBelowUhd = {
 };
 assert.equal(classifyNxshaUhdAttemptFailure(decodedBelowUhd, 'source-3:6'), 'media-error-4');
 
-console.log('✓ Nxsha UHD audit interleaves movies/TV within 12 cases and distinguishes 502 JSON from container rejection');
+assert.equal(classifyNxshaUhdAudit([
+  { source3OptionCount: 4, discovery: 'no-uhd-option', candidates: [], attempts: [] },
+  { source3OptionCount: 3, discovery: 'no-uhd-option', candidates: [], attempts: [] },
+]), 'provider-no-uhd-offer', 'a provider inventory with no UHD rows is diagnostic, not a player regression');
+assert.equal(classifyNxshaUhdAudit([
+  { source3OptionCount: 4, candidates: [{ id: 'source-3:1' }], attempts: [{ failure: 'unsupported-matroska-container' }] },
+  { source3OptionCount: 3, candidates: [{ id: 'source-3:2' }], attempts: [{ failure: 'relay-http-403' }] },
+]), 'provider-upstream-unavailable', 'invalid-container and upstream HTTP refusals do not blame the browser player');
+assert.equal(classifyNxshaUhdAudit([
+  { source3OptionCount: 4, candidates: [{ id: 'source-3:3' }], attempts: [{ failure: 'playback-timeout' }] },
+]), 'application-regression', 'a candidate that passes relay checks but fails to play remains a failing test');
+
+console.log('✓ Nxsha UHD audit distinguishes provider inventory/upstream failures from browser-player regressions');

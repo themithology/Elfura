@@ -44,8 +44,14 @@ const PREFERRED_LANGUAGE_JOIN_MS = 1_500;
 const ANIME_FIRST_WAVE_JOIN_MS = 1_800;
 /** Floor for one probe window; an inconclusive lane stays available as fallback. */
 const PROBE_MIN_WINDOW_MS = 1000;
-/** Upper bound for the first answer when no adapter has produced candidates yet. */
-const ADAPTER_RACE_MS = 1800;
+/**
+ * Upper bound for the first answer when no adapter has produced candidates yet.
+ * 1500 ms: every pinned fixture either answers within 1.2 s or is deliberately
+ * late (>=4.5 s / gated), and the anime trait window (ANIME_FIRST_WAVE_JOIN_MS)
+ * is a separate post-race wait — so the cap only shortens the worst case for
+ * all-slow/dead provider boards. Sources cut by the cap recover via the late wave.
+ */
+const ADAPTER_RACE_MS = 1500;
 /** Minimum fallback window for a focused single-source recovery call. */
 const SINGLE_SOURCE_BUDGET_MS = 6500;
 /** End-to-end budget for one playback resolve (operator tunable, 3 s floor). */
@@ -865,7 +871,16 @@ export class SourceRegistry {
             // The probe decides whether a title is playable at all, so it gets a
             // real floor even when the response budget is nearly spent. Collapsing
             // this to a few milliseconds turned short budgets into empty lists.
-            AbortSignal.timeout(Math.max(lateOnly ? 900 : probeFloorMs, Math.min(lateOnly ? 1_200 : 1_100, remaining()))),
+            // The upper bound is the queue-admission deadline (aligned with the
+            // gate's own 3 s admission window), not the probe's runtime: under a
+            // synchronized viewer burst the shared ProbeGate (40 probes/process)
+            // queues hundreds of probes, and the old 1.1 s cap cancelled first-wave
+            // measurements while they were still waiting for a gate slot — the
+            // response then shipped without its measured quality ladder or audio
+            // languages. Once admitted, the probe keeps its own execution patience
+            // (see PROBE_EXEC_PATIENCE_MS), so hung probes still cannot hold the
+            // response past the startup budget.
+            AbortSignal.timeout(Math.max(lateOnly ? 900 : probeFloorMs, Math.min(lateOnly ? 1_800 : 3_000, remaining()))),
             priorityProbeUrls.size ? priorityProbeUrls : undefined);
             const byIdx = new Map();
             for (const vc of vFlat) {
@@ -955,12 +970,8 @@ export class SourceRegistry {
         // Lanes the runtime guard rejected stay rejected: the coverage pass below
         // must not smuggle a wrong-length clip back into the list.
         const blockedByRuntime = new Set();
-        // Streams whose measured duration does not match, kept as a last-resort rail
-        // rather than deleted (see the guard below).
-        const wrongRuntime = [];
         /** Lanes this request probed and confirmed dead (see verifyAndFilterCandidatesDetailed). */
         const probedDeadHere = verifiedBatch.probedDead;
-        const allLiveCandidates = [];
         // Escape hatch for an operator who would rather see a wrong-length stream
         // than no stream at all.
         const runtimeGuardEnabled = process.env.ELFURA_RUNTIME_GUARD !== '0';
@@ -976,18 +987,16 @@ export class SourceRegistry {
             if (!media.imdbId && result.metaHint?.imdbId)
                 media.imdbId = result.metaHint.imdbId;
             for (const cand of liveCandidates) {
-                allLiveCandidates.push({ adapter, candidate: cand });
                 // This request measured the runtime a moment ago; the cache may be off.
                 const measuredSec = cand.measuredThisRequest?.durationSec ?? cachedCandidateEvidence(cand)?.durationSec ?? null;
                 if (runtimeGuardEnabled && !durationFits(measuredSec, expectedRuntimeSec, runtimeToleranceSec)) {
-                    // Wrong length is a reason to rank a stream last, not to hide it.
-                    // A trailer that plays is more useful to a viewer than an empty list,
-                    // and the measurement itself is a guess: live-edge VOD windows, a
-                    // playlist that mentions a duration for only one variant, and provider
-                    // metadata being wrong all produce a mismatch on a perfectly good
-                    // stream. Recorded here, sorted behind the correct-length lanes below.
-                    droppedByRuntime.push({ id: adapter.id, measuredSec: measuredSec ?? 0 });
-                    wrongRuntime.push({ adapter, candidate: cand });
+                    // Measured wrong length = the wrong video. It is excluded
+                    // outright — no fallback rail, no rescue: viewers would
+                    // rather see "no sources" than a random movie playing for
+                    // the title they clicked (operator directive,2026-12-18).
+                    // The coverage pass must not smuggle this URL back in as a
+                    // raw unverified twin (see blockedByRuntime's declaration).
+                    blockedByRuntime.add(cand.url);
                     continue;
                 }
                 candidateEntries.push({ adapter, candidate: cand });
@@ -996,20 +1005,10 @@ export class SourceRegistry {
                 }
             }
         }
-        // A filter must never be able to empty the list. If the runtime guard would
-        // remove every verified stream, the measurement or the expected runtime is
-        // wrong — keep them all and say so, because "no sources" is never better.
-        if (droppedByRuntime.length && !candidateEntries.length && allLiveCandidates.length) {
-            console.warn(`[elfura-resolve] runtime guard DISABLED for ${params.type}/${params.tmdbId}: it would have ` +
-                `removed every verified stream (expected ${Math.round((expectedRuntimeSec ?? 0) / 60)}min ` +
-                `±${Math.round(runtimeToleranceSec / 60)}min; measured ` +
-                `${droppedByRuntime.map((row) => `${Math.round(row.measuredSec / 60)}min`).join(',') || 'none'}). ` +
-                `Keeping them all.`);
-            for (const entry of allLiveCandidates)
-                candidateEntries.push(entry);
-            droppedByRuntime.length = 0;
-            blockedByRuntime.clear();
-        }
+        // The runtime guard may empty the list and that is the correct outcome:
+        // an all-mismatched title resolves to "no sources" instead of shipping
+        // wrong content (see the guard above). Wait for subtitles before taking
+        // the coverage snapshot, not after sealing
         // Wait for subtitles before taking the coverage snapshot, not after sealing
         // sources. This is the same existing 100ms window, but adapters finishing
         // during it can now join the first list rather than being needlessly late.
@@ -1091,13 +1090,6 @@ export class SourceRegistry {
                     `behind the verified set (cap ${MAX_LANES_PER_SOURCE} per source; unexamined lanes bounded per source).`);
             }
         }
-        // Close the list with wrong-length streams: they are real, they play, and
-        // they are better than nothing when every correctly-timed lane is blocked.
-        for (const entry of wrongRuntime) {
-            if (!candidateEntries.some((existing) => existing.candidate.url === entry.candidate.url)) {
-                candidateEntries.push(entry);
-            }
-        }
         const counts = new Map();
         const sequences = new Map();
         // A lane whose runtime this request measured and matched is tier 0; one that
@@ -1130,7 +1122,7 @@ export class SourceRegistry {
             uniformOptions.push(option);
         }
         if (droppedByRuntime.length) {
-            console.warn(`[elfura-resolve] runtime mismatch: ${droppedByRuntime.length} stream(s) considered as fallback before deduplication/selection for ` +
+            console.warn(`[elfura-resolve] runtime mismatch: ${droppedByRuntime.length} stream(s) excluded (measured length disagrees with the title) for ` +
                 `${params.type}/${params.tmdbId} (expected ${Math.round((expectedRuntimeSec ?? 0) / 60)}min ±` +
                 `${Math.round(runtimeToleranceSec / 60)}min) :: ` +
                 droppedByRuntime.map((row) => `${row.id}@${Math.round(row.measuredSec / 60)}min`).join(' '));
@@ -1363,8 +1355,8 @@ export class SourceRegistry {
             }))}`,
         }));
         // Source-specific, episode-aligned subtitles are opt-in per adapter:
-        // the anime lane via its trait, and the R2 manifest lane by id. Keep the
-        // existing subtitle policy for every other adapter.
+        // anime adapters use their trait; the measured provider pool keeps its
+        // separately resolved subtitle payloads sealed as well.
         const sealsSubtitles = adapter.traits?.includes('animeEpisode') === true || adapter.id === 'source-6';
         const subtitles = sealsSubtitles ? (cand.subtitles ?? []).map((track) => ({
             lang: track.lang,
@@ -1407,6 +1399,9 @@ export class SourceRegistry {
             ...(cand.qualityLadder?.length ? { qualityLadder: cand.qualityLadder } : {}),
             ...((cand.qualityOptions ?? cand.qualityLadder?.length) !== undefined
                 ? { qualityOptions: cand.qualityOptions ?? cand.qualityLadder?.length }
+                : {}),
+            ...(typeof cand.maxBitrate === 'number' && cand.maxBitrate > 0
+                ? { maxBitrate: cand.maxBitrate }
                 : {}),
             fingerprint: opaqueFingerprint,
             ...(latencyHintMs !== undefined ? { latencyHintMs } : {}),

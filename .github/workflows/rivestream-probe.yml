@@ -1,0 +1,24 @@
+name: Source-1 surface probe — rivestream
+
+on:
+  push:
+    paths:
+      - backend/test/rivestream-surface-probe.mjs
+      - .github/workflows/rivestream-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: rivestream surface
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Enumerate providers, classify rows, sniff dropped rows
+        run: node backend/test/rivestream-surface-probe.mjs

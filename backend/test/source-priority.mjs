@@ -193,7 +193,7 @@ const selectedLanguagePriority = [
   { sourceId: 'source-5', quality: '480p', reportedAudioLangs: ['hi'] },
   { sourceId: 'source-6', multiAudio: true, availableAudioLangs: ['en', 'ja'] },
   { sourceId: 'source-7', quality: '480p', audioLang: 'hi', availableAudioLangs: ['hi'] },
-  { sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
+  { sourceId: 'source-test', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
   { sourceId: 'source-9', qualityLadder: [480, 360], multiAudio: true, availableAudioLangs: ['en', 'hi'] },
 ].sort((a, b) => comparePlaybackOptionPriority(a, b, 'hi')).map(option => option.sourceId);
 const measuredLadderIds = new Set(['source-2', 'source-3', 'source-9']);
@@ -217,9 +217,9 @@ assert(comparePlaybackOptionPriority(
 const neutral480Priority = [
   { sourceId: 'source-1', quality: '1080p' },
   { sourceId: 'source-7', quality: '480p', audioLang: 'en', availableAudioLangs: ['en'] },
-  { sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'ja'] },
+  { sourceId: 'source-test', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'ja'] },
 ].sort((a, b) => comparePlaybackOptionPriority(a, b)).map(option => option.sourceId);
-assert.deepEqual(neutral480Priority, ['source-1', 'source-8', 'source-7'],
+assert.deepEqual(neutral480Priority, ['source-1', 'source-test', 'source-7'],
   'a 1080p source leads, while measured 480p language/quality choices remain distinct options');
 const equalQualitySourceOrder = [
   { sourceId: 'source-1', quality: '1080p', audioLang: 'en', availableAudioLangs: ['en'] },
@@ -369,7 +369,7 @@ const selectedCandidates = selectPlaybackCandidates([
   ['source-5', 'reported-hindi', '480p', [], undefined],
   ['source-6', 'unrelated-multi', 'auto', ['en', 'ja'], undefined],
   ['source-7', 'single-480', '480p', ['hi'], undefined],
-  ['source-8', 'multilang-480', 'auto', ['en', 'hi'], [480]],
+  ['source-test', 'multilang-480', 'auto', ['en', 'hi'], [480]],
   ['source-9', 'multilang-480-ladder', 'auto', ['en', 'hi'], [480, 360]],
 ].map(([sourceId, key, quality, languages, qualityLadder]) => ({
   adapter: { id: sourceId, label: sourceId },
@@ -493,12 +493,14 @@ try {
   const neutralKeys = neutral.sources.map(sourceKey);
   const expectedNeutral = [
     'multi-language-quality', 'multi-quality', 'fixed-1080', 'fixed-720', 'reported-hi', 'reported-ja',
-    'multi-language', 'multi-audio-hindi', 'measured-hi', 'unknown', 'wrong-runtime-multilang',
+    'multi-language', 'multi-audio-hindi', 'measured-hi', 'unknown',
     'fixed-hindi', 'fixed-2160', 'partial-provider-ladder', 'unverified-provider-ladder',
   ];
   for (const key of expectedNeutral) {
     assert(neutralKeys.includes(key), `${key} should be present in the resolved fixture: ${neutralKeys.join(' → ')}`);
   }
+  assert(!neutralKeys.includes('wrong-runtime-multilang'),
+    `a measured runtime mismatch must never ship, not even last: ${neutralKeys.join(' → ')}`);
   const firstFourK = neutral.sources.findIndex(is4KPlaybackOption);
   assert(firstFourK >= 0 && neutral.sources.slice(firstFourK).every(is4KPlaybackOption),
     `all advertised or measured 4K-capable options must form the final block: ${neutralKeys.join(' → ')}`);
@@ -513,14 +515,10 @@ try {
   before('fixed-1080', 'fixed-720', 'higher fixed quality leads');
   before('fixed-720', 'reported-ja', 'measured fixed quality outranks lower reported quality');
   before('measured-hi', 'reported-ja', 'a measured 360p source still outranks every source capped at 480p');
-  before('unknown', 'wrong-runtime-multilang', 'runtime-mismatched playback remains a fallback');
-  before('wrong-runtime-multilang', 'partial-provider-ladder', 'verified runtime-mismatched streams precede unverified lanes');
   before('fixed-1080', 'partial-provider-ladder', 'an unverified adaptive fallback does not outrank a verified source');
   before('partial-provider-ladder', 'unverified-provider-ladder', 'among unverified options, a measured ladder outranks a provider-only claim');
   const measuredMulti = neutral.sources.find(option => sourceKey(option) === 'multi-language');
   assert.equal(measuredMulti?.runtimeMatch, true, 'measured title-matching duration stays primary');
-  const wrongRuntimeMulti = neutral.sources.find(option => sourceKey(option) === 'wrong-runtime-multilang');
-  assert.equal(wrongRuntimeMulti?.runtimeMatch, false, 'known runtime mismatch is marked as a fallback');
   assert.equal(measuredMulti?.multiAudio, true);
   assert.deepEqual(measuredMulti?.availableAudioLangs, ['en', 'ja']);
   const measuredHindiMulti = neutral.sources.find(option => sourceKey(option) === 'multi-audio-hindi');
@@ -596,8 +594,8 @@ try {
     'every non-4K fallback stays before both fixed 4K sources');
   assert(hindiKeys.indexOf('measured-hi') < hindiKeys.indexOf('reported-hi'),
     'a measured Hindi source outranks a provider-reported Hindi claim');
-  assert(hindiKeys.indexOf('unknown') < hindiKeys.indexOf('wrong-runtime-multilang'),
-    'runtime-mismatched multi-language content remains behind title-matched sources');
+  assert(!hindiKeys.includes('wrong-runtime-multilang'),
+    'a measured runtime mismatch never ships in the requested-language view either');
 
   const japanese = await resolve('ja', 'priority-japanese');
   const japaneseKeys = japanese.sources.map(sourceKey);
@@ -609,8 +607,8 @@ try {
     'the requested Japanese language and a higher fixed resolution cannot demote a measured ladder');
   assert(japaneseKeys.indexOf('reported-hi') < japaneseKeys.indexOf('reported-ja'),
     'report-only language claims remain separate and cannot break equal-quality automatic ties');
-  assert(japaneseKeys.indexOf('reported-ja') < japaneseKeys.indexOf('wrong-runtime-multilang'),
-    'runtime-mismatched multilingual content remains behind title-matched sources');
+  assert(!japaneseKeys.includes('wrong-runtime-multilang'),
+    'a measured runtime mismatch never ships in the Japanese view either');
 
   // Reproduce the screenshot through the real registry, HLS manifest probe,
   // source selection, and final response sort using the actual Source 2/Source 6 IDs.
@@ -986,7 +984,7 @@ try {
       sourceId: 'source-7', quality: '480p', audioLang: 'hi', availableAudioLangs: ['hi'],
     }),
     option('multilingual-480', {
-      sourceId: 'source-8', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'],
+      sourceId: 'source-test', qualityLadder: [480], multiAudio: true, availableAudioLangs: ['en', 'hi'],
     }),
     option('multilingual-480-ladder', {
       sourceId: 'source-9', qualityLadder: [480, 360], multiAudio: true, availableAudioLangs: ['en', 'hi'],

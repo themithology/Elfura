@@ -26,7 +26,7 @@ import {
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
-const SOURCE_IDS = ['source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const SOURCE_IDS = ['source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'];
 const BROWSER_TIMEOUT_MS = 30_000;
 const RESOLVE_TIMEOUT_MS = 45_000;
 const MAX_MAPPING_BYTES = 12 * 1024 * 1024;
@@ -58,6 +58,10 @@ const focusedCases = {
   'source-6': [
     { key: 'one-piece-s1e1', title: 'One Piece S1E1', type: 'tv', tmdbId: '37854', season: 1, episode: 1, anilistId: '21', anilistEpisode: 1 },
     { key: 'one-piece-s1e2', title: 'One Piece S1E2', type: 'tv', tmdbId: '37854', season: 1, episode: 2, anilistId: '21', anilistEpisode: 2 },
+  ],
+  'source-7': [
+    { key: 'naruto-s1e1', title: 'Naruto S1E1', type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
+    { key: 'naruto-s1e2', title: 'Naruto S1E2', type: 'tv', tmdbId: '46260', season: 1, episode: 2 },
   ],
 };
 
@@ -1159,6 +1163,10 @@ async function runFocusedCase(sourceId, sample) {
         type: 'browser-playback-not-relayed',
         sample: sample.key,
         sourceId,
+        primarySourceId: row.browser.primarySourceId ?? row.browser.option?.sourceId ?? null,
+        primaryOptionId: row.browser.primaryOptionId ?? null,
+        initialOptionId: row.browser.optionId ?? null,
+        selectedOptionLoaded: row.browser.selectedOptionLoaded === true,
         currentSourceRelayed: row.browser.currentSourceRelayed === true,
         targetRelayResponseStatus: row.browser.targetRelayResponseStatus ?? null,
         relayMediaResponses: row.browser.relayMediaResponses ?? 0,
@@ -1309,7 +1317,9 @@ async function playOptions(sample, result, options, combined, selectedOption = n
       .map(response => response.status);
     const targetRelayStatus = targetRelayStatuses.find(isRelaySuccessStatus) ?? targetRelayStatuses.at(-1) ?? null;
     const relayMediaResponses = relayMediaResponseCount(primary.type, relayResponses, initial.currentSourceRelayUrl);
-    const selectedOptionLoaded = initial.sourceId === primary.sourceId && initial.optionId === primary.id;
+    const servedOptionIds = new Set((result?.sources ?? []).map(option => option.id).filter(Boolean));
+    const primaryMatchesInitial = Boolean(initial?.optionId) && initial.optionId === primary.id;
+    const selectedOptionLoaded = Boolean(initial?.optionId) && servedOptionIds.has(initial.optionId);
     const playbackThroughRelay = videoDecoded && selectedOptionLoaded &&
       initial.currentSourceRelayed && relayMediaResponses > 0;
     const { currentSourceRelayUrl: _internalRelayUrl, ...safeInitial } = initial;
@@ -1319,6 +1329,9 @@ async function playOptions(sample, result, options, combined, selectedOption = n
       playbackThroughRelay,
       targetRelayResponseStatus: targetRelayStatus,
       relayMediaResponses,
+      primarySourceId: primary?.sourceId ?? null,
+      primaryOptionId: primary?.id ?? null,
+      primaryMatchesInitial,
       elapsedMs: Date.now() - startedAt,
       ...safeInitial,
       targetTime,
@@ -1338,7 +1351,9 @@ async function playOptions(sample, result, options, combined, selectedOption = n
     const relayMediaResponses = initial?.currentSourceRelayUrl
       ? relayMediaResponseCount(primary.type, relayResponses, initial.currentSourceRelayUrl)
       : 0;
-    const selectedOptionLoaded = Boolean(initial && initial.sourceId === primary.sourceId && initial.optionId === primary.id);
+    const servedOptionIds = new Set((result?.sources ?? []).map(option => option.id).filter(Boolean));
+    const primaryMatchesInitial = Boolean(initial?.optionId) && primary?.id && initial.optionId === primary.id;
+    const selectedOptionLoaded = Boolean(initial?.optionId && servedOptionIds.has(initial.optionId));
     const playbackThroughRelay = Boolean(videoDecoded && selectedOptionLoaded &&
       initial?.currentSourceRelayed && relayMediaResponses > 0);
     const safeInitial = initial ? { ...initial } : null;
@@ -1349,6 +1364,9 @@ async function playOptions(sample, result, options, combined, selectedOption = n
       playbackThroughRelay,
       targetRelayResponseStatus: targetRelayStatus,
       relayMediaResponses,
+      primarySourceId: primary?.sourceId ?? null,
+      primaryOptionId: primary?.id ?? null,
+      primaryMatchesInitial,
       elapsedMs: Date.now() - startedAt,
       ...(safeInitial || {}),
       stage: /TimeoutError|audit-deadline/.test(error?.name || error?.message || '') ? 'timeout' : 'browser-error',
@@ -1366,7 +1384,7 @@ async function playOptions(sample, result, options, combined, selectedOption = n
 async function runFocused(sourceIds = SOURCE_IDS) {
   const episodes = new Map();
   for (const sourceId of sourceIds) {
-    for (const sample of focusedCases[sourceId]) {
+    for (const sample of focusedCases[sourceId] || []) {
       const row = await runFocusedCase(sourceId, sample);
       if (sample.episode && /-s1e[12]$/.test(sample.key)) {
         const base = `${sourceId}:${sample.key.replace(/-s1e[12]$/, '')}`;
@@ -1444,6 +1462,9 @@ async function resolveCombined(sample) {
   report.combined.push(row);
   const compactEvidence = compactCombinedEvidence(row);
   for (const source of compactEvidence.sources) {
+    // Zero-contribution sources (no candidates, no options) repeat per sample and
+    // crowd out focused/switch evidence under GitHub's annotation cap.
+    if (!source.rawCandidates && !source.listedOptions) continue;
     emitAuditNotice('CombinedSourceEvidence', {
       sample: compactEvidence.sample,
       ...(compactEvidence.type ? { type: compactEvidence.type } : {}),
@@ -1464,7 +1485,7 @@ async function resolveCombined(sample) {
     const optionLabel = String(targetOptions.find(option => option.sourceId === id)?.label || '').split('·')[0].trim();
     return optionLabel || `Source ${id.split('-')[1]}`;
   });
-  const browserResult = await playOptions(sample, result, targetOptions, true, targetOptions[0]);
+  const browserResult = await playOptions(sample, result, targetOptions, true, result?.primary ?? targetOptions[0]);
   const groupButtons = browserResult.sourceButtons || [];
   const buttonsApplicable = distinctIds.length > 1;
   const visibleGroups = buttonsApplicable ? expectedLabels.filter(label => groupButtons.includes(label)) : [];
@@ -1494,6 +1515,11 @@ async function resolveCombined(sample) {
       type: 'browser-playback-not-relayed',
       sample: sample.key,
       sourceId: browserResult.sourceId || null,
+      primarySourceId: browserResult.primarySourceId ?? browserResult.option?.sourceId ?? null,
+      primaryOptionId: browserResult.primaryOptionId ?? null,
+      initialOptionId: browserResult.optionId ?? null,
+      selectedOptionLoaded: browserResult.selectedOptionLoaded === true,
+      primaryMatchesInitial: browserResult.primaryMatchesInitial ?? null,
       currentSourceRelayed: browserResult.currentSourceRelayed === true,
       targetRelayResponseStatus: browserResult.targetRelayResponseStatus ?? null,
       relayMediaResponses: browserResult.relayMediaResponses ?? 0,
@@ -1972,13 +1998,13 @@ try {
     executablePath: await chromiumBinary.executablePath(),
     args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
   });
-  auditPage = await browser.newPage();
+  auditPage = await browser.newPage();await auditPage.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
 
-  if (mode === 'all' || mode === 'combined') {
-    for (const sample of combinedCases) await resolveCombined(sample);
-  }
   if (mode === 'all' || mode === 'focused') {
     await runFocused(mode === 'focused' ? [requestedSource] : SOURCE_IDS);
+  }
+  if (mode === 'all' || mode === 'combined') {
+    for (const sample of combinedCases) await resolveCombined(sample);
   }
 
   // A source counts as verified only with decoded video and matching successful

@@ -15,7 +15,6 @@ export interface CandidateEntry { adapter: SourceAdapter; candidate: RawStreamCa
  * unbounded upstream advertisement dictate response size.
  */
 export const MAX_LISTED_SOURCES = 500;
-export const MAX_SINGLE_TRACK_FALLBACKS = MAX_LISTED_SOURCES;
 export const MAX_SEPARATE_DUBS = 24;
 
 export interface PlaybackPriorityOption {
@@ -28,6 +27,8 @@ export interface PlaybackPriorityOption {
   qualityLadder?: number[];
   fourKCapable?: boolean;
   qualityLabelsUnreliable?: boolean;
+  /** Highest variant bandwidth (bits/s) measured from the manifest. */
+  maxBitrate?: number;
 }
 
 function measuredLanguageCodes(option: PlaybackPriorityOption): string[] {
@@ -177,6 +178,14 @@ export function comparePlaybackOptionPriority(
   if (ladderDiff) return ladderDiff;
   const audioBreadthDiff = measuredLanguageCodes(b).length - measuredLanguageCodes(a).length;
   if (audioBreadthDiff) return audioBreadthDiff;
+
+  // Equal measured capability: the higher-bandwidth rendition first. The
+  // hierarchy above is untouched; this only orders otherwise-tied rows for
+  // quality-seeking viewers (max manifest bitrate, high to low).
+  const bitrateA = typeof a.maxBitrate === 'number' && a.maxBitrate > 0 ? a.maxBitrate : -1;
+  const bitrateB = typeof b.maxBitrate === 'number' && b.maxBitrate > 0 ? b.maxBitrate : -1;
+  const bitrateDiff = bitrateB - bitrateA;
+  if (bitrateDiff) return bitrateDiff;
 
   // Source identity is only a final tie-break after the existing media rules.
   // Prefer another eligible lane over Source 1 when the measured evidence is equal.
@@ -358,6 +367,11 @@ export function selectPlaybackCandidates(
     // caching off nothing is remembered, and ranking must still work.
     const evidence = candidateEvidence(c);
     if (evidence?.confirmedDead) continue;
+    // A measured manifest value can arrive either in the explicit request
+    // evidence object or already attached to a candidate by an enrichment
+    // stage. Preserve that authentic value even when no liveness record exists.
+    const measuredMaxBitrate = [evidence?.maxBitrate, c.maxBitrate]
+      .find(value => typeof value === 'number' && Number.isFinite(value) && value > 0);
     // Keep the absolute 4K-last signal even when the provider's advertised
     // ladder cannot be trusted as measured ABR evidence below.
     const fourKCapable = is4KPlaybackOption({
@@ -387,6 +401,7 @@ export function selectPlaybackCandidates(
         qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
         ...(fourKCapable ? { fourKCapable: true } : {}),
         qualityOptions: evidence?.qualityOptions,
+        ...(measuredMaxBitrate !== undefined ? { maxBitrate: measuredMaxBitrate } : {}),
         audioLabel: undefined,
         audioLayoutHint: undefined,
       };
@@ -415,6 +430,7 @@ export function selectPlaybackCandidates(
         qualityLadder: evidence?.qualityLadder?.length ? [...evidence.qualityLadder] : undefined,
         ...(fourKCapable ? { fourKCapable: true } : {}),
         qualityOptions: evidence?.qualityOptions,
+        ...(measuredMaxBitrate !== undefined ? { maxBitrate: measuredMaxBitrate } : {}),
         audioLabel: undefined,
         audioLayoutHint: undefined,
       },

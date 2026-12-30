@@ -18,7 +18,7 @@ import {
   seedManifestRamCache,
   verifyDirectSegmentOffload,
 } from '../relay.js';
-import { isSafeUpstreamUrl, matchesRestrictedOrigin } from '../security.js';
+import { isSafeUpstreamUrl, matchesRestrictedOrigin, safeProbeInit } from '../security.js';
 import { restrictedFetchWithRedirects } from '../restricted-fetch.js';
 import { extractLanguageCodes, normalizeLang } from './lang.js';
 import { extractMp4AudioEvidence, extractMp4AudioEvidenceByRanges } from './mp4-audio.js';
@@ -29,10 +29,16 @@ import { ProbeGate } from './probe-gate.js';
 
 // Keep each title's burst bounded, but enforce the true process-wide ceiling in
 // one place. ProbeGate rotates queued work between resolve batches under load.
-const MAX_PROBES_PER_BATCH = 20;
+const MAX_PROBES_PER_BATCH = 40; // matches PROCESS_PROBE_LIMIT: one batch for typical big titles
 const PROCESS_PROBE_LIMIT = 40;
 const PROBE_QUEUE_TIMEOUT_MS = 3_000;
 const PROBE_NETWORK_TIMEOUT_MS = 3_000;
+// Once a probe holds a gate slot, the caller keeps this much patience measured
+// from admission — the historical first-wave/late-wave caller window. Queueing
+// may consume the longer admission window (the registry's verify signal), but
+// a probe that has its slot and still hangs must not hold the response past
+// the startup budget (startup-budget.mjs).
+const PROBE_EXEC_PATIENCE_MS = 1_200;
 const probeGate = new ProbeGate(PROCESS_PROBE_LIMIT);
 export function livenessWorkload(): { active: number; waiting: number; limit: number } { return probeGate.snapshot(); }
 
@@ -64,6 +70,8 @@ export interface LivenessProbeOutcome {
   qualityLadder?: number[];
   /** Measured quality-option count; it does not establish a multi-quality ladder by itself. */
   qualityOptions?: number;
+  /** Highest variant bandwidth (bits/s) measured from the manifest. */
+  maxBitrate?: number;
   /** Total runtime of the stream when it can be measured from a VOD playlist. */
   durationSec?: number;
 }
@@ -91,17 +99,30 @@ export function sumHlsDurationSec(bodyText: string): number | null {
   return Math.round(total);
 }
 
-/** Extract the ABR ladder (distinct heights, desc) from an HLS master or DASH MPD. */
-export function extractQualityLadder(text: string, isDash: boolean): { ladder: number[]; options: number } {
+/** Extract the ABR ladder (distinct heights, desc) and peak variant bandwidth from an HLS master or DASH MPD. */
+export function extractQualityLadder(
+  text: string,
+  isDash: boolean,
+): { ladder: number[]; options: number; maxBitrate?: number } {
   const heights = new Set<number>();
+  let maxBitrate = 0;
+  const out = (ladder: number[], options: number): { ladder: number[]; options: number; maxBitrate?: number } => ({
+    ladder,
+    options,
+    ...(maxBitrate > 0 ? { maxBitrate } : {}),
+  });
   if (isDash) {
     for (const m of text.matchAll(/<Representation\b[^>]*\bheight="(\d+)"/gi)) {
       const h = Number(m[1]);
       if (h > 0) heights.add(h);
     }
+    for (const m of text.matchAll(/<Representation\b[^>]*\bbandwidth="(\d+)"/gi)) {
+      const bps = Number(m[1]);
+      if (bps > maxBitrate) maxBitrate = bps;
+    }
     if (!heights.size) {
       // Representations without heights are not a usable quality ladder.
-      return { ladder: [], options: 0 };
+      return out([], 0);
     }
   } else {
     let variants = 0;
@@ -110,14 +131,19 @@ export function extractQualityLadder(text: string, isDash: boolean): { ladder: n
       variants++;
       const res = line.match(/\bRESOLUTION=\d+x(\d+)\b/i);
       if (res) heights.add(Number(res[1]));
+      const bw = line.match(/\bBANDWIDTH=(\d+)/i);
+      if (bw) {
+        const bps = Number(bw[1]);
+        if (bps > maxBitrate) maxBitrate = bps;
+      }
     }
-    if (!variants) return { ladder: [], options: 1 };
+    if (!variants) return out([], 1);
     // Variants without RESOLUTION are NOT a usable quality ladder (players
     // render them as "0k"): quality stays unknown, never multi-quality.
-    if (heights.size < 2) return { ladder: [...heights], options: heights.size };
+    if (heights.size < 2) return out([...heights], heights.size);
   }
   const ladder = [...heights].sort((a, b) => b - a);
-  return { ladder, options: Math.max(1, ladder.length) };
+  return out(ladder, Math.max(1, ladder.length));
 }
 
 interface CachedLivenessEntry extends LivenessProbeOutcome {
@@ -206,11 +232,30 @@ export function candidateEvidence(candidate: RawStreamCandidate): LivenessProbeO
       : !hasCurrentQualityEvidence && remembered?.qualityOptions !== undefined
         ? { qualityOptions: remembered.qualityOptions }
         : {}),
+    ...(measured.maxBitrate !== undefined
+      ? { maxBitrate: measured.maxBitrate }
+      : remembered?.maxBitrate !== undefined
+        ? { maxBitrate: remembered.maxBitrate }
+        : {}),
   };
 }
 
 export function cachedCandidateEvidence(candidate: RawStreamCandidate): LivenessProbeOutcome | null {
   return getCachedLiveness(cacheKeyFor(candidate.url, candidate.headers, candidate.restrictedOrigin, candidate.fallbackReferer));
+}
+
+/** Persist a definitive browser-container rejection observed by the relay. */
+export function rememberUnsupportedMediaContainer(
+  url: string,
+  headers?: Record<string, string>,
+  restrictedOrigin?: string,
+  fallbackReferer?: string,
+): void {
+  const safeFallback = safeCandidateFallbackReferer(fallbackReferer) ?? undefined;
+  setCachedLiveness(
+    cacheKeyFor(url, headers, restrictedOrigin, safeFallback),
+    { alive: false, confirmedDead: true },
+  );
 }
 
 function setCachedLiveness(key: string, outcome: LivenessProbeOutcome): void {
@@ -395,7 +440,7 @@ async function verifyChildHlsPlaylist(
 ): Promise<{ state: 'alive' | 'dead' | 'unknown'; bodyText?: string }> {
   if (restrictedOrigin && !matchesRestrictedOrigin(childUrl, restrictedOrigin)) return { state: 'dead' };
   const init: RequestInit = { method: 'GET', headers, redirect: restrictedOrigin ? 'manual' : 'follow', signal: AbortSignal.any([signal, AbortSignal.timeout(2400)]) };
-  const res = restrictedOrigin ? await restrictedFetchWithRedirects(childUrl, init, restrictedOrigin) : await fetch(childUrl, init);
+  const res = restrictedOrigin ? await restrictedFetchWithRedirects(childUrl, init, restrictedOrigin) : await fetch(childUrl, safeProbeInit(init));
   const finalUrl = res.url || childUrl;
   if (!isSafeUpstreamUrl(finalUrl) || (restrictedOrigin && !matchesRestrictedOrigin(finalUrl, restrictedOrigin))) return { state: 'dead' };
   if (!res.ok) return { state: isTransientHttpStatus(res.status) ? 'unknown' : 'dead' };
@@ -457,6 +502,8 @@ async function runSingleProbe(
   const inflight = livenessInFlight.get(key);
   if (inflight) return awaitProbe(inflight, outerSignal);
 
+  let admittedAt: number | null = null;
+  let armExecutionDeadline: () => void = () => {};
   const task = (async (): Promise<LivenessProbeOutcome> => {
     // A caller can stop waiting at its startup deadline without cancelling the
     // shared probe. Queue admission and upstream I/O get separate bounded windows:
@@ -465,6 +512,8 @@ async function runSingleProbe(
     const release = await probeGate.acquire(queueSignal, batchId);
     // A saturated queue or expired admission window is uncertain, never proof of death.
     if (!release) return { alive: false, confirmedDead: false };
+    admittedAt = performance.now();
+    armExecutionDeadline();
 
     const t0 = performance.now();
     const elapsed = () => Math.max(1, Math.round(performance.now() - t0));
@@ -478,21 +527,21 @@ async function runSingleProbe(
           ...(cand.headers ?? {}),
         };
         const fallbackReferer = cand.restrictedOrigin ? null : safeCandidateFallbackReferer(cand.fallbackReferer);
-        let res = await fetch(cand.url, {
+        let res = await fetch(cand.url, safeProbeInit({
           method: 'GET',
           headers: mp4Headers,
           redirect: 'follow',
           signal: sig,
-        });
+        }));
         if (res.status === 403 && fallbackReferer && refererHeader(mp4Headers) !== fallbackReferer) {
           await res.body?.cancel().catch(() => {});
           mp4Headers = headersWithReferer(mp4Headers, fallbackReferer);
-          res = await fetch(cand.url, {
+          res = await fetch(cand.url, safeProbeInit({
             method: 'GET',
             headers: mp4Headers,
             redirect: 'follow',
             signal: sig,
-          });
+          }));
         }
         const finalUrl = res.url || cand.url;
         const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -521,7 +570,7 @@ async function runSingleProbe(
             if (audioEvidence.trackCount === 0 && total >= mp4Sample.length && Number.isSafeInteger(total)) {
               try {
                 audioEvidence = await extractMp4AudioEvidenceByRanges(mp4Sample, total, async (offset, length) => {
-                  const part = await fetch(cand.url, {method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig});
+                  const part = await fetch(cand.url, safeProbeInit({method:'GET', headers:{...mp4Headers, Range:`bytes=${offset}-${offset + length - 1}`}, redirect:'follow', signal:sig}));
                   const expected = `bytes ${offset}-${offset + length - 1}/${total}`;
                   if (part.status !== 206 || !isSafeUpstreamUrl(part.url || cand.url) || part.headers.get('content-range') !== expected) {
                     await part.body?.cancel().catch(() => {}); return null;
@@ -582,7 +631,7 @@ async function runSingleProbe(
         };
         return cand.restrictedOrigin
           ? restrictedFetchWithRedirects(cand.url, init, cand.restrictedOrigin)
-          : fetch(cand.url, init);
+          : fetch(cand.url, safeProbeInit(init));
       };
       let res = await probe();
       let fallbackAttempted = false;
@@ -664,6 +713,7 @@ async function runSingleProbe(
           manifestAudioRenditions: dashAudio.renditionCount,
           qualityOptions: dashLadder.options,
           ...(dashLadder.ladder.length ? { qualityLadder: dashLadder.ladder } : {}),
+          ...(dashLadder.maxBitrate !== undefined ? { maxBitrate: dashLadder.maxBitrate } : {}),
           discoveredAudioLangs: dashAudio.languages,
         };
         setCachedLiveness(key, ok);
@@ -681,9 +731,9 @@ async function runSingleProbe(
       // a child check times out; preserve that measured ladder on the unverified
       // fallback rather than hiding the viewer's quality choices.
       const isMaster = /#EXT-X-STREAM-INF\b/i.test(bodyText);
-      const hlsLadder = isMaster
+      const hlsLadder: { ladder: number[]; options: number; maxBitrate?: number } = isMaster
         ? extractQualityLadder(bodyText, false)
-        : { ladder: [] as number[], options: 1 };
+        : { ladder: [], options: 1 };
       const hlsLangs = extractManifestAudioLangs(bodyText);
       const manifestAudioRenditions = extractManifestAudioRenditions(bodyText).length;
       const manifestVideoVariants = (bodyText.match(/^#EXT-X-STREAM-INF\b/gim) ?? []).length;
@@ -741,6 +791,7 @@ async function runSingleProbe(
               manifestVideoVariants,
               qualityOptions: hlsLadder.options,
               ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
+              ...(hlsLadder.maxBitrate !== undefined ? { maxBitrate: hlsLadder.maxBitrate } : {}),
               discoveredAudioLangs: hlsLangs,
               ...(masterDurationSec !== undefined ? { durationSec: masterDurationSec } : {}),
             };
@@ -759,6 +810,7 @@ async function runSingleProbe(
               manifestVideoVariants,
               qualityOptions: hlsLadder.options,
               ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
+              ...(hlsLadder.maxBitrate !== undefined ? { maxBitrate: hlsLadder.maxBitrate } : {}),
               discoveredAudioLangs: hlsLangs,
             };
           }
@@ -782,6 +834,7 @@ async function runSingleProbe(
         manifestVideoVariants,
         qualityOptions: hlsLadder.options,
         ...(hlsLadder.ladder.length ? { qualityLadder: hlsLadder.ladder } : {}),
+        ...(hlsLadder.maxBitrate !== undefined ? { maxBitrate: hlsLadder.maxBitrate } : {}),
         discoveredAudioLangs: hlsLangs,
         ...(() => {
           const measured = isMaster ? masterDurationSec : sumHlsDurationSec(bodyText) ?? undefined;
@@ -802,7 +855,39 @@ async function runSingleProbe(
   void task.finally(() => {
     if (livenessInFlight.get(key) === task) livenessInFlight.delete(key);
   });
-  return awaitProbe(task, outerSignal);
+  // Phase-aware caller wait: the outer window is the queue-admission deadline,
+  // while a probe that holds a slot keeps PROBE_EXEC_PATIENCE_MS measured from
+  // its admission. Without the split, either a synchronized viewer burst cancels
+  // queued first-wave measurements (responses ship with no quality ladder or
+  // audio languages) or a hung probe holds the response past the startup budget.
+  if (outerSignal?.aborted) return { alive: false, confirmedDead: false };
+  return await new Promise<LivenessProbeOutcome>((resolve) => {
+    let settled = false;
+    let execTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: LivenessProbeOutcome) => {
+      if (settled) return;
+      settled = true;
+      outerSignal?.removeEventListener('abort', onOuterAbort);
+      if (execTimer !== undefined) clearTimeout(execTimer);
+      resolve(value);
+    };
+    const onOuterAbort = () => {
+      // Pre-admission the outer window is the queue deadline. Post-admission
+      // the execution deadline below governs: queueing consumed the window,
+      // and the probe already holds its slot.
+      if (admittedAt === null) finish({ alive: false, confirmedDead: false });
+    };
+    const arm = () => {
+      if (settled || admittedAt === null) return;
+      if (execTimer !== undefined) clearTimeout(execTimer);
+      const already = performance.now() - admittedAt;
+      execTimer = setTimeout(() => finish({ alive: false, confirmedDead: false }), Math.max(0, PROBE_EXEC_PATIENCE_MS - already));
+    };
+    armExecutionDeadline = arm;
+    if (admittedAt !== null) arm();
+    outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
+    void task.then((value) => finish(value), () => finish({ alive: false, confirmedDead: false }));
+  });
 }
 
 /**
@@ -881,9 +966,23 @@ export async function verifyAndFilterCandidatesDetailed(
         const [k, target] = entries[idx];
         const res = await runSingleProbe(target, budgetSig, batchId);
         outcomes.set(k, res);
+        if (!res.alive && !res.confirmedDead && !res.manifestKind) {
+          // Uncertain = the caller deadline expired or gate admission lapsed.
+          // The lane keeps its place (never proof of death), but the response
+          // loses this measurement — surface it so load regressions are visible.
+          console.warn(`[elfura-probe] uncertain outcome for ${target.url} (caller deadline or gate admission); measurement skipped`);
+        } else if (!res.alive && res.manifestKind) {
+          console.warn(`[elfura-probe] master read but lane not alive for ${target.url} kind=${res.manifestKind} langs=${JSON.stringify(res.discoveredAudioLangs ?? null)} ladder=${JSON.stringify(res.qualityLadder ?? null)}`);
+        }
       }
     }),
   );
+
+  for (const [k, target] of entries) {
+    if (!outcomes.has(k)) {
+      console.warn(`[elfura-probe] entry never ran: ${target.url} (budget aborted before dispatch; cursor=${cursor}/${entries.length})`);
+    }
+  }
 
   const applyOutcomeToCandidate = (
     base: RawStreamCandidate,
@@ -908,6 +1007,7 @@ export async function verifyAndFilterCandidatesDetailed(
           ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
           ...(outcome.qualityLadder !== undefined ? { qualityLadder: outcome.qualityLadder } : {}),
           ...(outcome.qualityOptions !== undefined ? { qualityOptions: outcome.qualityOptions } : {}),
+          ...(outcome.maxBitrate !== undefined ? { maxBitrate: outcome.maxBitrate } : {}),
         },
       };
     }
@@ -956,6 +1056,9 @@ export async function verifyAndFilterCandidatesDetailed(
       };
     }
 
+    if (outcome.maxBitrate !== undefined && outcome.maxBitrate > 0) {
+      updated = { ...updated, maxBitrate: Math.max(updated.maxBitrate ?? 0, outcome.maxBitrate) };
+    }
     const hasQualityMeasurement = outcome.qualityOptions !== undefined || outcome.qualityLadder !== undefined;
     // Carry what was just measured with the candidate so ranking works with no
     // cache at all (see RawStreamCandidate.measuredThisRequest).
@@ -972,6 +1075,7 @@ export async function verifyAndFilterCandidatesDetailed(
         ...(outcome.durationSec !== undefined ? { durationSec: outcome.durationSec } : {}),
         ...(hasQualityMeasurement && updated.qualityLadder?.length ? { qualityLadder: updated.qualityLadder } : {}),
         ...(hasQualityMeasurement && updated.qualityOptions !== undefined ? { qualityOptions: updated.qualityOptions } : {}),
+        ...(outcome.maxBitrate !== undefined && outcome.maxBitrate > 0 ? { maxBitrate: outcome.maxBitrate } : {}),
       },
     };
   };
@@ -1005,6 +1109,11 @@ export async function verifyAndFilterCandidatesDetailed(
 
   for (const cand of candidates) {
     const { primary: primaryOutcome, standby: standbyOutcome } = outcomeFor(cand);
+    if (cand.url.includes('/adaptive.m3u8')) {
+      console.warn(`[elfura-probe] disposition ${cand.url}: ${primaryOutcome
+        ? `alive=${primaryOutcome.alive} dead=${primaryOutcome.confirmedDead} kind=${primaryOutcome.manifestKind ?? 'none'} dur=${primaryOutcome.durationSec ?? 'n'} langs=${JSON.stringify(primaryOutcome.discoveredAudioLangs ?? null)} ladder=${JSON.stringify(primaryOutcome.qualityLadder ?? null)}`
+        : 'MISSING outcome'}`);
+    }
     const standbyHeaders = cand.standbyHeaders ?? cand.headers;
     const hasStandby = !!(cand.standbyUrl && cand.standbyUrl !== cand.url);
     const promoteStandby = (): RawStreamCandidate => ({
@@ -1123,7 +1232,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
         (!!fallbackReferer && refererHeader(requestHeaders) === fallbackReferer);
       const response = candidate.restrictedOrigin
         ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin)
-        : await fetch(url, init);
+        : await fetch(url, safeProbeInit(init));
       if (response.status < 300 || response.status >= 400) return { response, url };
       const location = response.headers.get('location');
       await response.body?.cancel().catch(() => {});
@@ -1210,7 +1319,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
       });
       let res = candidate.restrictedOrigin
         ? await restrictedFetchWithRedirects(url, init({ ...activeHeaders, Range: 'bytes=0-1023' }), candidate.restrictedOrigin)
-        : await fetch(url, init({ ...activeHeaders, Range: 'bytes=0-1023' }));
+        : await fetch(url, safeProbeInit(init({ ...activeHeaders, Range: 'bytes=0-1023' })));
       let fallbackAttempted = false;
       if (res.status === 403 && fallbackReferer && refererHeader(activeHeaders) !== fallbackReferer) {
         fallbackAttempted = true;
@@ -1219,7 +1328,7 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
         const retryInit = init({ ...activeHeaders, Range: 'bytes=0-1023' });
         res = candidate.restrictedOrigin
           ? await restrictedFetchWithRedirects(url, retryInit, candidate.restrictedOrigin)
-          : await fetch(url, retryInit);
+          : await fetch(url, safeProbeInit(retryInit));
         if (res.ok) {
           headers = headersWithReferer(headers, fallbackReferer);
           refererFallbackUsed = true;
@@ -1426,65 +1535,4 @@ export async function diagnoseCandidatePlayback(candidate: RawStreamCandidate, r
     // Always explicit: this is a server-side origin probe, not playback in a browser.
     browserPlaybackChecked: false,
   };
-}
-
-/** Slow, on-demand diagnostic only. No URLs, headers or upstream body are returned.
- * This does not alter playback selection or the liveness cache. */
-export async function diagnoseMultiAudioCandidate(candidate: RawStreamCandidate) {
-  type Step = { stage: string; status: string; ms: number; httpStatus?: number; error?: string };
-  const steps: Step[] = [];
-  const headers = { 'User-Agent': DEFAULT_PROBE_UA, Accept: '*/*', ...(candidate.headers ?? {}) };
-  const read = async (stage: string, startUrl: string): Promise<{ text: string; url: string } | null> => {
-    const start = Date.now();
-    const signal = AbortSignal.timeout(8000);
-    try {
-      let url = startUrl;
-      for (let i = 0; i <= 3; i++) {
-        if (!isSafeUpstreamUrl(url) || (candidate.restrictedOrigin && !matchesRestrictedOrigin(url, candidate.restrictedOrigin))) { steps.push({stage,status:'unsafe-url',ms:Date.now()-start}); return null; }
-        const init: RequestInit = {headers, signal, redirect:'manual'};
-        const res = candidate.restrictedOrigin ? await restrictedFetchWithRedirects(url, init, candidate.restrictedOrigin) : await fetch(url, init);
-        if (res.status >= 300 && res.status < 400) {
-          const location = res.headers.get('location');
-          await res.body?.cancel();
-          if (!location || i === 3) { steps.push({stage,status:'redirect-error',httpStatus:res.status,ms:Date.now()-start});return null; }
-          url = new URL(location,url).href;
-          continue;
-        }
-        if (!res.ok) { await res.body?.cancel(); steps.push({stage,status:'http-error',httpStatus:res.status,ms:Date.now()-start});return null; }
-        const text = await readBoundedManifest(res, MAX_PROBE_MANIFEST_BYTES);
-        const valid = text.trimStart().startsWith('#EXTM3U') && (stage === 'master' || /#EXTINF\b|#EXT-X-STREAM-INF\b|#EXT-X-MAP\b/i.test(text));
-        steps.push({stage,status:valid?'ok':'invalid-manifest',httpStatus:res.status,ms:Date.now()-start});
-        return valid ? {text,url} : null;
-      }
-    } catch (err) {
-      const error = err instanceof Error ? err.name : 'Error';
-      const cause = (err as {cause?:{code?:string}})?.cause?.code;
-      steps.push({stage,status:error === 'TimeoutError' || error === 'AbortError' ? 'timeout':'network-error',ms:Date.now()-start,
-        error:cause && /^[A-Z0-9_]{1,40}$/.test(cause) ? cause : error.replace(/[^a-zA-Z]/g,'').slice(0,40)});
-    }
-    return null;
-  };
-  if (candidate.type !== 'hls') return {status:'unsupported',manifestLanguages:[],steps};
-  const master = await read('master', candidate.url);
-  if (!master) return {status:'master-unavailable',manifestLanguages:[],steps};
-  const languages = extractManifestAudioLangs(master.text);
-  const lines = master.text.split(/\r?\n/);
-  let video = '', audio = '';
-  for (let i=0;i<lines.length;i++) {
-    const line=lines[i].trim();
-    if (!video && /^#EXT-X-STREAM-INF\b/i.test(line)) video=lines.slice(i+1).map(x=>x.trim()).find(x=>x && !x.startsWith('#')) || '';
-    if (/^#EXT-X-MEDIA:/i.test(line) && /TYPE=AUDIO\b/i.test(line)) {
-      const uri=line.match(/\bURI="([^"]+)"/i)?.[1] || '';
-      if (uri && (!audio || /DEFAULT=YES\b/i.test(line))) audio=uri;
-    }
-  }
-  const checks: Promise<unknown>[] = [];
-  for (const [stage, uri] of [['video-playlist',video],['audio-playlist',audio]]) {
-    if (!uri) { steps.push({stage,status:'not-listed',ms:0}); continue; }
-    try { checks.push(read(stage,resolveHlsChildUrl(uri,master.url))); }
-    catch { steps.push({stage,status:'invalid-url',ms:0}); }
-  }
-  await Promise.all(checks);
-  const childrenOk = steps.filter(x=>x.stage !== 'master').every(x=>x.status==='ok');
-  return {status:languages.length>1 && childrenOk?'manifest-and-playlists-reachable':'incomplete',manifestLanguages:languages,steps};
 }

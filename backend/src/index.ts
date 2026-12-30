@@ -24,7 +24,7 @@ import {
 } from './config.js';
 import { RoxyStore, siteOrigin } from './roxy-store.js';
 import { createClusterStateClient } from './cluster-state.js';
-import { ALWAYS_AD_FREE, AdSettingsStore, decideAds, popunderSrc, popunderTag } from './ads.js';
+import { AdSettingsStore, decideAds, popunderSrc, popunderTag, staticAdsAllowed, stripPopunderTag } from './ads.js';
 import { ROXY_PAGE } from './roxy-page.js';
 import { roxySourceWebsites, requestSourceWebsite } from './roxy-source-requests.js';
 import { collectDiagnostics, readBuildInfo } from './diagnostics.js';
@@ -266,6 +266,13 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
     ? clusterState.limiter(name, limit)
     : new SlidingWindowLimiter(limit);
   const rateLimiter = cfg.rateLimitPerMin > 0 ? limiter('public', cfg.rateLimitPerMin) : null;
+  // Dedicated always-on bucket for the unauthenticated /api/v1/resolver-test
+  // diagnostic (redacted response, but still a probe of internal state).
+  const resolverTestLimiter = limiter('resolver-test', 30);
+  // Throttle for [elfura-stream-guard] block logs (scrapers hammer 403s).
+  let lastGuardLogAt = 0;
+  // Throttle for [elfura-ads] decision logs (one line per embed/landing hit).
+  let lastAdsLogAt = 0;
   // Artwork and playback are what one page load spends its requests on, and the
   // player reads any non-200 as "this title has no sources". Sharing the 120/min
   // abuse bucket with them meant a viewer who browsed a catalogue — every card
@@ -434,8 +441,6 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         reply(200, {
           ...(await ads.get()),
           src: popunderSrc(),
-          alwaysAdFree: ALWAYS_AD_FREE,
-          localhostExempt: true,
           sitesSeen: (await roxy.snapshot()).sites.map((row) => row.key).filter((key) => key && key !== '(direct / unknown)'),
         });
         return;
@@ -621,6 +626,13 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         );
         return;
       }
+      // Unauthenticated diagnostic: rate-limit per client (the pterodactyl
+      // smoke script makes 3 calls per run) and never reveal the resolver URL
+      // or token material — callers only read configured/ok/mode/reachable.
+      if (!(await resolverTestLimiter.allow(`resolver-test:${getClientIp(req)}`))) {
+        sendJson(res, 429, { ok: false, error: 'Too many probes; retry shortly' }, allowOrigin);
+        return;
+      }
       const started = Date.now();
       const probe = await resolver.kind === 'remote'
         ? await (resolver as unknown as { probe(): Promise<{ reachable: boolean; detail: string }> }).probe()
@@ -631,8 +643,7 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
         {
           ok: probe.reachable,
           configured: true,
-          url: target.url,
-          tokenSent: target.token ? `yes (${target.token.length} chars, ends "...${target.token.slice(-4)}")` : 'NO TOKEN - the resolver will answer 401',
+          tokenSent: target.token ? 'yes' : 'NO TOKEN - the resolver will answer 401',
           reachable: probe.reachable,
           ms: Date.now() - started,
           detail: probe.detail,
@@ -1062,9 +1073,84 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
 
     // 5. Uniform Stream Ingress / Egress Relay
     if ((method === 'GET' || method === 'HEAD') && pathname === '/api/v1/stream') {
+      // The housewarming gift for scrapers — not a warning, just the meme,
+      // served as the entire response body, word for word. Our own player is
+      // always same-origin on this path (vite proxies /api in dev; production
+      // serves player and API from one origin), so its requests carry
+      // `Sec-Fetch-Site: same-origin`. Real browsers — Chromium, Firefox,
+      // Safari ~2020+, every Android WebView — ALWAYS send Sec-Fetch-*;
+      // downloader apps, ffmpeg, OkHttp and other impersonators never do.
+      // Valid tickets are not a discriminator: scrapers carry them too, and
+      // they can copy our Referer — but they cannot fake being a browser.
+      //
+      // Escape hatches (operator-first: the player must never stay broken):
+      //   ELFURA_PRIVATE_PROPERTY_GATE=0  disables the cross-site/no-sec-fetch
+      //     meme rules entirely (bot-UA gate reverts to its JSON response).
+      //   Requests that predate or strip Sec-Fetch-* but carry OUR OWN
+      //   Referer (old browsers, privacy configs) pass rule no-sec-fetch —
+      //   friction, not auth: tickets, binding and rate limits still apply.
+      // Every block is logged (throttled) as [elfura-stream-guard] with the
+      // rule name, and the response carries X-Elfura-Guard: <rule>.
+      const privatePropertyNotice =
+        "State? This? State? Hit the road, dude. This ain't no state property, this is private property";
+      const gateEnabled = process.env.ELFURA_PRIVATE_PROPERTY_GATE !== '0';
+      const sendPrivatePropertyNotice = (rule: string) => {
+        const now = Date.now();
+        if (now - lastGuardLogAt > 5_000) {
+          lastGuardLogAt = now;
+          console.warn(
+            `[elfura-stream-guard] blocked rule=${rule} ip=${getClientIp(req)}` +
+            ` sec-fetch-site=${String(req.headers['sec-fetch-site'] || 'absent')}` +
+            ` referer=${String(req.headers['referer'] || 'none').slice(0, 160)}` +
+            ` ua=${String(req.headers['user-agent'] || 'none').slice(0, 120)}`,
+          );
+        }
+        const payload = Buffer.from(privatePropertyNotice, 'utf8');
+        // CORS so the offending page's own console can read its eviction notice.
+        applyCorsHeaders(res, resolveAllowedOrigin(req, cfg.allowedOrigins));
+        setCloudflareCache(res, 'no-store');
+        res.writeHead(403, {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Content-Length': String(payload.byteLength),
+          'X-Content-Type-Options': 'nosniff',
+          'X-Elfura-Guard': rule,
+        });
+        res.end(payload);
+      };
       if (isLikelyAutomatedScraper(req, cfg.isProd)) {
-        sendJson(res, 403, { ok: false, error: 'automated scraper blocked' });
+        if (gateEnabled) {
+          sendPrivatePropertyNotice('bot-ua');
+        } else {
+          sendJson(res, 403, { ok: false, error: 'automated scraper blocked' });
+        }
         return;
+      }
+      if (gateEnabled) {
+        const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim();
+        let refererIsOurs = false;
+        const referer = String(req.headers['referer'] || '').trim();
+        if (referer) {
+          try {
+            // Host is attacker-controllable on direct connections, so this is
+            // deliberately a friction fallback, never an auth decision.
+            const reachedHost = new URL(`http://${String(req.headers.host || '')}`).hostname;
+            refererIsOurs = new URL(referer).hostname === reachedHost;
+          } catch {
+            refererIsOurs = false;
+          }
+        }
+        // Cross-site browsers are always turned away; in production a request
+        // with NO Sec-Fetch-Site and no Referer of our own is not a browser
+        // (apps, CLI, forged clients) and gets the meme too. Non-prod keeps
+        // only the cross-site rule so local curl debugging keeps working.
+        if (secFetchSite === 'cross-site') {
+          sendPrivatePropertyNotice('cross-site');
+          return;
+        }
+        if (cfg.isProd && !secFetchSite && !refererIsOurs) {
+          sendPrivatePropertyNotice('no-sec-fetch');
+          return;
+        }
       }
       const allowOrigin = resolveAllowedOrigin(req, cfg.allowedOrigins);
       const ticketParam = url.searchParams.get('t') || '';
@@ -1087,11 +1173,22 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
     if (method === 'GET' || method === 'HEAD') {
       const cleanPath = pathname.replace(/\/+$/, '') || '/';
       if (['/', '/demo', '/docs', '/status', '/landing.html'].includes(cleanPath)) {
-        const html = await getLandingTemplate();
-        if (!html) {
+        const template = await getLandingTemplate();
+        if (!template) {
           sendJson(res, 503, { ok: false, error: 'landing dist not built yet — run `npm run build` first' });
           return;
         }
+        // The static pop-under ships in the document; the panel decides whose
+        // requests get it stripped (master switch + ad-free site list).
+        const landingSite = siteOrigin(req.headers.referer);
+        const landingSettings = await ads.get();
+        const landingAllowed = staticAdsAllowed(landingSettings, landingSite);
+        const landingNow = Date.now();
+        if (landingNow - lastAdsLogAt > 5_000) {
+          lastAdsLogAt = landingNow;
+          console.warn(`[elfura-ads] landing decision=${landingAllowed ? 'serve' : 'strip'} site=${landingSite || 'direct'} enabled=${landingSettings.enabled}`);
+        }
+        const html = landingAllowed ? template : stripPopunderTag(template);
         const buf = Buffer.from(html, 'utf8');
         setCloudflareCache(res, 'no-store');
         res.writeHead(200, {
@@ -1109,14 +1206,23 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
       if (embedMatch) {
         const parentSite = siteOrigin(req.headers.referer);
         if (await roxy.isBanned(parentSite)) { sendJson(res, 403, {ok:false,error:'Embedding site is banned'}); return; }
-        const tpl = await getEmbedTemplate();
-        if (!tpl) {
+        const tplRaw = await getEmbedTemplate();
+        if (!tplRaw) {
           sendJson(res, 503, {
             ok: false,
             error: 'player dist not built yet — run `npm run build` first',
           });
           return;
         }
+        // Static pop-under: the panel decides whose embed gets it stripped.
+        const adSettings = await ads.get();
+        const adsAllowed = staticAdsAllowed(adSettings, parentSite);
+        const adsNow = Date.now();
+        if (adsNow - lastAdsLogAt > 5_000) {
+          lastAdsLogAt = adsNow;
+          console.warn(`[elfura-ads] embed decision=${adsAllowed ? 'serve' : 'strip'} site=${parentSite || 'direct'} enabled=${adSettings.enabled}`);
+        }
+        const tpl = adsAllowed ? tplRaw : stripPopunderTag(tplRaw);
 
         const qAnilistRaw = url.searchParams.get('anilist')?.trim() || url.searchParams.get('anilistId')?.trim() || '';
         if (qAnilistRaw && (!/^\d{1,10}$/.test(qAnilistRaw) || Number(qAnilistRaw) < 1)) {
@@ -1163,8 +1269,8 @@ export function createBackendServer(overrides: Partial<BackendConfig> = {}) {
 
         // Escape `<` inside JSON to prevent script breakout
         const safeJson = JSON.stringify(bootData).replace(/</g, '\\u003c');
-        // Ads: embed player only. The decision uses the referring site, the
-        // request host, the admin switches and the always-free brand domains.
+        // Optional injectable tag for embeds (ELFURA_POPUNDER_SRC, default
+        // off). The live static snippet is governed by the panel strip above.
         const adDecision = decideAds(
           { parentSite, requestHost: String(req.headers['x-forwarded-host'] || req.headers.host || '') },
           await ads.get(),

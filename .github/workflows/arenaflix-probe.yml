@@ -1,0 +1,24 @@
+name: Source candidate probe — arenaflix
+
+on:
+  push:
+    paths:
+      - backend/test/arenaflix-probe.mjs
+      - .github/workflows/arenaflix-probe.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: arenaflix recon
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dissect watch page, servers, streams
+        run: node backend/test/arenaflix-probe.mjs

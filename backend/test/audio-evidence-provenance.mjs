@@ -140,6 +140,15 @@ try {
         'video.m3u8',
       ].join('\n'));
     }
+    if (url.pathname === '/bitrate/master.m3u8') {
+      return new Response([
+        '#EXTM3U',
+        '#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720',
+        'low.m3u8',
+        '#EXT-X-STREAM-INF:BANDWIDTH=7350000,RESOLUTION=1920x1080',
+        'high.m3u8',
+      ].join('\n'));
+    }
     if (url.pathname.endsWith('.m3u8')) {
       return new Response('#EXTM3U\n#EXTINF:5,\nsegment.ts\n#EXT-X-ENDLIST');
     }
@@ -212,6 +221,52 @@ try {
   assert.match(fixedQualityOption.label, /720P/, 'the stream picker retains its fixed-quality badge');
   assert.equal(fixedQualityOption.qualityOptions, 1);
   assert.equal(fixedQualityOption.qualityLadder, undefined);
+
+  // Manifest bitrate must survive request-local evidence, candidate selection,
+  // and the public response contract even when persistent liveness caching is off.
+  const measuredBitrate = await verifyAndFilterCandidatesDetailed([{
+    key: 'measured-bitrate',
+    url: 'https://audio-evidence.example/bitrate/master.m3u8',
+    type: 'hls',
+    quality: 'auto',
+    rank: 0,
+  }]);
+  const bitrateEvidence = candidateEvidence(measuredBitrate.candidates[0]);
+  assert.equal(bitrateEvidence?.maxBitrate, 7_350_000);
+  const selectedBitrate = selectPlaybackCandidates([
+    { adapter, candidate: measuredBitrate.candidates[0] },
+  ])[0].candidate;
+  assert.equal(selectedBitrate.maxBitrate, 7_350_000,
+    'candidate selection preserves manifest-measured peak bitrate');
+  const bitrateOption = registry.sealCandidate(adapter, selectedBitrate, 4, new Map(), '/api/v1/stream');
+  assert.equal(bitrateOption.maxBitrate, 7_350_000,
+    'serialized client options expose the measured peak bitrate');
+  assert.equal(JSON.parse(JSON.stringify(bitrateOption)).maxBitrate, 7_350_000,
+    'the response JSON contract retains manifest-measured bitrate');
+
+  // Some enrichment paths attach a measured manifest peak directly to the
+  // candidate while no liveness/cache evidence object is available. That value
+  // must still reach the client and participate in same-tier source ordering.
+  const directlyMeasured = (key, maxBitrate) => ({
+    key,
+    url: `https://audio-evidence.example/direct/${key}.m3u8`,
+    type: 'hls',
+    quality: 'auto',
+    maxBitrate,
+    rank: 0,
+  });
+  const directHigh = directlyMeasured('direct-high', 9_100_000);
+  const directLow = directlyMeasured('direct-low', 2_400_000);
+  assert.equal(candidateEvidence(directHigh), null, 'fixture has no hidden liveness record');
+  const directSelection = selectPlaybackCandidates([
+    { adapter, candidate: directLow },
+    { adapter, candidate: directHigh },
+  ]);
+  assert.equal(directSelection[0].candidate.maxBitrate, 9_100_000,
+    'same-tier ordering uses authentic candidate-carried measured bitrate');
+  const directOption = registry.sealCandidate(adapter, directSelection[0].candidate, 5, new Map(), '/api/v1/stream');
+  assert.equal(directOption.maxBitrate, 9_100_000,
+    'candidate-carried measured bitrate survives response sealing');
 } finally {
   globalThis.fetch = originalFetch;
 }

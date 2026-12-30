@@ -3,11 +3,13 @@ import { sourceEnv } from './index.js';
 const DEFAULT_ORIGIN = 'https://vidly.pro';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 /**
- * The only two media hosts observed serving bytes. Measured, not guessed: a page
- * fetch on the runner returned exactly these, and the third host seen next to
- * them (`dash-hls-bridge.john1mc.workers.dev`) is a refused third-party bridge.
+ * The media hosts observed serving bytes. Measured, not guessed: page fetches
+ * on the runner returned img./gzip.rousav.tech, and the2026-12-16 rotation
+ * added `api.rousav.tech` (fight-club/GoT pages embed only it). The host seen
+ * next to them (`dash-hls-bridge.john1mc.workers.dev`) is a refused
+ * third-party bridge; everything outside this apex stays refused.
  */
-const OWN_MEDIA_HOST = /^(?:img|gzip)\.rousav\.tech$/i;
+const OWN_MEDIA_HOST = /^(?:img|gzip|api)\.rousav\.tech$/i;
 /**
  * A watch page is ~50 KB of HTML. Anything vastly larger is not the page we
  * measured, and reading all of it would be unbounded work per resolve.
@@ -15,10 +17,11 @@ const OWN_MEDIA_HOST = /^(?:img|gzip)\.rousav\.tech$/i;
 const MAX_PAGE_BYTES = 2_000_000;
 /**
  * MEASURED on runners 2026-11-25: page fetch for movie/550 answered in roughly
- * 1–2s including TLS. This is one HTML request per resolve, not an aggregation,
- * so the lane does not need an extended discovery budget and does not declare one.
+ * 1–2s including TLS. Re-measured 2026-12-16 after the api.rousav.tech
+ * rotation: watch pages answer in 6.5–7.5s and burst 502s under parallel
+ * probes, so the fetch bound below was raised to cover the slow class.
  */
-const PAGE_TIMEOUT_MS = 9000;
+const PAGE_TIMEOUT_MS = 12_000;
 /** Bounded output cap; retain all measured-host manifests without a low 8-row cutoff. */
 const MAX_MANIFEST_CANDIDATES = 32;
 /** Manifest URLs already in the page markup. No decryption is involved. */
@@ -80,9 +83,13 @@ export function vidlyCandidates(html, pageUrl) {
             // the normal case. Rank by discovery order, and let measured bytes decide.
             rank: out.length,
             headers: { 'User-Agent': UA, Referer: pageUrl, Origin: DEFAULT_ORIGIN },
-            // Scoping the whole relay to the measured media host means an HLS child
-            // pointing anywhere else is refused by the proxy itself, not just here.
-            restrictedOrigin: `https://${url.hostname}`,
+            // Confinement is apex-scoped: the measured rotation splits masters
+            // (api/img/gzip.rousav.tech) from segments (simp.rousav.tech), all
+            // under our own apex. Exact-host confinement stripped every segment
+            // URI from the rewritten leaf ("leaf has no segment URI"); the relay
+            // now keeps this apex's children and still refuses anything outside
+            // it — the third-party bridge class stays blocked.
+            restrictedOrigin: 'https://rousav.tech',
         });
     }
     return out;
@@ -95,6 +102,11 @@ export function createVidlyAdapter(options = {}) {
         id: 'source-4',
         label: 'Source 4',
         enabled: () => (env.ELFURA_VIDLY_ENABLED ?? '1') !== '0',
+        // The page is now the slow part (6.5–7.5s measured2026-12-16). Without
+        // a declared discovery budget the registry's short resolve window kills
+        // the fetch before it answers, which reads as "no candidates" — the
+        // exact 404 class live-source-verify reported after the host rotation.
+        discoveryTimeoutMs: 20_000,
         async resolve(query) {
             if (!/^\d{1,12}$/.test(query.tmdbId))
                 return { candidates: [] };
@@ -109,35 +121,51 @@ export function createVidlyAdapter(options = {}) {
                 ? `/watch/tv/${query.tmdbId}/${season}/${episode}`
                 : `/watch/movie/${query.tmdbId}`;
             const pageUrl = `${origin}${path}`;
-            const local = new AbortController();
-            const timer = setTimeout(() => local.abort(), PAGE_TIMEOUT_MS);
-            let html;
-            try {
-                const response = await fetchImpl(pageUrl, {
-                    headers: { 'User-Agent': UA, Accept: 'text/html', Referer: `${origin}/` },
-                    redirect: 'follow',
-                    signal: query.signal ?? local.signal,
-                });
-                if (!response.ok) {
-                    await response.body?.cancel().catch(() => { });
-                    return { candidates: [] };
+            // The origin bursts 502s under parallel probes and sometimes serves
+            // a media-less page variant (measured 2026-12-16: one in three GoT
+            // fetches carried zero embedded manifests). One bounded retry rides
+            // out BOTH failure classes — each attempt is capped by
+            // PAGE_TIMEOUT_MS and the loop stays inside the discovery budget.
+            let candidates = [];
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                if (attempt > 0)
+                    await new Promise((resolve) => setTimeout(resolve, 350));
+                const local = new AbortController();
+                const timer = setTimeout(() => local.abort(), PAGE_TIMEOUT_MS);
+                let html = null;
+                try {
+                    const response = await fetchImpl(pageUrl, {
+                        headers: { 'User-Agent': UA, Accept: 'text/html', Referer: `${origin}/` },
+                        redirect: 'follow',
+                        signal: query.signal ? AbortSignal.any([query.signal, local.signal]) : local.signal,
+                    });
+                    if (!response.ok) {
+                        await response.body?.cancel().catch(() => { });
+                        continue;
+                    }
+                    const declared = Number(response.headers.get('content-length') || 0);
+                    if (declared > MAX_PAGE_BYTES) {
+                        await response.body?.cancel().catch(() => { });
+                        continue;
+                    }
+                    const text = await response.text();
+                    if (text.length > MAX_PAGE_BYTES)
+                        continue;
+                    html = text;
                 }
-                const declared = Number(response.headers.get('content-length') || 0);
-                if (declared > MAX_PAGE_BYTES) {
-                    await response.body?.cancel().catch(() => { });
-                    return { candidates: [] };
+                catch {
+                    // aborted or network error — the retry decides whether this is fatal
                 }
-                html = await response.text();
-                if (html.length > MAX_PAGE_BYTES)
-                    return { candidates: [] };
+                finally {
+                    clearTimeout(timer);
+                }
+                if (html === null)
+                    continue;
+                candidates = vidlyCandidates(html, pageUrl);
+                if (candidates.length > 0)
+                    break;
             }
-            catch {
-                return { candidates: [] };
-            }
-            finally {
-                clearTimeout(timer);
-            }
-            return { candidates: vidlyCandidates(html, pageUrl) };
+            return { candidates };
         },
     };
 }

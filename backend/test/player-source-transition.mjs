@@ -191,7 +191,7 @@ try {
         : new Response(body, { status: 200, headers: { 'Cache-Control': 'public, max-age=3600' } });
     };
     const candidate = {
-      id: 'external-better-hls', sourceId: 'source-8', type: 'hls',
+      id: 'external-better-hls', sourceId: 'source-test', type: 'hls',
       url: 'https://media.example/fixture/master.m3u8', quality: 'auto', audioTracks: [], subtitles: [],
     };
     assert.equal(player.canPreProbeViaFetch(candidate), false,
@@ -283,7 +283,51 @@ try {
     assert.equal(video.paused, false, 'playback resumes once the warmed source is playable');
   }
 
-  console.log('✓ Source upgrades warm the playhead fragment off-stream and resume without a redundant seek or stale timestamp.');
+  {
+    const requested = {
+      id: 'requested-primary', sourceId: 'source-requested', type: 'hls',
+      url: 'https://player.example/requested-primary.m3u8', quality: 'auto',
+    };
+    const unrelated = {
+      id: 'unrelated-better', sourceId: 'source-other', type: 'hls',
+      url: 'https://player.example/other.m3u8', quality: 'auto',
+    };
+    const requestedFallback = {
+      id: 'requested-fallback', sourceId: 'source-requested', type: 'hls',
+      url: 'https://player.example/requested-fallback.m3u8', quality: 'auto',
+    };
+    const player = Object.create(ElfuraPlayer.prototype);
+    const activated = [];
+    Object.assign(player, {
+      destroyed: false,
+      hasStartedPlayback: false,
+      noStartFailoverStreak: 0,
+      failedSourceIds: new Set(),
+      failedFingerprints: new Set(),
+      sources: [requested, unrelated, requestedFallback],
+      currentSource: requested,
+      input: { config: { source: 'source-requested', audioTracks: [], subsrc: [] } },
+      desiredAudioLang: 'hi',
+      manualSourceGroup: null,
+      activeProbe: null,
+      languageSearchDeadended: false,
+      exhaustedRecoveryInFlight: false,
+      clearLateSourceUpgradeInFlight() {},
+      hasInitialOnlyUrlAudioPreference: () => false,
+      searchRawSourcesForLanguage() { throw new Error('explicit source selection must not start a cross-provider language search'); },
+      compareSourcePriority: (a, b) => a === unrelated ? -1 : b === unrelated ? 1 : 0,
+      emit() {},
+      activateSourceOption(option) { activated.push(option); },
+      recoverExhaustedSources() { throw new Error('unexpected exhausted recovery'); },
+    });
+
+    player.failover();
+    assert.equal(activated[0], requestedFallback,
+      'an explicit source query prefers another ready lane in its requested provider family before crossing providers');
+    assert(player.failedSourceIds.has(requested.id), 'the failing selected lane is still marked failed');
+  }
+
+  console.log('✓ Source upgrades preserve warmed playhead time; explicit source families remain preferred during failover.');
 } finally {
   globalThis.fetch = oldFetch;
   if (oldWindow === undefined) delete globalThis.window;

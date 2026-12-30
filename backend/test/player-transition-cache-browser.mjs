@@ -94,14 +94,26 @@ const server = createServer((req, res) => {
 });
 
 let browser;
+let cacheEvidence = null;
+let cacheHits = [];
+let errors = [];
 try {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   browser = await chromium.launch({
     executablePath: await chromiumBinary.executablePath(),
     args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
   });
+  // This page is a purpose-built fixture and does not load embed.html's ad tag.
+  // Playwright routing disables Chromium's HTTP cache, which would invalidate
+  // the behavior under test, so keep network interception entirely off here.
   const page = await browser.newPage();
-  const errors = [];
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Network.enable');
+  cacheHits = [];
+  const requestUrls = new Map();
+  cdp.on('Network.requestWillBeSent', event => requestUrls.set(event.requestId, event.request.url));
+  cdp.on('Network.requestServedFromCache', event => cacheHits.push(requestUrls.get(event.requestId) ?? 'unknown'));
+  errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const origin = `http://127.0.0.1:${server.address().port}`;
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
@@ -148,13 +160,35 @@ try {
     return { warmed, fragmentUrl };
   });
 
-  assert.equal(playbackResult.warmed, true);
-  assert.match(playbackResult.fragmentUrl, /segment\.ts$/);
-  assert.equal(requests.get('/master.m3u8'), 1, 'the hls.js manifest request should reuse the warmed HTTP response');
-  assert.equal(requests.get('/video.m3u8'), 1, 'the hls.js rendition request should reuse the warmed HTTP response');
-  assert.equal(requests.get('/segment.ts'), 1, 'the hls.js XHR should reuse the segment fetched by the prewarmer');
-  assert.deepEqual(errors, [], 'the browser player should not emit uncaught errors during the cache check');
+  cacheEvidence = {
+    warmed: playbackResult.warmed,
+    fragmentUrl: playbackResult.fragmentUrl,
+    serverRequests: Object.fromEntries(requests),
+    cacheHits: [...cacheHits],
+    pageErrors: [...errors],
+  };
+  assert.equal(playbackResult.warmed, true, 'the prewarmer must fetch the manifest, rendition, and first fragment');
+  assert.match(playbackResult.fragmentUrl, /segment\.ts$/,
+    `hls.js loaded an unexpected resource; evidence=${JSON.stringify(cacheEvidence)}`);
+  for (const pathname of ['/master.m3u8', '/video.m3u8', '/segment.ts']) {
+    assert.equal(requests.get(pathname), 1,
+      `${pathname} must be fetched once total (prewarm + playback cache reuse); evidence=${JSON.stringify(cacheEvidence)}`);
+  }
+  assert.deepEqual(errors, [], `the browser player should not emit uncaught errors; evidence=${JSON.stringify(cacheEvidence)}`);
   console.log('✓ Chromium hls.js reused the manifest, rendition, and playhead segment fetched by the source prewarmer.');
+} catch (error) {
+  cacheEvidence ??= { serverRequests: Object.fromEntries(requests), cacheHits: [...cacheHits], pageErrors: [...errors] };
+  const detail = error instanceof Error ? {
+    name: error.name,
+    message: error.message.slice(0, 1600),
+    ...(error && typeof error === 'object' ? {
+      actual: 'actual' in error ? error.actual : undefined,
+      expected: 'expected' in error ? error.expected : undefined,
+      operator: 'operator' in error ? error.operator : undefined,
+    } : {}),
+  } : { name: 'Error', message: 'unknown failure' };
+  console.log(`::error title=TransitionCacheBrowser::${JSON.stringify({ ...detail, evidence: cacheEvidence })}`);
+  throw error;
 } finally {
   await browser?.close().catch(() => {});
   await new Promise((resolve) => server.close(resolve));

@@ -9,6 +9,14 @@ import {verifyAndFilterCandidatesDetailed} from '../../dist/backend/sources/live
 const origin='https://safe.example', secret=crypto.randomBytes(32), exp=Math.floor(Date.now()/1000)+120;
 for(const unsafe of ['http://safe.example/file','https://evil.example/file','https://safe.example.evil.example/file','https://user@safe.example/file','http://127.0.0.1/','http://169.254.169.254/'])assert.equal(matchesRestrictedOrigin(unsafe,origin),false);
 assert(matchesRestrictedOrigin(origin+'/file',origin));
+// Apex-scoped confinement: the vidly rotation serves masters on api.* and
+// segments on simp.* under one apex; subdomains of the allowed host match,
+// foreign apexes and suffix spoofs do not.
+assert(matchesRestrictedOrigin('https://simp.rousav.tech/d/seg.ts','https://rousav.tech'));
+assert(matchesRestrictedOrigin('https://api.rousav.tech/p/master.m3u8','https://rousav.tech'));
+assert.equal(matchesRestrictedOrigin('https://evil.example/seg.ts','https://rousav.tech'),false);
+assert.equal(matchesRestrictedOrigin('https://notrousav.tech/seg.ts','https://rousav.tech'),false);
+assert.equal(matchesRestrictedOrigin('https://rousav.tech.evil.example/seg.ts','https://rousav.tech'),false);
 const manifest=`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n/child.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttp://169.254.169.254/latest\n#EXT-X-KEY:METHOD=AES-128,URI="https://evil.example/key"\n`;
 const rewritten=rewriteHlsManifest(manifest,origin+'/master',{},secret,'/api/v1/stream',undefined,{forceProxy:true,restrictedOrigin:origin,restrictedExpiry:exp});
 assert(!rewritten.includes('169.254'));assert(!rewritten.includes('evil.example'));

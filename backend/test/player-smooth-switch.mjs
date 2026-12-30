@@ -20,7 +20,7 @@ const buildModule = async (entry) => {
   return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 };
 
-const { ElfuraPlayer, hlsEngineConfig } = await buildModule('src/core/player.ts');
+const { ElfuraPlayer, hlsEngineConfig, fragLoadBudgetMs } = await buildModule('src/core/player.ts');
 globalThis.window = { setTimeout, clearTimeout, setInterval, clearInterval };
 
 function makeVideo() {
@@ -253,6 +253,38 @@ function makePlayer(video = makeVideo()) {
     'source-level ranking must leave the active stream free to cap Auto quality to the rendered size');
   const zero = hlsEngineConfig({ manifest: 1, level: 2, fragment: 3 }, 0);
   assert.equal(zero.startPosition, -1, 'position 0 is not a resume point');
+}
+
+/* 5b. Load budgets are the live hls.js *LoadPolicy objects, and the fragment
+   budget scales with the lane's MEASURED peak bitrate (the4K-tap bug: a flat
+  7 s budget aborted big high-bitrate fragments and failed the source). */
+{
+  const plain = hlsEngineConfig({ manifest: 5500, level: 5500, fragment: 7000 });
+  assert.equal(plain.fragLoadPolicy.default.maxLoadTimeMs, 7000,
+    'unmeasured lanes keep the proven flat ladder');
+  assert.equal(plain.fragLoadPolicy.default.maxTimeToFirstByteMs, 10000,
+    'first-byte floor stays at the hls.js default');
+  assert.equal(plain.manifestLoadPolicy.default.maxTimeToFirstByteMs, 5500);
+  assert.equal(plain.manifestLoadPolicy.default.maxLoadTimeMs, 20000,
+    'manifest total load gets hls-default floor room');
+  assert.equal(plain.playlistLoadPolicy.default.maxTimeToFirstByteMs, 5500);
+  assert.ok(!('fragLoadingTimeOut' in plain) && !('manifestLoadingTimeOut' in plain),
+    'deprecated legacy timeout keys must not be emitted — policies are the config');
+  const hd = hlsEngineConfig({ manifest: 5500, level: 5500, fragment: 7000 }, undefined, 8_000_000);
+  assert.equal(hd.fragLoadPolicy.default.maxLoadTimeMs, 14000, '8 Mbps peak →14 s');
+  const uhd = hlsEngineConfig({ manifest: 5500, level: 5500, fragment: 7000 }, undefined, 32_000_000);
+  assert.equal(uhd.fragLoadPolicy.default.maxLoadTimeMs, 56000, '32 Mbps peak →8 tiers =56 s');
+  const maxed = hlsEngineConfig({ manifest: 5500, level: 5500, fragment: 7000 }, undefined, 40_000_000);
+  assert.equal(maxed.fragLoadPolicy.default.maxLoadTimeMs, 60000, '40 Mbps peak caps at60 s');
+  const slow = hlsEngineConfig({ manifest: 12000, level: 12000, fragment: 15000 }, undefined, 8_000_000);
+  assert.equal(slow.fragLoadPolicy.default.maxLoadTimeMs, 30000, 'slow ladder scales too');
+  assert.equal(slow.manifestLoadPolicy.default.maxLoadTimeMs, 36000);
+  // Budget formula: bitrate tiers of4 Mbps, hard-capped at60 s, floor = base.
+  assert.equal(fragLoadBudgetMs(7000, 0), 7000, 'unmeasured = base');
+  assert.equal(fragLoadBudgetMs(7000, 4_000_000), 7000, 'one tier = base');
+  assert.equal(fragLoadBudgetMs(7000, 5_000_000), 14000, 'partial tier rounds up');
+  assert.equal(fragLoadBudgetMs(7000, 99_000_000), 60000, 'hard cap');
+  assert.equal(fragLoadBudgetMs(-5, 8_000_000), 14000, 'bogus base falls back to7 s');
 }
 
 /* 6. Language re-attach goes through the probe attach with the resume hint. */

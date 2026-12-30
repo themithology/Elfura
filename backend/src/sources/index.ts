@@ -14,11 +14,13 @@
  * boundary. Playback integration is exercised separately by resolver and relay
  * tests.
  *
- * The active board has six numbered lanes: Citadel/RiveStream, MultiMovies,
- * Nxsha, Vidly, the anime-episode adapter, and the R2 manifest lane. Source
- * 2's sampled live movie/TV identity and sealed-relay media-byte gates passed
- * in GitHub Actions run 46722059704; availability remains
- * title/upstream-dependent. Source 3–5 IDs remain unchanged. The registry
+ * The active board has eight numbered lanes: Citadel/RiveStream, MultiMovies,
+ * Nxsha, Vidly, AnimeSalt, the measured RiveStream provider pool, AniXo, and
+ * Castle. Source 8 is integrated behind the standard candidate/liveness/relay
+ * gates; its multilingual options are provider claims until manifest/audio
+ * metadata verifies the actual tracks. Source 2's sampled live movie/TV identity and
+ * sealed-relay media-byte gates passed in GitHub Actions run 46722059704;
+ * availability remains title/upstream-dependent. The registry
  * contains no numbered legacy-adapter imports; every source that can serve
  * traffic is declared below.
  *
@@ -43,7 +45,9 @@ import { createMultimoviesAdapter } from './multimovies.js';
 import { createNxshaAdapter } from './nxsha.js';
 import { createVidlyAdapter } from './vidly.js';
 import { createAnimesaltAdapter } from './animesalt.js';
-import { createVidsyncProAdapter } from './vidsyncpro.js';
+import { createProviderPoolAdapter } from './provider-pool.js';
+import { createAnixoAdapter } from './anixo.js';
+import { createCastleAdapter } from './castle.js';
 /**
  * What a source may read: `process.env`, already carrying the `.env` overlay.
  * `hydrateProcessEnvFromDotEnv()` runs before any adapter is constructed
@@ -139,19 +143,49 @@ export const APPROVED_SOURCES = [
     },
     {
         id: 'source-6',
-        envFlag: 'ELFURA_VIDSYNC_R2_ENABLED',
-        // Static manifest lane used with permission granted to TheOGPirateBot
-        // websites (represented by the operator; see THIRD-PARTY-NOTICES.md).
-        // Sampled live from GitHub runners on 2026-11-26: the movie (Dune:
-        // Part Two, TMDB 693134), TV (TMDB 119051 S1E1) and anime (AniList 21,
-        // One Piece E1) manifests all returned HTTP 200 with verifiedStrict
-        // entries. This is evidence for those cases, not a promise for every
-        // title; availability depends on the manifest being refreshed for it.
-        create: (fetchImpl?: typeof fetch) => createVidsyncProAdapter({ fetchImpl }),
-        website: { name: 'VidSync', url: 'https://vidsync.xyz' },
+        envFlag: 'ELFURA_PROVIDER_POOL_ENABLED',
+        // Measured healthy provider pool behind the RiveStream discovery API
+        // (lane list from the API's own /api/providers, matrix run 49947880876
+        // on 2026-12-17): astron, asiacloud, fortress, primetime, primevids —
+        // the only backends that both returned rows and served recognizable
+        // manifest bytes across titles. ID-solid (TMDB id only). Each lane
+        // ships behind its own kill switch (ELFURA_POOL_<NAME>_ENABLED) as
+        // recorded in THIRD-PARTY-NOTICES.md. Replaces the retired VidSync R2
+        // lane. Declared probes are the measured coverage canaries.
+        create: (fetchImpl?: typeof fetch) => createProviderPoolAdapter({ fetchImpl }),
+        website: { name: 'RiveStream Pool', url: 'https://www.rivestream.app/' },
         probes: [
             { type: 'movie', tmdbId: '693134' },
+            { type: 'movie', tmdbId: '550' },
             { type: 'tv', tmdbId: '119051', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-7',
+        envFlag: 'ELFURA_ANIXO_ENABLED',
+        create: (fetchImpl?: typeof fetch) => createAnixoAdapter({ fetchImpl }),
+        website: { name: 'AniXo', url: 'https://anixo.buzz' },
+        // Anime-only sub/dub lane: TMDB -> api.ani.zip -> AniList (no title
+        // search), then the megacloud getSources API for servers 1-3 on both
+        // tracks. Qualified on GitHub runners 2026-12-16: 14/14 titles sub+dub,
+        // 3/3 servers verified as real HLS per track, 0 x 403.
+        probes: [
+            { type: 'tv', tmdbId: '46260', season: 1, episode: 1 },
+            { type: 'tv', tmdbId: '95479', season: 1, episode: 1 },
+        ],
+    },
+    {
+        id: 'source-8',
+        envFlag: 'ELFURA_CASTLE_ENABLED',
+        healthVersion: 'castle-tmdb-hls-v1',
+        create: (fetchImpl?: typeof fetch) => createCastleAdapter({ fetchImpl }),
+        website: { name: 'Castle', url: 'https://api.hlowb.com' },
+        // TMDB metadata -> exact Castle title/year match -> per-language HLS
+        // candidates. Advertised track labels are internal hints only; actual
+        // playback-language choices come from measured manifests/media tracks.
+        probes: [
+            { type: 'movie', tmdbId: '550' },
+            { type: 'tv', tmdbId: '1399', season: 1, episode: 1 },
         ],
     },
 ];

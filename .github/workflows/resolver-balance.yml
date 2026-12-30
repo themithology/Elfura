@@ -98,6 +98,9 @@ jobs:
       - run: node backend/test/mp4-transient-coverage.mjs
       - run: ELFURA_RAM_CACHE=off node backend/test/mp4-transient-coverage.mjs
       - run: ELFURA_RAM_CACHE=off node backend/test/wave-pressure.mjs
+      # wave-http-pressure sets TMDB_DISABLE_FALLBACK: CI reaches TMDB via the
+      # fallback key, and duration-qualified fixture lanes must not depend on
+      # that (see the test header).
       - name: Stress the single-server deployment with 1000 synthetic viewers
         run: ELFURA_PRESSURE_TOPOLOGY=single ELFURA_RAM_CACHE=off ELFURA_PRESSURE_VIEWERS=1000 node backend/test/wave-http-pressure.mjs
       - run: node backend/test/resolver-balance-package.mjs

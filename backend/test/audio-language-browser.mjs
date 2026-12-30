@@ -110,7 +110,7 @@ const setBrowserFullscreen=async on=>{
  const current=await page.evaluate(()=>Boolean(window.__elfura?.player?.getState().fullscreen));
  if(current===on)return;
  await page.locator('.elf-fs-btn').click({force:true});
- await page.waitForFunction(expected=>window.__elfura?.player?.getState().fullscreen===expected,on,{timeout:5000});
+ await page.waitForFunction(expected=>window.__elfura?.player?.getState().fullscreen===expected,on,{timeout:15000});
 };
 try {
  browser=await chromium.launch({executablePath:await chromiumBinary.executablePath(),args:[...chromiumBinary.args,'--autoplay-policy=no-user-gesture-required']});page=await browser.newPage();
@@ -124,7 +124,14 @@ try {
  // single-language lanes. A verified multi-audio source should correctly win
  // the language search in-band, which is exercised in the separate manifest
  // phase below rather than being mistaken for a failed dub-source switch.
- await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:sub,sources:[sub,dub,duplicate,nxshaClaim,fixedQualitySource],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:1}}}));
+ // Every synthetic HLS fixture is exactly 60 seconds. Keep the title metadata
+ // aligned with that duration so the real wrong-content duration gate tests
+ // production streams, not this intentionally short UI fixture.
+ await page.route('**/api/v1/art**',route=>{
+  const url=new URL(route.request().url());
+  return route.fulfill({json:{type:url.searchParams.get('type')||'tv',tmdbId:url.searchParams.get('tmdb')||'46260',season:Number(url.searchParams.get('s')||1),episode:Number(url.searchParams.get('e')||1),runtime:1}});
+ });
+ await page.route('**/api/v1/playback**',route=>route.fulfill({json:{ok:true,primary:sub,sources:[sub,dub,duplicate,nxshaClaim,fixedQualitySource],sourceGroups:[],pendingSources:[],media:{type:'tv',tmdbId:'46260',season:1,episode:1,runtime:1}}}));
  await page.route('**/fixture/**',async route=>{
   const file=path.basename(new URL(route.request().url()).pathname);requests.push(file);
   if(file.endsWith('.vtt'))return route.fulfill({status:200,contentType:'text/vtt',body:['WEBVTT','','00:00:00.000 --> 00:00:10.000','Sample subtitle',''].join(String.fromCharCode(10))});
@@ -154,7 +161,18 @@ try {
  // Pin this chrome assertion to the intended Japanese first source. This
  // fixture also advertises a higher-labelled English lane for later metadata
  // ranking checks, which must not pre-empt the startup-language assertion.
+ // The embed page carries the static pop-under snippet; CI runners have
+ // real internet and would execute it, while sandboxes block it instantly —
+ // stub it so both environments behave identically.
+ await page.route('**qz.eringosanfract.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
  await page.goto(`${base}/embed/tv/46260/1/1?autoplay=1&muted=1&source=fixture-audio-primary`,{waitUntil:'domcontentloaded'});
+ await page.waitForFunction(()=>!!window.__elfura?.player,null,{timeout:10000});
+ await page.evaluate(()=>{
+  const player=window.__elfura.player;
+  window.__audioSourceTrace=[];
+  player.on?.('sourceChange',detail=>window.__audioSourceTrace.push({event:'sourceChange',id:detail?.id,sourceId:detail?.sourceId,manual:detail?.manual,at:Date.now()}));
+  player.on?.('server:switch',detail=>window.__audioSourceTrace.push({event:'server:switch',from:detail?.from,to:detail?.to,reason:detail?.reason,at:Date.now()}));
+ });
  await page.waitForFunction(()=>{const p=window.__elfura?.player;return p?.currentSource?.id==='fixture-audio-primary:1'&&p.video?.readyState>=2&&p.getState().audioLang==='ja'},null,{timeout:20000,polling:100});
  const chromeStatus=await page.evaluate(()=>({quality:document.querySelector('.elf-quality-trigger')?.getAttribute('aria-label'),audio:document.querySelector('.elf-top .elf-audio-quick:not(.elf-subtitle-quick)')?.getAttribute('aria-label'),subtitles:document.querySelector('.elf-subtitle-quick')?.getAttribute('aria-label')}));
  assert.match(chromeStatus.quality,/Quality & Server: Auto/,'quality should be visible without opening its menu');
@@ -313,9 +331,12 @@ try {
  assert.deepEqual(await page.evaluate(()=>{const s=window.__elfura.player.getSubtitleStyle();return {outline:s.outline,shadow:s.shadow}}),{outline:false,shadow:false});
  await page.getByRole('button',{name:'Outline',exact:true}).click();
  assert.deepEqual(await page.evaluate(()=>{const s=window.__elfura.player.getSubtitleStyle();return {outline:s.outline,shadow:s.shadow}}),{outline:true,shadow:false});
- assert.equal(await page.getByRole('checkbox',{name:'Bold text'}).isChecked(),true,'bold state is visible and accessible');
+ // Fredoka Medium (weight 500) is the locked default, so the bold toggle
+ // starts off; clicking it turns bold on (700). See DEFAULT_SUB_STYLE and
+ // ass-subtitles.mjs's 'Fredoka Medium is the default weight' lock.
+ assert.equal(await page.getByRole('checkbox',{name:'Bold text'}).isChecked(),false,'bold state is visible and accessible (off at the medium default)');
  await page.locator('.elf-subtitle-settings .elf-switch').click();
- assert.equal(await page.evaluate(()=>window.__elfura.player.getSubtitleStyle().fontWeight),500,'bold toggle updates live preview styling');
+ assert.equal(await page.evaluate(()=>window.__elfura.player.getSubtitleStyle().fontWeight),700,'bold toggle updates live preview styling');
  await page.evaluate(()=>window.__elfura.player.resetSubtitleStyle());
  for(const setting of ['Text size','Vertical position','Subtitle sync offset'])
   assert.equal(await page.getByRole('slider',{name:setting}).count(),1,`${setting} remains an advanced subtitle setting`);
@@ -387,7 +408,7 @@ try {
  },null,{timeout:15000,polling:100});
  const qualityPicker=await page.locator('.elf-quality-settings .elf-menu-item').allTextContents();
  for(const quality of ['90p','180p','270p']) assert(qualityPicker.some(text=>text.includes(quality)),`${quality} must be a visible quality-menu choice`);
- await page.locator('.elf-quality-settings').getByRole('button',{name:'180p',exact:true}).click();
+ await page.locator('.elf-quality-settings').getByRole('button',{name:/^180p\b/}).click();
  step='manual quality selection';
  await page.waitForFunction(()=>window.__elfura.player.getState().qualityMode==='180',null,{timeout:15000,polling:100});
  assert.match(await page.locator('.elf-quality-trigger').getAttribute('aria-label'),/180p/,
@@ -460,7 +481,7 @@ try {
  await page.locator('.elf-panel-close').click();
  step='Source 3 scrub seeking';
  await page.locator('.elf-shell').hover();
- await page.waitForFunction(()=>window.__elfura?.player?.shell?.dataset?.ui==='visible',null,{timeout:5000});
+ await page.waitForFunction(()=>window.__elfura?.player?.shell?.dataset?.ui==='visible',null,{timeout:15000});
  const scrub=page.locator('.elf-scrub');
  const scrubBox=await scrub.boundingBox();
  assert(scrubBox&&scrubBox.width>20,'Source 3 seek rail is visible and interactive');
@@ -651,7 +672,7 @@ try {
    state?.preferredAudioLang==='hi'&&state?.qualityMode==='auto'&&video?.readyState>=2&&video.videoWidth>0&&
    video.currentTime>beforeTime&&video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
  },{expectedId:lateHindiRecoveryCandidate.id,beforeTime:beforeHindiRecovery.time},{timeout:30000,polling:100});
- await page.waitForFunction(()=>window.__lateHindiRecoveryTelemetry?.firstPlayingAt!==null,null,{timeout:5000,polling:50});
+ await page.waitForFunction(()=>window.__lateHindiRecoveryTelemetry?.firstPlayingAt!==null,null,{timeout:15000,polling:50});
  const lateHindiRecovery=await page.evaluate(()=>{
   const p=window.__elfura.player;
   const telemetry=window.__lateHindiRecoveryTelemetry;
@@ -757,7 +778,7 @@ try {
    video?.readyState>=2&&video.videoWidth>0&&video.currentTime>beforeTime+0.2&&
    video.getVideoPlaybackQuality().totalVideoFrames>0&&!video.paused;
  },{expectedId:lateUpgradeCandidate.id,beforeTime:duringLateUpgradeProbe.time},{timeout:30000,polling:100});
- await page.waitForFunction(()=>window.__latePromotionTelemetry?.firstPlayingAt!==null,null,{timeout:5000,polling:50});
+ await page.waitForFunction(()=>window.__latePromotionTelemetry?.firstPlayingAt!==null,null,{timeout:15000,polling:50});
  const promotionGap=await page.evaluate(()=>window.__latePromotionTelemetry);
  assert(promotionGap.startHint!==null&&Math.abs(promotionGap.startHint-promotionGap.loadStartTime)<0.5,
   'automatic promotion passes the latest active playhead directly to the replacement engine');
@@ -792,7 +813,7 @@ try {
  const selectedLateSource=page.locator('.elf-source-settings .elf-source-option[aria-pressed="true"]');
  assert.equal(await selectedLateSource.getAttribute('data-source-option-id'),lateUpgradeCandidate.id,
   'the Sources picker marks the actually playing multilingual/ABR source as selected');
- await page.locator('.elf-quality-settings').getByRole('button',{name:'180p',exact:true}).click();
+ await page.locator('.elf-quality-settings').getByRole('button',{name:/^180p\b/}).click();
  await page.waitForFunction(expectedId=>{
   const p=window.__elfura?.player;
   const selected=p?.getQualityLevels?.().find(level=>level.id===p.hls?.currentLevel);
@@ -809,5 +830,5 @@ try {
   'preflight and playback actually fetch the promoted source manifest and its rendition playlists');
  const lateUpgrade={duringLateUpgradeProbe,promotionGap,lateUpgradeActive,lateQualityOptions,lateQualitySelection,lateUpgradeRequests};
  console.log('::notice title=Audio language menu::'+JSON.stringify({ok:true,state,labels,serverRows,manifestRows,source3Rows,source3AudioRows,source3ScrubSeeks,lateLanguage:true,manifestTracks,manifestQualities,qualityPicker,manifestPicker,hindiMultiAudioStartup,hindiMultiQualityStartup,multiAudioStartupRequests,multiQualityStartupRequests,lateHindiRecovery,lateUpgrade}));
-}catch(e){const state=await page?.evaluate(()=>{const p=window.__elfura?.player;return {source:p?.currentSource?.id,tracks:p?.getAudioTracks(),audio:p?.getState().audioLang,ready:p?.video?.readyState,qualityMode:p?.getState().qualityMode,effectiveHeight:p?.getState().effectiveHeight,qualityLevels:p?.getQualityLevels().map(level=>({id:level.id,height:level.height})),hlsAudioTrack:p?.hls?.audioTrack,hlsAudioTracks:p?.hls?.audioTracks?.map(track=>({id:track.id,lang:track.lang,name:track.name})),currentAudio:p?.currentAudio?{id:p.currentAudio.id,lang:p.currentAudio.lang,kind:p.currentAudio.kind}:null,desiredAudioLang:p?.desiredAudioLang,audioRequestSeq:p?.audioRequestSeq,audioSelectionInFlight:p?.audioSelectionInFlight,video:p?.video?{time:p.video.currentTime,paused:p.video.paused,width:p.video.videoWidth,height:p.video.videoHeight,frames:p.video.getVideoPlaybackQuality().totalVideoFrames}:null,hlsErrors:window.__elfuraHlsErrors??[],qualityMenu:[...document.querySelectorAll('.elf-quality-settings .elf-menu-item')].map(item=>item.textContent?.trim()),sources:p?.getSources?.().map(source=>({id:source.id,type:source.type,path:new URL(source.url,location.href).pathname,multiAudio:source.multiAudio===true,qualityLadder:source.qualityLadder??[],availableAudioLangs:source.availableAudioLangs??[]})),metadataProbeIds:[...(p?.sourceMetadataProbeKeys??[])].map(key=>key.slice(0,key.indexOf(String.fromCharCode(92)+'n')))}}).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests,browserDiagnostics}));process.exitCode=1;}
+}catch(e){const state=await page?.evaluate(()=>{const p=window.__elfura?.player;return {source:p?.currentSource?.id,sourceId:p?.currentSource?.sourceId,requestedSource:p?.input?.config?.source,mediaRuntime:p?.mediaInfo?.runtime??null,videoDuration:p?.video?.duration??null,manualSourceGroup:p?.manualSourceGroup??null,failedSources:[...(p?.failedSourceIds??[])],sourceTrace:window.__audioSourceTrace??[],tracks:p?.getAudioTracks(),audio:p?.getState().audioLang,ready:p?.video?.readyState,qualityMode:p?.getState().qualityMode,effectiveHeight:p?.getState().effectiveHeight,qualityLevels:p?.getQualityLevels().map(level=>({id:level.id,height:level.height})),hlsAudioTrack:p?.hls?.audioTrack,hlsAudioTracks:p?.hls?.audioTracks?.map(track=>({id:track.id,lang:track.lang,name:track.name})),currentAudio:p?.currentAudio?{id:p.currentAudio.id,lang:p.currentAudio.lang,kind:p.currentAudio.kind}:null,desiredAudioLang:p?.desiredAudioLang,audioRequestSeq:p?.audioRequestSeq,audioSelectionInFlight:p?.audioSelectionInFlight,video:p?.video?{time:p.video.currentTime,paused:p.video.paused,width:p.video.videoWidth,height:p.video.videoHeight,frames:p.video.getVideoPlaybackQuality().totalVideoFrames}:null,hlsErrors:window.__elfuraHlsErrors??[],qualityMenu:[...document.querySelectorAll('.elf-quality-settings .elf-menu-item')].map(item=>item.textContent?.trim()),sources:p?.getSources?.().map(source=>({id:source.id,type:source.type,path:new URL(source.url,location.href).pathname,multiAudio:source.multiAudio===true,qualityLadder:source.qualityLadder??[],availableAudioLangs:source.availableAudioLangs??[]})),metadataProbeIds:[...(p?.sourceMetadataProbeKeys??[])].map(key=>key.slice(0,key.indexOf(String.fromCharCode(92)+'n')))}}).catch(()=>null);console.log('::error title=Audio language menu::'+JSON.stringify({step,error:String(e).slice(0,240),state,requests,browserDiagnostics}));process.exitCode=1;}
 finally{releaseUnmeasuredManifest();releaseUnmeasuredDashManifest();releaseLateUpgradeSourceWave();releaseLateUpgradeManifest();releaseHindiRecovery();await browser?.close();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

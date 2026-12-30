@@ -93,7 +93,7 @@ try {
     executablePath: await chromiumBinary.executablePath(),
     args: [...chromiumArgs, '--autoplay-policy=no-user-gesture-required'],
   });
-  page = await browser.newPage();
+  page = await browser.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   await page.goto(`${base}/embed/tv/93405/1/1?source=source-3`, {
     waitUntil: 'domcontentloaded',
     timeout: 30_000,
@@ -123,11 +123,65 @@ try {
     }
   }
 
+  step = 'live-source-options';
+  await page.waitForFunction(() =>
+    (window.__elfura?.player?.getSources?.() ?? []).some(source => source.sourceId === 'source-3'),
+    null,
+    { timeout: 10_000 },
+  );
+
+  // The live catalog may rank DASH first and may include more than one
+  // advertised HLS multi-audio URL. Advertised metadata is only a candidate:
+  // keep trying the bounded candidate set until the actual HLS engine confirms
+  // two distinct native tracks, or fail with evidence that every candidate
+  // was unplayable/misreported.
+  step = 'select-live-hls-source';
+  const hlsCandidates = await page.evaluate(() => (window.__elfura?.player?.getSources?.() ?? [])
+    .filter(source => source.sourceId === 'source-3' && source.type === 'hls' &&
+      (source.multiAudio === true || (source.availableAudioLangs?.length ?? 0) > 1))
+    .map(source => ({ id: source.id, sourceId: source.sourceId, type: source.type })));
+  if (!hlsCandidates.length) throw new Error('Source 3 did not advertise a measured multi-audio HLS option');
+  const hlsCandidateAttempts = [];
+  let hlsSource = null;
+  for (const candidate of hlsCandidates.slice(0, 3)) {
+    step = `select-live-hls-source:${candidate.id}`;
+    const selected = await page.evaluate(async id => {
+      const player = window.__elfura?.player;
+      if (!player) return false;
+      if (player.currentSource?.id !== id) return await player.setSource(id);
+      return true;
+    }, candidate.id);
+    if (!selected) {
+      hlsCandidateAttempts.push({ ...candidate, selected: false });
+      continue;
+    }
+    try {
+      await page.waitForFunction(({ id }) => {
+        const player = window.__elfura?.player;
+        const nativeTracks = (player?.getAudioTracks?.() ?? [])
+          .filter(track => track.kind === 'native' && track.lang && track.lang !== 'und');
+        return player?.currentSource?.id === id && player.engineKind === 'hls' &&
+          player.video?.readyState >= 2 && (player.hls?.audioTracks?.length ?? 0) > 1 &&
+          nativeTracks.length > 1;
+      }, { id: candidate.id }, { timeout: 20_000, polling: 100 });
+      hlsSource = candidate;
+      hlsCandidateAttempts.push({ ...candidate, selected: true, engineTracks: true });
+      break;
+    } catch {
+      const state = await browserSnapshot();
+      hlsCandidateAttempts.push({ ...candidate, selected: true, state });
+    }
+  }
+  if (!hlsSource) {
+    report.hlsCandidateAttempts = hlsCandidateAttempts;
+    throw new Error(`No advertised Source 3 HLS candidate produced playable engine-confirmed multi-audio tracks: ${JSON.stringify(hlsCandidateAttempts)}`);
+  }
+
   step = 'live-media-ready';
-  await page.waitForFunction(() => {
+  await page.waitForFunction(({ id }) => {
     const player = window.__elfura?.player;
-    return player?.currentSource?.sourceId === 'source-3' && player.video?.readyState >= 2;
-  }, null, { timeout: 45_000 });
+    return player?.currentSource?.id === id && player.currentSource.type === 'hls' && player.video?.readyState >= 2;
+  }, { id: hlsSource.id }, { timeout: 45_000 });
 
   step = 'live-video-playback';
   const started = await page.evaluate(async () => {

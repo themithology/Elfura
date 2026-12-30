@@ -386,11 +386,22 @@ export function createMultimoviesAdapter(options: FetchOptions = {}): SourceAdap
       const fetchImpl = createBoundedFetch(query.signal, options.fetchImpl, state, options.onRequest, options.onResponse);
       let streams: unknown[] = [];
       let reason = '';
-      try {
-        const output = await getStreams(meta, { fetchImpl });
-        streams = Array.isArray(output) ? output : [];
-      } catch {
-        reason = query.signal?.aborted ? 'aborted' : 'provider-error';
+      // The provider's lanes flake independently (a redirect chain, a sealed
+      // payload missing on the first fetch) while the exact-ID hosts are
+      // rotating into 403s. The live qualification proved a second pass finds
+      // streams where the first returned none — retry an empty pass exactly
+      // once with whatever budget remains, then report honestly.
+      for (let pass = 0; pass < 2; pass += 1) {
+        streams = [];
+        reason = '';
+        try {
+          const output = await getStreams(meta, { fetchImpl });
+          streams = Array.isArray(output) ? output : [];
+        } catch {
+          reason = query.signal?.aborted ? 'aborted' : 'provider-error';
+        }
+        if (streams.length > 0 || reason || query.signal?.aborted) break;
+        if (Date.now() - started > 14_000) break; // leave the second pass room inside discoveryTimeoutMs
       }
       const parsed = multimoviesCandidates(streams);
       const result: RawSourceResult = {

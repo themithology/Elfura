@@ -19,7 +19,7 @@ for (const flag of [
   'ELFURA_MULTIMOVIES_ENABLED',
   'ELFURA_NXSHA_ENABLED',
   'ELFURA_VIDLY_ENABLED',
-  'ELFURA_VIDSYNC_R2_ENABLED',
+  'ELFURA_PROVIDER_POOL_ENABLED',
 ]) process.env[flag] = '0';
 process.env.ELFURA_ANIMESALT_ENABLED = '1';
 
@@ -82,7 +82,7 @@ let sampleInfo = '';
 let server;
 
 try {
-  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6']);
+  assert.deepEqual(approvedSourceIds(), ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8']);
   tmpDir = await mkdtemp(path.join(os.tmpdir(), 'elfura-source-5-live-'));
   process.env.ROXY_DATA_DIR = tmpDir;
   process.env.ELFURA_RESOLVE_BUDGET_MS = '12000';
@@ -108,7 +108,7 @@ try {
   const { registry } = app;
   const sourceFive = registry.adapters.find((adapter) => adapter.id === 'source-5');
   assert(sourceFive, 'production Source 5 adapter is missing from the registry');
-  assert.deepEqual(registry.listPublicSources().map((source) => source.id), ['source-5']);
+  assert.deepEqual(registry.listPublicSources().map((source) => source.id), ['source-5', 'source-7']);
 
   server.on('request', (request, response) => {
     if (request.url?.split('?')[0] !== '/api/v1/stream') return;
@@ -140,7 +140,7 @@ try {
     executablePath: await chromiumBinary.executablePath(),
     args: [...chromiumBinary.args, '--autoplay-policy=no-user-gesture-required'],
   });
-  page = await browser.newPage();
+  page = await browser.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   page.setDefaultTimeout(30_000);
 
   for (const sample of samples) {

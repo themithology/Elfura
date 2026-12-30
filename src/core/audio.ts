@@ -333,28 +333,6 @@ export function matchScore(wanted: string, candidate: string): number {
   return -1;
 }
 
-export function pickTrack(
-  tracks: AudioTrack[],
-  wantedLang?: string | null,
-  storedLang?: string | null,
-): AudioTrack | null {
-  if (!tracks.length) return null;
-  for (const pref of [wantedLang, storedLang]) {
-    if (!pref) continue;
-    let best: AudioTrack | null = null;
-    let bestScore = Infinity;
-    for (const t of tracks) {
-      const s = matchScore(pref, t.lang);
-      if (s >= 0 && s < bestScore) {
-        bestScore = s;
-        best = t;
-      }
-    }
-    if (best) return best;
-  }
-  return tracks.find((t) => t.default) ?? tracks[0];
-}
-
 /* ------------------------------------------------------------------ */
 /* External-audio sync engine                                          */
 /* ------------------------------------------------------------------ */

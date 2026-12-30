@@ -33,7 +33,7 @@ import { normalizeLang } from '../../dist/backend/sources/lang.js';
 import { sniffMediaBytes } from '../../dist/backend/sources/media-sniff.js';
 import { decodeDataHlsUrl, exactServerIdentity, hostOnly, isKnownExtractorHost, parseHlsManifest } from './multimovies-research-utils.mjs';
 
-const EXPECTED_PRODUCTION_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const EXPECTED_PRODUCTION_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
 const TEST_SOURCE_ID = 'source-2';
 const CASES = [
   { label: 'Your Name (movie)', type: 'movie', tmdbId: '372058' },
@@ -815,7 +815,8 @@ function configureResearchEnvironment() {
     'ELFURA_NXSHA_ENABLED',
     'ELFURA_VIDLY_ENABLED',
     'ELFURA_ANIMESALT_ENABLED',
-    'ELFURA_VIDSYNC_R2_ENABLED',
+    'ELFURA_PROVIDER_POOL_ENABLED',
+    'ELFURA_ANIXO_ENABLED',
   ]) process.env[name] = '0';
 }
 

@@ -1,11 +1,9 @@
 import anilistToAnimeSalt from './animesalt-data/anilist-to-animesalt.json' with { type: 'json' };
+import tmdbToAniList from './animesalt-data/tmdb-to-anilist.json' with { type: 'json' };
 
 /** AnimeAPI publishes a complete TSV so consumers can detect ambiguous crosswalk rows. */
 export const ANIME_ID_MAPPING_ORIGIN = 'https://animeapi.my.id';
 export const ANIME_ID_MAPPING_PATH = '/animeapi.tsv';
-export const ANILIST_TO_ANIMESALT_SOURCE =
-  'https://github.com/nyyrox2/Zenkai/blob/4b4cd9df681ef044ad2eee7dd0e8fd4f263c5bfd/public/anime-mapping.json';
-
 const MAPPING_TIMEOUT_MS = 6_000;
 const MAX_MAPPING_BYTES = 12 * 1024 * 1024;
 const MAPPING_CACHE_TTL_MS = 12 * 60 * 60_000;
@@ -351,5 +349,115 @@ export function createAnimeSaltAniListResolver(fetchImpl: typeof fetch = globalT
     const index = await loadIndex();
     if (signal?.aborted || !index) return null;
     return uniqueAnimeApiAniListId(index, tmdbId, normalizedSeasonId);
+  };
+}
+
+
+const ANIZIP_ORIGIN = 'https://api.ani.zip';
+const ANIZIP_PATH = '/mappings';
+const ANIZIP_TIMEOUT_MS = 8_000;
+const ANIZIP_CACHE_TTL_MS = 12 * 60 * 60_000;
+
+const bundledTmdbMap = tmdbToAniList as Record<string, string>;
+
+function inAniListSaltMap(anilistId: string): boolean {
+  return Object.hasOwn(anilistMap, anilistId);
+}
+
+async function aniZipAniListId(
+  fetchImpl: typeof fetch,
+  tmdbId: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  try {
+    const timeout = AbortSignal.any([
+      signal ?? new AbortController().signal,
+      AbortSignal.timeout(ANIZIP_TIMEOUT_MS),
+    ]);
+    const response = await fetchImpl(
+      new URL(`${ANIZIP_PATH}?themoviedb_id=${encodeURIComponent(tmdbId)}`, ANIZIP_ORIGIN),
+      {
+        method: 'GET',
+        redirect: 'error',
+        signal: timeout,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Elfura/1.0 (+https://github.com/themithology/Elfura)',
+        },
+      },
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    const payload = (await response.json()) as { mappings?: { anilist_id?: unknown } };
+    const anilistId = positiveId(payload?.mappings?.anilist_id);
+    return anilistId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Composed automatic-route identity resolver, in priority order:
+ *
+ *   1. The bundled TMDB -> AniList table (offline, curated: covers the exact
+ *      ids the bundled AniList -> AnimeSalt route is keyed by, including rows
+ *      the live feeds disagree with, e.g. Black Clover).
+ *   2. The AnimeAPI TSV crosswalk (complete feed, ambiguity-proof) — unchanged
+ *      behavior when the feed is reachable.
+ *   3. api.ani.zip deterministic mapping (small, fast; used when both above
+ *      miss or the TSV feed is down).
+ *
+ * Candidates are preferred when they exist in the bundled AniList -> AnimeSalt
+ * route table, because that table is what actually resolves an episode slug.
+ * Falls back to the first candidate so the caller can report an honest
+ * unmapped-route reason instead of pretending the identity failed.
+ */
+export function createAnimeSaltIdentityResolver(fetchImpl: typeof fetch = globalThis.fetch) {
+  const tsvResolver = createAnimeSaltAniListResolver(fetchImpl);
+  const anizipCache = new Map<string, { expiresAt: number; id: string | null }>();
+
+  return async (
+    tmdbId: string,
+    tmdbSeasonId?: string | number | null,
+    signal?: AbortSignal,
+  ): Promise<string | null> => {
+    if (signal?.aborted) return null;
+    const normalizedTmdbId = positiveId(tmdbId);
+    if (!normalizedTmdbId) return null;
+
+    const normalize = (value: string | null | undefined): string | null => {
+      const id = value ? String(value).trim() : '';
+      return /^\d{1,12}$/.test(id) ? id : null;
+    };
+    const routable = (id: string | null): string | null =>
+      id && inAniListSaltMap(id) ? id : null;
+
+    // First success wins; each layer only runs when the previous one missed
+    // or produced an id the bundled AnimeSalt route table cannot route.
+    const viaTsv = normalize(await tsvResolver(normalizedTmdbId, tmdbSeasonId, signal));
+    const tsvRoutable = routable(viaTsv);
+    if (tsvRoutable) return tsvRoutable;
+    if (signal?.aborted) return null;
+
+    const viaBundled = routable(normalize(bundledTmdbMap[normalizedTmdbId]));
+    if (viaBundled) return viaBundled;
+    if (signal?.aborted) return null;
+
+    const cached = anizipCache.get(normalizedTmdbId);
+    let viaAniZip: string | null;
+    if (cached && Date.now() < cached.expiresAt) {
+      viaAniZip = cached.id;
+    } else {
+      viaAniZip = normalize(await aniZipAniListId(fetchImpl, normalizedTmdbId, signal));
+      anizipCache.set(normalizedTmdbId, { expiresAt: Date.now() + ANIZIP_CACHE_TTL_MS, id: viaAniZip });
+    }
+    const anizipRoutable = routable(viaAniZip);
+    if (anizipRoutable) return anizipRoutable;
+
+    // Nothing routed: hand back the best raw identity so the caller reports an
+    // honest unmapped-route reason instead of a false identity failure.
+    return viaTsv ?? normalize(bundledTmdbMap[normalizedTmdbId]) ?? viaAniZip;
   };
 }

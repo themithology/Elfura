@@ -30,7 +30,7 @@ const browser = await chromium.launch({ executablePath: await chromiumBinary.exe
 let page;
 const errors = [];
 try {
-  page = await browser.newPage();
+  page = await browser.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(`${base}/embed.html?src=${encodeURIComponent(base+'/fixture/test.mpd')}&autoplay=1&muted=1`);
   await page.waitForFunction(() => window.__elfura?.player?.getQualityLevels().length >= 2, null, {timeout:20000});
@@ -51,7 +51,10 @@ try {
   // switching pipeline, not the spoken language of any real provider's dub.
   await page.goto(`${base}/embed.html?src=${encodeURIComponent(base+'/fixture/multi.m3u8')}&autoplay=1&muted=1`);
   await page.waitForFunction(() => window.__elfura?.player?.getAudioTracks().some(t => t.lang === 'hi'), null, {timeout:20000});
-  await page.getByRole('button', {name:/Audio:/}).click();
+  // force: the top bar can still be settling (reveal/label updates) on a loaded
+  // runner; waiting for perfect stability timed out at 30s in CI (same class as
+  // the skip-click flake). The button is visible — skip the stability dance.
+  await page.getByRole('button', {name:/Audio:/}).click({force:true});
   await page.locator('.elf-audio-option').filter({hasText:'Hindi'}).click();
   await page.waitForFunction(() => {
     const p = window.__elfura?.player;

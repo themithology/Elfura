@@ -9,14 +9,14 @@
  * Reports only counts/labels/statuses via GitHub annotations — never URLs,
  * tokens, or provider identifiers.
  */
-const SITE = (process.env.SITE_ORIGIN || 'https://embed.theogpiratebot.online').replace(/\/+$/, '');
+const SITE = (process.env.SITE_ORIGIN || 'https://embed.theogpiratebot.to').replace(/\/+$/, '');
 const TYPE = (process.env.PROBE_TYPE || 'movie') === 'tv' ? 'tv' : 'movie';
 const TMDB = process.env.PROBE_TMDB || '693134';
 const SEASON = process.env.PROBE_SEASON || '1';
 const EPISODE = process.env.PROBE_EPISODE || '1';
 const PROBE_SOURCE = (process.env.PROBE_SOURCE || '').trim();
-const APPROVED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
-const QUALIFIED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6'];
+const APPROVED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
+const QUALIFIED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'];
 if (PROBE_SOURCE && !APPROVED_SOURCE_IDS.includes(PROBE_SOURCE)) throw new Error('PROBE_SOURCE must be a generic approved source ID');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
 

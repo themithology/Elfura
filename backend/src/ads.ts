@@ -1,27 +1,39 @@
 /**
  * Pop-under ad policy
  * ===================
- * Ads exist for one reason: keeping the servers alive. They belong in exactly
- * one place — the embed player a partner site loads — and nowhere else on the
- * platform. This module owns the decision, so the same rules apply everywhere:
+ * Ads exist for one reason: keeping the servers alive. The operator's admin
+ * panel is the single authority — period:
  *
- *  - the global switch (admin panel) turns them off for the whole install;
- *  - any embedding site can be marked ad-free individually;
- *  - localhost / private addresses never see them, so development is quiet;
- *  - the project's own domains are always exempt, without a toggle.
+ *  - the master switch turns ads off for the whole install;
+ *  - any site (including the project's own domains) can be marked ad-free
+ *    individually, and only there;
  *
- * The decision is made server-side, per embed request, from the referrer of the
- * page embedding the player. Nothing is injected on the catalogue, the landing
- * page, the download page or the admin panel.
+ * There are NO hardcoded exemptions: no brand-domain list, no localhost /
+ * private-address carve-out, no "no referrer, no ad" rule. Ads are served
+ * everywhere; the panel decides whose are removed.
+ *
+ * The live provider tag ships as a static snippet pasted into the HTML
+ * documents right after <head>, wrapped in `<!-- elfura-popunder -->`
+ * markers so the server can strip it per request for panel-exempt sites.
+ * A secondary injectable script URL (ELFURA_POPUNDER_SRC, default off) can
+ * still be injected into embeds on top.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
-/** The project's own sites: never carry ads, cannot be toggled on. */
+/**
+ * Owner domains. NOT an ad decision anymore (the panel owns those) — kept
+ * for roxy-store, so a stray ban click in the panel can never black out the
+ * project's own sites.
+ */
 export const ALWAYS_AD_FREE = ['theogpiratebot.online', 'theogpiratebot.to'];
 
-/** Default pop-under tag; override with ELFURA_POPUNDER_SRC ('' disables ads). */
-export const DEFAULT_POPUNDER_SRC = 'https://4xfreedom.com/1/120bbfb2641cdab678b85c4203ea372b';
+/**
+ * Injectable pop-under URL for embeds. '' (the default) disables injection —
+ * the live provider tag is the static snippet in the HTML documents.
+ * Override with ELFURA_POPUNDER_SRC.
+ */
+export const DEFAULT_POPUNDER_SRC = '';
 
 export interface AdSettings {
   /** Master switch from the admin panel. */
@@ -62,24 +74,6 @@ export function normalizeHost(value: unknown): string {
   return host;
 }
 
-/** Development, LAN and container addresses: never monetised. */
-export function isLocalHostname(value: unknown): boolean {
-  const host = normalizeHost(value);
-  if (!host) return false;
-  if (host === 'localhost' || host === 'localhost.localdomain') return true;
-  if (host === '::1' || host === '0.0.0.0') return true;
-  if (host.endsWith('.local') || host.endsWith('.localhost') || host.endsWith('.internal')) return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    if (a === 127 || a === 10 || a === 0) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 169 && b === 254) return true;
-  }
-  return false;
-}
-
 /** `example.com` also covers `player.example.com`. */
 export function siteMatches(host: string, list: readonly string[]): boolean {
   const h = normalizeHost(host);
@@ -97,51 +91,75 @@ export function decideAds(
   const src = popunderSrc();
   if (!src) return { serve: false, reason: 'disabled by ELFURA_POPUNDER_SRC', src: '' };
   if (!settings.enabled) return { serve: false, reason: 'switched off in the admin panel', src: '' };
-
-  const requestHost = normalizeHost(args.requestHost);
-  if (isLocalHostname(requestHost)) return { serve: false, reason: `local request host ${requestHost}`, src: '' };
-
+  // The panel is the only authority: no brand list, no localhost carve-out,
+  // no referrer requirement — ads everywhere, exemptions only via adFreeSites.
   const parent = normalizeHost(args.parentSite);
-  if (!parent) {
-    // No referrer: we cannot attribute the view to a site, and an unattributable
-    // pop-under is how ad networks get banned for your whole account.
-    return { serve: false, reason: 'no embedding site reported', src: '' };
+  if (parent && siteMatches(parent, settings.adFreeSites)) {
+    return { serve: false, reason: `${parent} is marked ad-free`, src: '' };
   }
-  if (isLocalHostname(parent)) return { serve: false, reason: `local embedding site ${parent}`, src: '' };
-  if (siteMatches(parent, ALWAYS_AD_FREE)) return { serve: false, reason: `${parent} is always ad-free`, src: '' };
-  if (siteMatches(parent, settings.adFreeSites)) return { serve: false, reason: `${parent} is marked ad-free`, src: '' };
-  return { serve: true, reason: `ads for ${parent}`, src };
+  return { serve: true, reason: `ads for ${parent || 'direct visits'}`, src };
+}
+
+/** Panel policy for the static snippet — the only ad decision that matters. */
+export function staticAdsAllowed(settings: AdSettings, parentSite: unknown): boolean {
+  if (!settings.enabled) return false;
+  const parent = normalizeHost(parentSite);
+  if (parent && siteMatches(parent, settings.adFreeSites)) return false;
+  return true;
+}
+
+/** Remove the marked static pop-under block (panel-exempt requests). */
+export function stripPopunderTag(html: string): string {
+  return html.replace(/<!-- elfura-popunder -->[\s\S]*?<!-- \/elfura-popunder -->\s*/g, '');
 }
 
 /** The tag itself. `data-cfasync` keeps Cloudflare Rocket Loader off it. */
 export function popunderTag(src: string): string {
   if (!src) return '';
   const safe = src.replace(/["<>\\]/g, '');
-  return `<script data-cfasync="false" src="${safe}" async></script>`;
+  return `<script data-cfasync="false" type="text/javascript" src="${safe}" async></script>`;
 }
 
 export class AdSettingsStore {
   private settings: AdSettings;
   private file: string;
+  /** mtime:size of the last disk read — cheap change detection. */
+  private stamp = '';
 
   constructor(directory = process.env.ROXY_DATA_DIR || path.join(process.cwd(), 'data')) {
     this.file = path.join(directory, 'ad-settings.json');
     this.settings = { enabled: true, adFreeSites: [] };
+    this.reloadFromDisk(true);
+  }
+
+  /**
+   * Panel writes land on whichever process handled them (cluster worker,
+   * second role, …). Every process sharing this data dir must see those
+   * writes without a restart, so get() re-reads when the file changed.
+   */
+  private reloadFromDisk(force = false): void {
     try {
+      const st = fs.statSync(this.file);
+      const stamp = `${st.mtimeMs}:${st.size}`;
+      if (!force && stamp === this.stamp) return;
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<AdSettings>;
-      if (typeof raw.enabled === 'boolean') this.settings.enabled = raw.enabled;
+      const next: AdSettings = { enabled: true, adFreeSites: [] };
+      if (typeof raw.enabled === 'boolean') next.enabled = raw.enabled;
       if (Array.isArray(raw.adFreeSites)) {
-        this.settings.adFreeSites = raw.adFreeSites
+        next.adFreeSites = raw.adFreeSites
           .map((site) => normalizeHost(site))
           .filter(Boolean)
           .slice(0, 2000);
       }
+      this.settings = next;
+      this.stamp = stamp;
     } catch {
-      /* first boot, or unreadable: defaults apply */
+      /* missing/unreadable/corrupt: keep current in-memory state */
     }
   }
 
   get(): AdSettings {
+    this.reloadFromDisk();
     return { enabled: this.settings.enabled, adFreeSites: [...this.settings.adFreeSites] };
   }
 
@@ -169,6 +187,8 @@ export class AdSettingsStore {
       const tmp = `${this.file}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(this.settings, null, 2), { mode: 0o600 });
       fs.renameSync(tmp, this.file);
+      const st = fs.statSync(this.file);
+      this.stamp = `${st.mtimeMs}:${st.size}`;
     } catch {
       /* settings stay in memory for this boot */
     }

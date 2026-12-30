@@ -41,6 +41,12 @@ jobs:
             episode: '1'
             title: 'Fight Club'
             sources: 'source-1,source-4,combined'
+            # source-4 (vidly) declares a 20s discovery window; the default
+            # 5000/9000 budgets were killing the adapter mid-page on 6.5-7.5s
+            # pages (and instantly while the origin hangs).
+            resolveBudget: '20000'
+            resolveTimeout: '20500'
+            maxResolve: '21000'
           - name: game-of-thrones-s1e1-source-1-4-and-combined
             type: tv
             tmdb: '1399'
@@ -48,6 +54,9 @@ jobs:
             episode: '1'
             title: 'Game of Thrones S1E1'
             sources: 'source-1,source-4,combined'
+            resolveBudget: '20000'
+            resolveTimeout: '20500'
+            maxResolve: '21000'
           # Nxsha queries every dynamically advertised lane in parallel. Give
           # this explicit matrix case its declared 12s discovery window; all
           # other matrix cases keep the default 9s ceiling.
@@ -167,6 +176,7 @@ jobs:
             resolveBudget: '15000'
             resolveTimeout: '10000'
             maxResolve: '15000'
+
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -185,7 +195,7 @@ jobs:
           RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '9000' }}
           TMDB_TIMEOUT_MS: '8000'
           ELFURA_ANIMESALT_ENABLED: '1'
-          ELFURA_VIDSYNC_R2_ENABLED: '1'
+          ELFURA_PROVIDER_POOL_ENABLED: '1'
           ELFURA_MULTIMOVIES_ENABLED: ${{ matrix.enableSource2 || '0' }}
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}
@@ -195,7 +205,10 @@ jobs:
           AUDIT_TITLE: ${{ matrix.title }}
           AUDIT_EXPECT_TITLE: ${{ matrix.expectedTitle || '' }}
           AUDIT_SOURCES: ${{ matrix.sources }}
-          AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '9000' }}
+          # source-4 declares discoveryTimeoutMs=20s (pages now answer in
+          # 6.5-7.5s after the api.rousav rotation; one bounded retry may add
+          # another pass) — the client-side initial gate must match it.
+          AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '21000' }}
           AUDIT_REQUIRE_MULTI_LANG: '0'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'
           AUDIT_REQUIRE_EXACT_SOURCE2_IDENTITY: ${{ matrix.requireExactSource2Identity || '0' }}

@@ -6,7 +6,7 @@ import { appendFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import chromiumBinary from '@sparticuz/chromium';
 
-const base = new URL(process.env.AUDIT_BASE_URL || 'https://embed.theogpiratebot.online');
+const base = new URL(process.env.AUDIT_BASE_URL || 'https://embed.theogpiratebot.to');
 if (base.protocol !== 'https:') throw new Error('AUDIT_BASE_URL must use HTTPS');
 const highConcurrency = Number(process.env.AUDIT_HIGH_CONCURRENCY || '10');
 const playbackSeconds = Number(process.env.AUDIT_PLAYBACK_SECONDS || '6');
@@ -208,7 +208,7 @@ async function runViewer({ source, sample, profile, viewer, concurrentClients })
       deviceScaleFactor: 2,
       userAgent: mobileUserAgent,
     });
-    page = await context.newPage();
+    page = await context.newPage();await page.route('**qz.eringosanfract.com/**', route => route.fulfill({ status: 200, contentType: 'application/javascript', body: '/* ad stubbed in tests */' }));
     page.on('response', (response) => {
       try {
         const url = new URL(response.url());

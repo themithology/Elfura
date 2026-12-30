@@ -3925,6 +3925,12 @@
 .elf-subtitle-sync-help { margin: 0; color: rgba(255, 255, 255, 0.58); font-size: 12px; line-height: 1.45; }
 .elf-subtitle-sync-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
 .elf-panel .elf-sync-reset { width: auto; min-width: 150px; padding: 0 16px; border-radius: 12px; }
+.elf-sub-sync-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 10px; margin: 2px 0 8px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; }
+.elf-sub-sync-title { font-size: 12px; font-weight: 600; color: rgba(255, 255, 255, 0.75); white-space: nowrap; }
+.elf-sub-sync-value { font-size: 12px; font-variant-numeric: tabular-nums; color: #fff; background: rgba(255, 255, 255, 0.14); border-radius: 999px; padding: 2px 8px; min-width: 52px; text-align: center; }
+.elf-sub-sync-buttons { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.elf-panel .elf-sub-sync-step { min-height: 28px; height: 28px; min-width: 44px; padding: 0 6px; font-size: 11px; border-radius: 8px; font-variant-numeric: tabular-nums; }
+.elf-panel .elf-sub-sync-reset { min-height: 28px; height: 28px; min-width: 0; padding: 0 10px; font-size: 11px; border-radius: 8px; }
 .elf-source-row { display: none !important; }
 .elf-top-title {
   max-width: min(40%, 520px);

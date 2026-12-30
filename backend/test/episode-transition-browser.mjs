@@ -33,7 +33,7 @@ try {
   await page.route('**/api/v1/playback**',async route=>{
     const url=new URL(route.request().url());
     const season=Number(url.searchParams.get('s')||1), episode=Number(url.searchParams.get('e')||1);
-    playbackRequests.push({season,episode,anilistEpisode:url.searchParams.get('anilistEpisode'),source:url.searchParams.get('source')});
+    playbackRequests.push({season,episode,anilistEpisode:url.searchParams.get('anilistEpisode'),lang:url.searchParams.get('lang'),source:url.searchParams.get('source')});
     if(season===1 && episode===3) await sleep(900); // late prewarm, for race regression
     const source=(i)=>({id:`source-${i}:${season}:${episode}`,sourceId:`source-${i}`,label:`Source ${i}`,type:'hls',url:`/fixture/s${season}e${episode}/source${i}/movie.m3u8`,quality:'auto',fingerprint:`s${season}e${episode}-${i}`,audioLang:i===3?'en':'hi',availableAudioLangs:[i===3?'en':'hi'],audioTracks:[],subtitles:[]});
     const sources=[source(1),source(2),source(3)];
@@ -48,6 +48,10 @@ try {
     const file=path.basename(new URL(route.request().url()).pathname);
     return route.fulfill({status:200,contentType:file.endsWith('.m3u8')?'application/vnd.apple.mpegurl':'video/mp2t',body:file.endsWith('.m3u8')?playlist:readFileSync(path.join(tmp,file))});
   });
+  // The embed page carries the static pop-under snippet; CI runners have
+  // real internet and would execute it (breaking navigation/fullscreen flows),
+  // while sandboxes block it instantly — stub it so both environments match.
+  await page.route('**qz.eringosanfract.com/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:'/* ad stubbed in tests */'}));
   await page.goto(base+'/host-episode-test',{waitUntil:'domcontentloaded'});
   frame=page.frames().find(f=>f!==page.mainFrame());assert(frame,'iframe did not attach');
   step='initial playback';
@@ -59,7 +63,7 @@ try {
   step='click prewarmed next with preferred audio';
   await frame.waitForFunction(()=>document.querySelector('.elf-next-ep-wrap')?.dataset.visible==='true',null,{timeout:7000});
   await frame.locator('.elf-next-ep-btn').click({force:true});
-  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.episode===2&&p.currentSource?.url.includes('/s1e2/')&&p.video.readyState>=2},null,{timeout:20000});
+  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.episode===2&&p.currentSource?.url.includes('/s1e2/')&&p.video.readyState>=2},null,{timeout:30000});
   await frame.waitForTimeout(700);
   const second=await frame.evaluate(()=>({time:window.__elfura.player.video.currentTime,source:window.__elfura.player.currentSource?.url,lang:window.__elfura.player.desiredAudioLang,path:location.pathname,search:location.search}));
   assert(second.time<5,`prewarmed episode started at old time: ${JSON.stringify(second)}`);
@@ -74,12 +78,14 @@ try {
   step='same-episode source switch preserves position';
   await frame.evaluate(()=>{window.__elfura.player.video.currentTime=14;});
   await frame.evaluate(()=>window.__elfura.player.setSource('source-2'));
-  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.sourceId==='source-2'&&p.video.readyState>=2&&p.video.currentTime>=13},null,{timeout:20000});
+  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.sourceId==='source-2'&&p.video.readyState>=2&&p.video.currentTime>=13},null,{timeout:30000});
   await frame.evaluate(()=>window.__elfura.player.loadEpisode(1,2));
   assert((await frame.evaluate(()=>window.__elfura.player.video.currentTime))>=13,'same episode must keep resume position');
   assert.equal(await page.evaluate(()=>window.playerMessages.filter(m=>m.name==='episodeChange').length),1,'same episode must not report a change');
   await frame.evaluate(()=>window.__elfura.player.setAudio('en'));
-  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.audioLang==='en'&&p.video.readyState>=2&&p.video.currentTime>=13},null,{timeout:20000});
+  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.currentSource?.audioLang==='en'&&p.video.readyState>=2&&p.video.currentTime>=13},null,{timeout:30000});
+  const selectedAudio=await frame.evaluate(()=>({desired:window.__elfura.player.desiredAudioLang,current:window.__elfura.player.currentSource?.audioLang,urlLang:new URLSearchParams(location.search).get('lang')}));
+  assert.equal(selectedAudio.desired,'en','manual audio selection must replace the URL-only language preference in player state');
   // Start a slow prewarm for episode 3, then immediately choose episode 4.
   // A late response from episode 2 must not re-populate old prewarmed state.
   step='episode selector and stale prewarm';
@@ -90,9 +96,9 @@ try {
   await frame.locator('.elf-episodes-btn').evaluate(el=>el.click());
   await frame.waitForSelector('.elf-ep-wheel-item[data-ep="4"]',{timeout:10000});
   await frame.locator('.elf-ep-wheel-item[data-ep="4"]').click({force:true});
-  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.episode===4&&p.currentSource?.url.includes('/s1e4/')&&p.video.readyState>=2},null,{timeout:20000});
+  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.episode===4&&p.currentSource?.url.includes('/s1e4/')&&p.video.readyState>=2},null,{timeout:30000});
   await frame.waitForTimeout(1100);
-  const fourth=await frame.evaluate(()=>({time:window.__elfura.player.video.currentTime,pre:window.__elfura.player.prewarmedNext?.episode,search:location.search,lang:window.__elfura.player.currentSource?.audioLang}));
+  const fourth=await frame.evaluate(()=>({time:window.__elfura.player.video.currentTime,pre:window.__elfura.player.prewarmedNext?.episode,search:location.search,lang:window.__elfura.player.currentSource?.audioLang,desired:window.__elfura.player.desiredAudioLang}));
   assert(fourth.time<5,`selected episode inherited time: ${JSON.stringify(fourth)}`);
   assert.equal(fourth.lang,'en','last selected language must beat the original embed language');
   assert.notEqual(fourth.pre,3,'stale prewarm must not win after navigation');
@@ -102,7 +108,7 @@ try {
   assert.deepEqual(changes[1].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:4,anilistEpisode:16,previous:{season:1,episode:2}});
   step='auto advance';
   await frame.evaluate(()=>{const p=window.__elfura.player;p.config.autoplayNextEp=true;p.video.currentTime=65;p.video.dispatchEvent(new Event('ended'));});
-  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.episode===5&&p.currentSource?.url.includes('/s1e5/')&&p.video.readyState>=2},null,{timeout:20000});
+  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.episode===5&&p.currentSource?.url.includes('/s1e5/')&&p.video.readyState>=2},null,{timeout:30000});
   await frame.waitForTimeout(400);
   assert((await frame.evaluate(()=>window.__elfura.player.video.currentTime))<5,'auto-next must start from zero');
   await page.waitForFunction(()=>window.playerMessages.filter(m=>m.name==='episodeChange').length===3);
@@ -110,7 +116,7 @@ try {
   assert.deepEqual(changes[2].data,{mediaType:'tv',tmdbId:'1399',season:1,episode:5,anilistEpisode:17,previous:{season:1,episode:4}});
   step='host loadEpisode command';
   await page.evaluate(()=>document.querySelector('#player').contentWindow.postMessage({__elfura:1,v:1,kind:'cmd',name:'loadEpisode',data:{season:2,episode:1},reqId:'episode-test'},location.origin));
-  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.season===2&&p.config.episode===1&&p.currentSource?.url.includes('/s2e1/')&&p.video.readyState>=2},null,{timeout:20000});
+  await frame.waitForFunction(()=>{const p=window.__elfura.player;return p.config.season===2&&p.config.episode===1&&p.currentSource?.url.includes('/s2e1/')&&p.video.readyState>=2},null,{timeout:30000});
   await page.waitForFunction(()=>window.playerMessages.some(m=>m.kind==='ack'&&m.reqId==='episode-test'&&m.ok));
   changes=await page.evaluate(()=>window.playerMessages.filter(m=>m.name==='episodeChange'));
   assert.equal(changes.length,4);

@@ -1,0 +1,66 @@
+name: Source 8 candidate — community provider live probes
+
+# Research only; no adapter is registered by this workflow. It probes five
+# fixed TMDB IDs at a low rate, verifies HLS manifests and a tiny segment range,
+# and separates measured manifest language/quality from provider labels. No
+# URLs, hosts, headers, or response bodies are emitted or uploaded.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'backend/test/source8-play4u-live-probe.mjs'
+      - '.github/workflows/source8-play4u-research.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: source8-play4u-research-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Shreesh-o/nuvio-in
+          ref: 2d46b20a7cf2b2d47232b133b4f5c8119598a14c
+          path: candidate/nuvio-in
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Build Elfura backend guards
+        run: npm run build:backend
+      - name: Probe Play4u ID lookups, HLS, variants, languages, and media bytes
+        env:
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-play4u-${{ github.run_id }}.json
+        run: |
+          # The upstream plugin is a CommonJS file without its own package.json;
+          # copy to .cjs so Elfura's surrounding type=module scope cannot reinterpret it.
+          cp candidate/nuvio-in/providers/play4u.js "$RUNNER_TEMP/play4u.cjs"
+          node backend/test/source8-play4u-live-probe.mjs "$RUNNER_TEMP/play4u.cjs"
+      - name: Probe Bingr candidate with same bounded canaries
+        env:
+          SOURCE8_CANDIDATE: Bingr
+          SOURCE8_REPORT_PATH: ${{ runner.temp }}/source8-bingr-${{ github.run_id }}.json
+        run: |
+          cp candidate/nuvio-in/providers/bingr.js "$RUNNER_TEMP/bingr.cjs"
+          node backend/test/source8-play4u-live-probe.mjs "$RUNNER_TEMP/bingr.cjs"
+      - name: Upload sanitized research reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source8-community-candidates-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/source8-play4u-${{ github.run_id }}.json
+            ${{ runner.temp }}/source8-bingr-${{ github.run_id }}.json
+          if-no-files-found: warn
+          retention-days: 30

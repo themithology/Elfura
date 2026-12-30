@@ -1,0 +1,124 @@
+name: Security audit
+# The sandbox that edits code has no egress, so every real-network claim in
+# this repository is verified here instead. This workflow is the security gate:
+# dependency advisories, a secret scan, the full regression suite (which
+# includes the SSRF guard and the HTTP-surface fuzz battery), and a strict
+# check that no upstream provider name leaks into player-facing output.
+# Note: supervisor.mjs inside the suite is a timing-sensitive process test
+# (crash/restart/port races under parallel job load) — a single failure with
+# a local pass is retriggered, not code.
+on:
+  push:
+    paths:
+      - 'backend/src/**'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/security-audit.yml'
+  pull_request:
+    paths:
+      - 'backend/src/**'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/security-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Dependency advisories (production)
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Dependency advisories (all)
+        run: npm audit --audit-level=high
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Secret scan
+        run: |
+          set -euo pipefail
+          # Credentials must live in the environment, never in the tree.
+          # Test fixtures and CLI scripts are not shipped (the Pterodactyl zip
+          # carries dist/ only), so they are out of scope for this gate.
+          if git grep -nIE \
+            -e 'AKIA[0-9A-Z]{16}' \
+            -e 'gh[pousr]_[A-Za-z0-9]{36,}' \
+            -e 'sk-[A-Za-z0-9]{20,}' \
+            -e '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' \
+            -e '(api[_-]?key|secret|token|password)\s*[:=]\s*['\''"][^'\''"]{16,}['\''"]' \
+            -- ':!package-lock.json' ':!*.min.js' ':!backend/test/fixtures/**' ':!.env.example' \
+               ':(exclude)backend/test/**' ':(exclude)scripts/**' \
+            | grep -vE 'placeholder|replace-with|example|changeme|YOUR_|<.*>|encodeURIComponent' \
+            ; then
+            echo '::error::Possible hardcoded credential found in the tree'
+            exit 1
+          fi
+          echo 'no hardcoded credentials'
+      - name: Player bundle must not carry upstream domains
+        run: |
+          set -euo pipefail
+          # RULES.md Part 1: no scraper logic, provider domains, or API keys in
+          # the client bundle. The built embed is the artifact that ships.
+          # Runs before the regression suite so a load-test failure downstream
+          # can never skip this gate.
+          for host in rivestream nxsha vidly multimovies animesalt vidsync rousav; do
+            if grep -RIl "$host" dist/assets dist/*.js 2>/dev/null; then
+              echo "::error::provider host '$host' leaked into the player bundle"
+              exit 1
+            fi
+          done
+          echo 'player bundle is provider-clean'
+      - name: Full regression suite (includes SSRF guard + security fuzz)
+        run: |
+          set -uo pipefail
+          # Run the npm test chain one command at a time so a failure names
+          # itself: job logs are not downloadable from restricted networks,
+          # and a bare `npm test` exit code hides which test broke.
+          # The test script is a flat `&&` chain of `node …` commands, so
+          # splitting it on `&&` is safe (verified: no quoted && inside).
+          # NOTE (duration guard): CI runners reach api.themoviedb.org through
+          # the built-in fallback key, so fixture titles with numeric TMDB ids
+          # resolve to real runtimes here while sandboxes cannot. Tests whose
+          # synthetic streams intentionally disagree with any real runtime must
+          # set process.env.TMDB_DISABLE_FALLBACK (see wave-http-pressure.mjs —
+          # resolveTmdbEndpoints reads process.env, not the config), or the
+          # duration gate will — correctly — reject their fixture lanes.
+          failed=0
+          while IFS= read -r cmd; do
+            [ -z "$cmd" ] && continue
+            echo "::group::${cmd:0:100}"
+            : > step-out.txt
+            if eval "$cmd" 2>&1 | tee -a step-out.txt; then
+              echo '::endgroup::'
+            else
+              echo '::endgroup::'
+              echo "::error::FAILED COMMAND: ${cmd:0:200}"
+              # One multiline notice carrying the error itself: assertion
+              # message plus a few lines of context, whatever form it took.
+              # Probe diagnostics print BEFORE the final assertion, so they are
+              # captured with head (never tail) in their own block.
+              {
+                echo '::notice::--- elfura-probe diagnostics ---'
+                grep -F '[elfura-probe]' step-out.txt | head -40 \
+                  | while IFS= read -r line; do echo "::notice::$line"; done
+                echo '::notice::--- error excerpt ---'
+                grep -B2 -A10 -E 'AssertionError|Error:|run_main|ERR_ASSERTION' step-out.txt | head -20 \
+                  | while IFS= read -r line; do echo "::notice::$line"; done
+                echo '::notice::--- last lines ---'
+                tail -6 step-out.txt | while IFS= read -r line; do echo "::notice::$line"; done
+              }
+              failed=1
+              break
+            fi
+          done < <(node -e "require('./package.json').scripts.test.split('&&').forEach(c=>process.stdout.write(c.trim()+'\n'))")
+          exit "$failed"

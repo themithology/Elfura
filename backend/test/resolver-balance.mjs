@@ -200,42 +200,62 @@ try {
   assert.equal(p.state.calls,2,'stale probe must not restore failed node');
 } finally {staleCheck.close();}
 
-// No arbitrary admission limit: concurrent requests are still shared equally.
+// A viewer burst for the same title is coalesced across the resolver pool,
+// and each viewer still gets an affinity entry for its later recovery waves.
 const u=mock('u'),v=mock('v'),w=mock('w');let release;
 const gate=new Promise(r=>release=r);
 for(const item of [u,v,w]) item.state.handler=async()=>{await gate;return {ok:true,node:item.label};};
 const concurrent=createBalancedPlaybackResolver(u,v,{additionalClients:[w],healthIntervalMs:10000,log:()=>{}});
 try {
-  const pending=Array.from({length: 90},()=>concurrent.resolve(request));
-  assert.equal([u,v,w].reduce((s,n)=>s+n.state.calls,0),90);
-  assert([u,v,w].every(n=>n.state.calls>=20));
-  release();assert.equal((await Promise.all(pending)).length,90);
+  const pending=Array.from({length: 90},(_,i)=>concurrent.resolve({...request,lateAffinityKey:`burst-${i}`}));
+  assert.equal([u,v,w].reduce((s,n)=>s+n.state.calls,0),1,
+    '90 concurrent viewers for one title must produce one remote resolver request');
+  release();
+  const results=await Promise.all(pending);
+  assert.equal(results.length,90);
+  const owner=results[0].node;
+  assert(results.every(result=>result.node===owner));
+  assert.equal((await concurrent.resolve({...request,lateAffinityKey:'burst-89',late:true})).node,owner,
+    'all joined viewers retain the winning resolver affinity');
+
+  // Distinct titles still distribute instead of being serialized on one node.
+  const distinct=await Promise.all(Array.from({length: 90},(_,i)=>
+    concurrent.resolve({type:'movie',tmdbId:String(10_000+i)})));
+  assert.deepEqual(new Set(distinct.map(result=>result.node)),new Set(['u','v','w']));
 } finally {concurrent.close();}
 
-// A late, older in-flight failure must not undo a newer successful result.
+// An older in-flight failure must not undo a newer successful result from its
+// pinned owner. Different source enrichments are intentionally distinct work.
 const x=mock('x'),y=mock('y');let rejectOld;
-x.state.handler=()=>new Promise((_,reject)=>rejectOld=reject);
 const race=createBalancedPlaybackResolver(x,y,{healthIntervalMs:10000,log:()=>{}});
 try {
-  const old=race.resolve(request); await race.resolve(request); // x pending; y answers
+  const affinityRequest={...request,lateAffinityKey:'race-session'};
+  assert.equal((await race.resolve(affinityRequest)).node,'x');
+  x.state.handler=()=>new Promise((_,reject)=>rejectOld=reject);
+  const old=race.resolve({...affinityRequest,sourceId:'source-1',late:true});
+  await sleep(0);
   x.state.handler=async()=>({ok:true,node:'x'});
-  assert.ok(['x','y'].includes((await race.resolve(request)).node));
+  assert.equal((await race.resolve({...affinityRequest,sourceId:'source-2',late:true})).node,'x');
   rejectOld(new ResolverUnavailableError('old failure'));
   assert.equal((await old).node,'y');
   assert.equal((await race.probe()).nodes[0].available,true);
 } finally {race.close();}
 
-// A stale success must not revive a node which a newer request marked down.
+// A stale success must not revive a node which newer source-specific requests
+// have already marked down; in-flight work for the first source remains separate.
 const m=mock('m'),n=mock('n');let resolveOld;
-m.state.handler=()=>new Promise(resolve=>resolveOld=resolve);
 const stale=createBalancedPlaybackResolver(m,n,{healthIntervalMs:10000,log:()=>{}});
 try {
-  const old=stale.resolve(request);await stale.resolve(request);
+  const affinityRequest={...request,lateAffinityKey:'stale-session'};
+  assert.equal((await stale.resolve(affinityRequest)).node,'m');
+  m.state.handler=()=>new Promise(resolve=>resolveOld=resolve);
+  const old=stale.resolve({...affinityRequest,sourceId:'source-1',late:true});
+  await sleep(0);
   m.state.handler=async()=>{throw new ResolverUnavailableError('new failure');};
-  assert.equal((await stale.resolve(request)).node,'n');
-  assert.equal((await stale.resolve(request)).node,'n');
+  assert.equal((await stale.resolve({...affinityRequest,sourceId:'source-2',late:true})).node,'n');
+  assert.equal((await stale.resolve({...affinityRequest,sourceId:'source-3',late:true})).node,'n');
   resolveOld({ok:true,node:'m'});await old;
-  assert.equal((await stale.probe()).nodes[0].available,true);
+  assert.equal((await stale.probe()).nodes[0].available,false);
 } finally {stale.close();}
 
 assert.ok(resolverBackupConfig({ELFURA_RESOLVER_FOURTH_URL:'https://four.example',ELFURA_RESOLVER_ALLOW_PUBLIC:'1'},'fourth'));

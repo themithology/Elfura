@@ -3,7 +3,7 @@ import {createBackendServer} from '../../dist/backend/index.js';
 const {server}=createBackendServer({isProd:false});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const local=`http://127.0.0.1:${server.address().port}`;
-const production='https://embed.theogpiratebot.online';
+const production='https://embed.theogpiratebot.to';
 const cases=[{type:'movie',id:'693134'}, {type:'movie',id:'872585'}, {type:'tv',id:'93405'}];
 async function check(env,base,c) {
  const start=Date.now();try {
