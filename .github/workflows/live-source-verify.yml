@@ -72,6 +72,7 @@ jobs:
           AUDIT_SEASON: ${{ matrix.season || '1' }}
           AUDIT_EPISODE: ${{ matrix.episode || '1' }}
           AUDIT_TITLE: ${{ matrix.title }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           AUDIT_SOURCES: ${{ matrix.source }}
           AUDIT_MAX_RESOLVE_MS: '25000'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'
