@@ -28,7 +28,7 @@ const SEASON = process.env.AUDIT_SEASON || '1';
 const EPISODE = process.env.AUDIT_EPISODE || '1';
 const TITLE_LABEL = process.env.AUDIT_TITLE || 'Re:Zero S1E1';
 const EXPECT_TITLE = process.env.AUDIT_EXPECT_TITLE || '';
-// Source 2 passed its sampled live identity and relay-byte gates; defaults cover qualified lanes.
+// Default live checks cover only the two registered production sources.
 const QUALIFIED_SOURCE_IDS = ['source-3', 'source-9'];
 const AUDIT_SOURCES = (process.env.AUDIT_SOURCES || QUALIFIED_SOURCE_IDS.join(','))
   .split(',')
@@ -667,6 +667,38 @@ function safeSourceOption(option) {
   };
 }
 
+/** Run the built-in lane/candidate diagnosis for one active adapter only.
+ * Its response is intentionally URL-free: opaque keyed fingerprints, counts,
+ * status/evidence, quality, and language are enough to compare all raw lanes.
+ */
+async function collectSourceDiagnostic(sourceId) {
+  const adapters = app.registry.adapters;
+  const adapter = adapters.find((row) => row.id === sourceId);
+  if (!adapter) return { error: 'active-adapter-missing' };
+  try {
+    app.registry.adapters = [adapter];
+    const result = await app.registry.diagnosePlayback({
+      type: TYPE,
+      tmdbId: TMDB_ID,
+      season: Number(SEASON),
+      episode: Number(EPISODE),
+      anilistId: ANILIST_ID || undefined,
+      preferredLang: AUDIT_LANG || undefined,
+    });
+    return {
+      adapters: result.adapters,
+      lanes: result.lanes,
+      selected: result.selected,
+      playbackChecks: result.playbackChecks,
+      policy: result.policy,
+    };
+  } catch (error) {
+    return { error: error instanceof Error ? error.name : 'diagnostic-failed' };
+  } finally {
+    app.registry.adapters = adapters;
+  }
+}
+
 annotate('notice', 'ElfuraAudit', `${TITLE_LABEL}: sources=${AUDIT_SOURCES.join(',')} lang=${AUDIT_LANG || '(none)'} requireAllOptions=${REQUIRE_ALL_OPTIONS}`);
 
 async function resolveSource(sourceId) {
@@ -925,6 +957,16 @@ try {
   for (const sourceId of AUDIT_SOURCES) {
     try {
       const options = await resolveSource(sourceId);
+      const diagnostic = await collectSourceDiagnostic(sourceId);
+      const resolutionSummary = resolutionSummaries.find((row) => row.request === sourceId);
+      if (resolutionSummary) resolutionSummary.diagnostic = diagnostic;
+      annotate('notice', 'ElfuraRawDiagnostic', `${TITLE_LABEL} ${sourceId}: ${JSON.stringify({
+        adapters: diagnostic.adapters?.map((row) => ({ id: row.id, raw: row.raw, retained: row.retained, manifestReachable: row.manifestReachable, types: row.types, error: row.error })),
+        lanes: diagnostic.lanes?.map((row) => ({ lane: row.lane, ok: row.ok, ms: row.ms, status: row.status, candidateCount: row.candidateCount, manifestReachable: row.manifestReachable, manifestFailed: row.manifestFailed, manifestUnknown: row.manifestUnknown, retainedAfterManifestCheck: row.retainedAfterManifestCheck, exclusions: row.exclusions })),
+        selected: diagnostic.selected,
+        playbackChecks: diagnostic.playbackChecks,
+        error: diagnostic.error,
+      })}`);
       console.log(`[audit] ${sourceId}: ${options.length} advertised option(s)`);
       if (EXPECT_LANG && !options.some(o => o.audioLang === EXPECT_LANG || o.availableAudioLangs?.includes(EXPECT_LANG))) throw new Error(`expected ${EXPECT_LANG} option missing`);
       let manifestAudioTracks = 0;
@@ -990,10 +1032,18 @@ try {
     } catch (error) {
       failed++;
       const message = error instanceof Error ? error.message : String(error);
+      const diagnostic = await collectSourceDiagnostic(sourceId);
       report.push({ id: sourceId, ok: false, error: message });
-      if (!resolutionSummaries.some((row) => row.request === sourceId)) {
-        resolutionSummaries.push({ request: sourceId, status: 'error', error: message });
-      }
+      const priorSummary = resolutionSummaries.find((row) => row.request === sourceId);
+      if (priorSummary) priorSummary.diagnostic = diagnostic;
+      else resolutionSummaries.push({ request: sourceId, status: 'error', error: message, diagnostic });
+      annotate('notice', 'ElfuraRawDiagnostic', `${TITLE_LABEL} ${sourceId}: ${JSON.stringify({
+        adapters: diagnostic.adapters?.map((row) => ({ id: row.id, raw: row.raw, retained: row.retained, manifestReachable: row.manifestReachable, types: row.types, error: row.error })),
+        lanes: diagnostic.lanes?.map((row) => ({ lane: row.lane, ok: row.ok, ms: row.ms, status: row.status, candidateCount: row.candidateCount, manifestReachable: row.manifestReachable, manifestFailed: row.manifestFailed, manifestUnknown: row.manifestUnknown, retainedAfterManifestCheck: row.retainedAfterManifestCheck, exclusions: row.exclusions })),
+        selected: diagnostic.selected,
+        playbackChecks: diagnostic.playbackChecks,
+        error: diagnostic.error,
+      })}`);
       console.error(`[fail] ${message}`);
       annotate('error', 'ElfuraVerify', `${TITLE_LABEL} ${sourceId}: ${message}`);
     }
