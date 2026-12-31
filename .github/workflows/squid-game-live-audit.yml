@@ -55,7 +55,7 @@ jobs:
           AUDIT_TITLE: Squid Game S1E1
           AUDIT_SEASON: '1'
           AUDIT_EPISODE: '1'
-          AUDIT_SOURCES: source-1,source-2,source-3,source-4,source-5,source-6,combined
+          AUDIT_SOURCES: source-3,source-9,combined
           AUDIT_MAX_RESOLVE_MS: '30000'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'
           AUDIT_REQUIRE_MULTI_LANG: '0'
@@ -89,7 +89,7 @@ jobs:
           AUDIT_TITLE: Squid Game S1E1
           AUDIT_SEASON: '1'
           AUDIT_EPISODE: '1'
-          AUDIT_SOURCES: source-1,source-2,source-3,source-4,source-5,source-6,combined
+          AUDIT_SOURCES: source-3,source-9,combined
           AUDIT_LANG: hi
           AUDIT_MAX_RESOLVE_MS: '30000'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'

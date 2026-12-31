@@ -1,8 +1,8 @@
-name: Vidly alternate playback browser coverage
+name: Nxsha alternate playback browser coverage
 on:
   push:
     paths:
-      - 'backend/src/sources/vidly.ts'
+      - 'backend/src/sources/nxsha.ts'
       - 'backend/src/relay.ts'
       - 'backend/test/coverage-reliability-browser.mjs'
       - '.github/workflows/vidly-browser-options.yml'
@@ -25,6 +25,6 @@ jobs:
       - run: npm install --no-save --no-package-lock playwright-core @sparticuz/chromium
       - run: node backend/test/coverage-reliability-browser.mjs
         env:
-          AUDIT_SOURCE: source-4
+          AUDIT_SOURCE: source-3
           AUDIT_INDEX: ${{ matrix.index }}
           AUDIT_SHORT: '1'

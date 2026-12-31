@@ -1,5 +1,11 @@
 # Third-party attributions and permissions
 
+## VidRift raw-stream API research (Source 9)
+
+`backend/src/sources/vidrift.ts` is an independent adapter that makes one TMDB-addressed request to VidRift's reported `/api/boot/movie/{id}` or `/api/boot/tv/{id}/{season}/{episode}` route, then admits only unique public HTTPS HLS/MP4 URLs to Elfura's standard relay. It does not scrape the iframe, synthesize playback tokens/cookies, or call the private subtitle endpoint. Request spacing is bounded per process, identical in-flight title/episode lookups are coalesced, and any 4xx including 429 is returned as no candidates without retry.
+
+**Research provenance and limitations:** The route and response fields were independently reimplemented from public community research in [`thevoidborn001-star/yumie-extension`](https://github.com/thevoidborn001-star/yumie-extension) (provider source and investigation notes). That repository exposes no license metadata; none of its code is copied or bundled here. Its claims about open `/api/boot` access conflict with VidRift's own embed-only API description and another community investigation reporting token/cookie-gated 403s. These references do not grant permission to VidRift's service or content. The native route is undocumented by VidRift and may deny access or change; a provider-issued API/partner permission is still preferred. Live Actions evidence, not registration or code, determines whether this adapter is playable. No open-source/content license is claimed.
+
 ## NAMA MultiMovies provider
 
 The Elfura Source 2 extractor in `backend/src/sources/multimovies-provider.ts` is adapted from NAMA's `providers/multimovies.js` (version 1.3.1), from [`mayurgj/nama` at commit `63298475847880dcc675b98e094212173c7b7a45`](https://github.com/mayurgj/nama/tree/63298475847880dcc675b98e094212173c7b7a45). The pinned upstream file's SHA-256 is `c1dadbd591b8295d8f75c232ab052aa4fc12b8632f6d2b1a0ffbacae1e47b401`.

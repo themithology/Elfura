@@ -29,9 +29,8 @@ import assert from 'node:assert/strict';
 
 // The resolver API must expose exactly the production manifest, not the old
 // research inventory. Exact ids make both additions and accidental removals loud.
-// The resolver/panel list tracks the seven approved production lanes;
-// unqualified candidates are not registered.
-const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
+// The resolver/panel list tracks only the two approved production lanes.
+const EXPECTED_SOURCE_IDS = ['source-3', 'source-9'];
 const MIN_LISTED_SOURCES = EXPECTED_SOURCE_IDS.length;
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -213,12 +212,12 @@ await check('public health exposes a count, never a list', async () => {
   const body = await (await fetch(`${mediaBase}/api/v1/health`)).json();
   assert.equal(body.sources, undefined, 'the public health route must not list sources');
   assert.doesNotMatch(JSON.stringify(body), /source-\d+/, 'no source id may appear in a public body');
-  assert.equal(body.sourceCount, 8, 'the public count tracks the eight registered source lanes');
+  assert.equal(body.sourceCount, 2, 'the public count tracks the two registered source lanes');
 });
 
 await check('resolver lists every source with health', () => {
-  // Each row is one source group, and only the eight approved source groups exist.
-  assert.equal(listed.sources.length, MIN_LISTED_SOURCES, 'the seven-lane configured board');
+  // Each row is one source group, and only the two approved source groups exist.
+  assert.equal(listed.sources.length, MIN_LISTED_SOURCES, 'the two-lane configured board');
   assert.deepEqual(listed.sources.map(source => source.id), EXPECTED_SOURCE_IDS);
   for (const source of listed.sources) {
     assert.equal(typeof source.id, 'string');
@@ -244,33 +243,29 @@ await check('failures never remove a source from rotation', () => {
 
 await check('only an operator switch removes a source', () => {
   const store = new healthStore.SourceHealthStore(tmp);
-  store.setEnabled('source-2', false);
-  assert.equal(store.shouldAttempt('source-2'), false);
-  store.setEnabled('source-2', true);
-  assert.equal(store.shouldAttempt('source-2'), true, 'switching back on restores it immediately');
+  store.setEnabled('source-9', false);
+  assert.equal(store.shouldAttempt('source-9'), false);
+  store.setEnabled('source-9', true);
+  assert.equal(store.shouldAttempt('source-9'), true, 'switching back on restores it immediately');
 });
 
-await check('replacement Source 2 is re-enabled once without erasing future operator switches', async () => {
-  const legacyDir = path.join(tmp, 'legacy-source-2-health');
+await check('removed legacy source history cannot add inactive sources back to the registry', async () => {
+  const legacyDir = path.join(tmp, 'legacy-source-health');
   fs.mkdirSync(legacyDir, { recursive: true });
   fs.writeFileSync(path.join(legacyDir, 'source-health.json'), JSON.stringify({
-    sources: { 'source-2': { disabled: true, consecutiveFailures: 9, successes: 3, lastError: 'old Greybox failures' } },
+    sources: {
+      'source-2': { disabled: false, consecutiveFailures: 0 },
+      'source-5': { disabled: false, consecutiveFailures: 0 },
+    },
   }));
   const { SourceRegistry } = await import('../../dist/backend/sources/registry.js');
   const originalDataDir = process.env.ROXY_DATA_DIR;
   process.env.ROXY_DATA_DIR = legacyDir;
   try {
     const upgradedRegistry = new SourceRegistry({ secret });
-    assert.equal(upgradedRegistry.health.shouldAttempt('source-2'), true,
-      'the new MultiMovies adapter must not inherit Greybox’s persisted OFF switch');
-    assert.equal(upgradedRegistry.health.snapshot([{ id: 'source-2', label: 'Source 2' }])[0].consecutiveFailures, 0);
-    await wait(1100);
-
-    upgradedRegistry.health.setEnabled('source-2', false);
-    await wait(1100);
-    const afterOperatorSwitch = new SourceRegistry({ secret });
-    assert.equal(afterOperatorSwitch.health.shouldAttempt('source-2'), false,
-      'a new explicit operator switch still persists across restarts');
+    assert.deepEqual(upgradedRegistry.listPublicSources().map(source => source.id), EXPECTED_SOURCE_IDS);
+    assert.equal(upgradedRegistry.health.shouldAttempt('source-9'), true,
+      'VidRift remains available independently of removed-source history');
   } finally {
     if (originalDataDir === undefined) delete process.env.ROXY_DATA_DIR;
     else process.env.ROXY_DATA_DIR = originalDataDir;
@@ -328,15 +323,15 @@ await check('control panel kill switch works', async () => {
   const off = await fetch(`${mediaBase}/roxy/api/sources`, {
     method: 'POST',
     headers: { ...panelHeaders, 'content-type': 'application/json' },
-    body: JSON.stringify({ id: 'source-1', enabled: false }),
+    body: JSON.stringify({ id: 'source-3', enabled: false }),
   });
   assert.equal(off.status, 200);
   const body = await off.json();
-  const one = body.sources.find((s) => s.id === 'source-1');
+  const one = body.sources.find((s) => s.id === 'source-3');
   assert.equal(one.disabledByOperator, true);
   // and the resolver itself agrees
   const direct = await (await fetch(`${resolverBase}/resolver/api/sources`, { headers: tokenHeader })).json();
-  assert.equal(direct.sources.find((s) => s.id === 'source-1').disabledByOperator, true);
+  assert.equal(direct.sources.find((s) => s.id === 'source-3').disabledByOperator, true);
 });
 
 // ---- A playback token, minted the way the player mints one ----------------

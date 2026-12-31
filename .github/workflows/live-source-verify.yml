@@ -1,12 +1,7 @@
-name: Live verification of the active sources
+name: Live verification of Nxsha and VidRift
 
-# Real-network acceptance runs on GitHub Actions, never in the restricted agent
-# sandbox. Each job uses a title measured for the adapters under test and verifies
-# actual manifest/segment bytes through the production stream relay. Candidate
-# counts alone are not a playback check; this also exercises Vidly's restricted
-# media-origin transport. Source 2's sampled live identity-and-relay gates run
-# in a dedicated workflow; this matrix keeps its title-specific cases isolated.
-
+# Only the two maintained providers are exercised. Each case goes through the
+# real local backend and sealed relay and requires recognizable media bytes.
 on:
   workflow_dispatch:
   push:
@@ -17,7 +12,7 @@ on:
       - 'backend/src/relay.ts'
       - 'backend/src/security.ts'
       - 'backend/test/live-sources.mjs'
-      - 'backend/test/multimovies-research-utils.mjs'
+      - 'backend/test/vidrift-source-contract.mjs'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/live-source-verify.yml'
@@ -27,197 +22,65 @@ permissions:
 
 jobs:
   verify:
-    name: verify (${{ matrix.name }})
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: fight-club-movie-source-1-4-and-combined
+          - name: nxsha-movie-relay
             type: movie
             tmdb: '550'
-            season: '1'
-            episode: '1'
             title: 'Fight Club'
-            sources: 'source-1,source-4,combined'
-            # source-4 (vidly) declares a 20s discovery window; the default
-            # 5000/9000 budgets were killing the adapter mid-page on 6.5-7.5s
-            # pages (and instantly while the origin hangs).
-            resolveBudget: '20000'
-            resolveTimeout: '20500'
-            maxResolve: '21000'
-          - name: game-of-thrones-s1e1-source-1-4-and-combined
-            type: tv
-            tmdb: '1399'
-            season: '1'
-            episode: '1'
-            title: 'Game of Thrones S1E1'
-            sources: 'source-1,source-4,combined'
-            resolveBudget: '20000'
-            resolveTimeout: '20500'
-            maxResolve: '21000'
-          # Nxsha queries every dynamically advertised lane in parallel. Give
-          # this explicit matrix case its declared 12s discovery window; all
-          # other matrix cases keep the default 9s ceiling.
-          - name: naruto-s1e1-nxsha-and-combined
+            source: source-3
+          - name: nxsha-tv-relay
             type: tv
             tmdb: '46260'
             season: '1'
             episode: '1'
             title: 'Naruto S1E1'
-            sources: 'source-3,combined'
-            resolveBudget: '12000'
-            resolveTimeout: '15000'
-            maxResolve: '12000'
-          - name: naruto-s1e1-source-5
-            type: tv
-            tmdb: '46260'
-            anilistId: '20'
-            season: '1'
-            episode: '1'
-            title: 'Naruto S1E1'
-            sources: 'source-5'
-            resolveBudget: '12000'
-            resolveTimeout: '10000'
-            maxResolve: '12000'
-          - name: jujutsu-kaisen-s1e1-source-5
-            type: tv
-            tmdb: '95479'
-            anilistId: '113415'
-            season: '1'
-            episode: '1'
-            title: 'Jujutsu Kaisen S1E1'
-            sources: 'source-5'
-            resolveBudget: '12000'
-            resolveTimeout: '10000'
-            maxResolve: '12000'
-          - name: dune-part-two-movie-source-6
+            source: source-3
+          - name: vidrift-movie-relay
             type: movie
-            tmdb: '693134'
+            tmdb: '27205'
+            title: 'Inception'
+            source: source-9
+          - name: vidrift-tv-relay
+            type: tv
+            tmdb: '84773'
             season: '1'
             episode: '1'
-            title: 'Dune: Part Two (TMDB 693134)'
-            sources: 'source-6'
-            resolveBudget: '15000'
-            resolveTimeout: '10000'
-            maxResolve: '15000'
-          - name: tm119051-s1e1-source-6
-            type: tv
-            tmdb: '119051'
-            season: '1'
-            episode: '1'
-            title: 'TMDB 119051 S1E1'
-            sources: 'source-6'
-            resolveBudget: '15000'
-            resolveTimeout: '10000'
-            maxResolve: '15000'
-          - name: jujutsu-kaisen-e1-source-6
-            type: tv
-            tmdb: '95479'
-            anilistId: '113415'
-            season: '1'
-            episode: '1'
-            title: 'Jujutsu Kaisen S1E1 (AniList 113415)'
-            sources: 'source-6'
-            resolveBudget: '15000'
-            resolveTimeout: '10000'
-            maxResolve: '15000'
-          - name: one-piece-e1-source-6
-            type: tv
-            tmdb: '37854'
-            anilistId: '21'
-            season: '1'
-            episode: '1'
-            title: 'One Piece S1E1 (AniList 21)'
-            sources: 'source-6'
-            resolveBudget: '15000'
-            resolveTimeout: '10000'
-            maxResolve: '15000'
-          - name: one-piece-e2-source-6
-            type: tv
-            tmdb: '37854'
-            anilistId: '21'
-            season: '1'
-            episode: '2'
-            title: 'One Piece S1E2 (AniList 21)'
-            sources: 'source-6'
-            resolveBudget: '15000'
-            resolveTimeout: '10000'
-            maxResolve: '15000'
-          - name: one-piece-e10-source-6
-            type: tv
-            tmdb: '37854'
-            anilistId: '21'
-            season: '1'
-            episode: '10'
-            title: 'One Piece S1E10 (AniList 21)'
-            sources: 'source-6'
-            resolveBudget: '15000'
-            resolveTimeout: '10000'
-            maxResolve: '15000'
-          - name: tm119051-s2e1-source-6
-            type: tv
-            tmdb: '119051'
-            season: '2'
-            episode: '1'
-            title: 'TMDB 119051 S2E1'
-            sources: 'source-6'
-            resolveBudget: '15000'
-            resolveTimeout: '10000'
-            maxResolve: '15000'
-          - name: tm119051-s3e1-source-6
-            type: tv
-            tmdb: '119051'
-            season: '3'
-            episode: '1'
-            title: 'TMDB 119051 S3E1'
-            sources: 'source-6'
-            resolveBudget: '15000'
-            resolveTimeout: '10000'
-            maxResolve: '15000'
-
+            title: 'The Rings of Power S1E1'
+            source: source-9
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: npm run build:backend
-      - name: Verify real media bytes through the relay
+      - name: Build local backend and embed
+        run: npm run build:embed && npm run build:backend
+      - name: Resolve title and verify media bytes through the sealed relay
         run: node backend/test/live-sources.mjs
         env:
-          NODE_ENV: production
-          ELFURA_SECRET: live-audit-only-not-a-production-secret
-          RELAY_MODE: ${{ matrix.relayMode || 'hybrid' }}
-          ELFURA_RESOLVE_BUDGET_MS: ${{ matrix.resolveBudget || '5000' }}
-          RESOLVE_TIMEOUT_MS: ${{ matrix.resolveTimeout || '9000' }}
-          TMDB_TIMEOUT_MS: '8000'
-          ELFURA_ANIMESALT_ENABLED: '1'
-          ELFURA_PROVIDER_POOL_ENABLED: '1'
-          ELFURA_MULTIMOVIES_ENABLED: ${{ matrix.enableSource2 || '0' }}
           AUDIT_TYPE: ${{ matrix.type }}
           AUDIT_TMDB: ${{ matrix.tmdb }}
-          AUDIT_ANILIST: ${{ matrix.anilistId || '' }}
-          AUDIT_SEASON: ${{ matrix.season }}
-          AUDIT_EPISODE: ${{ matrix.episode }}
+          AUDIT_SEASON: ${{ matrix.season || '1' }}
+          AUDIT_EPISODE: ${{ matrix.episode || '1' }}
           AUDIT_TITLE: ${{ matrix.title }}
-          AUDIT_EXPECT_TITLE: ${{ matrix.expectedTitle || '' }}
-          AUDIT_SOURCES: ${{ matrix.sources }}
-          # source-4 declares discoveryTimeoutMs=20s (pages now answer in
-          # 6.5-7.5s after the api.rousav rotation; one bounded retry may add
-          # another pass) — the client-side initial gate must match it.
-          AUDIT_MAX_RESOLVE_MS: ${{ matrix.maxResolve || '21000' }}
-          AUDIT_REQUIRE_MULTI_LANG: '0'
+          AUDIT_SOURCES: ${{ matrix.source }}
+          AUDIT_MAX_RESOLVE_MS: '25000'
           AUDIT_REQUIRE_ALL_OPTIONS: '0'
-          AUDIT_REQUIRE_EXACT_SOURCE2_IDENTITY: ${{ matrix.requireExactSource2Identity || '0' }}
-          AUDIT_REPORT_PATH: ${{ runner.temp }}/live-source-audit-${{ github.run_id }}-${{ matrix.name }}.json
-      - name: Upload sanitized live audit evidence
+          AUDIT_REPORT_PATH: ${{ runner.temp }}/nxsha-vidrift-${{ matrix.name }}-${{ github.run_id }}.json
+      - name: Preserve sanitized live measurements
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: live-source-audit-${{ github.run_id }}-${{ matrix.name }}
-          path: ${{ runner.temp }}/live-source-audit-${{ github.run_id }}-${{ matrix.name }}.json
-          if-no-files-found: warn
-          retention-days: 14
+          name: nxsha-vidrift-${{ matrix.name }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/nxsha-vidrift-${{ matrix.name }}-${{ github.run_id }}.json
+          if-no-files-found: ignore
+          retention-days: 30

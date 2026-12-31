@@ -182,7 +182,7 @@ jobs:
           AUDIT_TITLE: ${{ github.event.inputs.search || 'Ramayana' }}
           AUDIT_SEASON: ${{ github.event.inputs.season || '1' }}
           AUDIT_EPISODE: ${{ github.event.inputs.episode || '1' }}
-          AUDIT_SOURCES: source-1,source-2,source-3,source-4,source-5,source-6,combined
+          AUDIT_SOURCES: source-3,source-9,combined
           AUDIT_LANG: ${{ github.event.inputs.lang || '' }}
           AUDIT_MAX_RESOLVE_MS: '30000'
           AUDIT_REQUIRE_MULTI_LANG: '0'

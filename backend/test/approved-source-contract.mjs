@@ -11,30 +11,26 @@ import { loadBackendConfig } from '../../dist/backend/config.js';
 import { openStreamTicket } from '../../dist/backend/security.js';
 import { isAnonymousSegmentUrl, rewriteHlsManifest } from '../../dist/backend/relay.js';
 
-const ACTIVE_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
+const ACTIVE_SOURCE_IDS = ['source-3', 'source-9'];
 assert.deepEqual(approvedSourceIds(), ACTIVE_SOURCE_IDS);
-assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['RiveStream', 'MultiMovies (NAMA)', 'Nxsha', 'Vidly', 'AnimeSalt', 'RiveStream Pool', 'AniXo', 'Castle']);
-assert.equal(APPROVED_SOURCES.find(source => source.id === 'source-2')?.healthVersion, 'multimovies-nama-v1',
-  'a provider replacement behind a stable source ID must have a health-state migration identity');
-assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 8);
+assert.deepEqual(APPROVED_SOURCES.map(source => source.website.name), ['Nxsha', 'VidRift']);
+assert.equal(APPROVED_SOURCES.find(source => source.id === 'source-9')?.envFlag, 'ELFURA_VIDRIFT_ENABLED');
+assert.equal(new Set(APPROVED_SOURCES.map(source => source.id)).size, 2);
 const playerSource = fs.readFileSync(new URL('../../src/core/player.ts', import.meta.url), 'utf8');
-assert.match(playerSource, /private sourceGroups: string\[\] = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'\]/);
-assert.match(playerSource, /this\.sourceGroups = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'\]/);
+assert.match(playerSource, /private sourceGroups: string\[\] = \['source-3', 'source-9'\]/);
+assert.match(playerSource, /this\.sourceGroups = \['source-3', 'source-9'\]/);
 const landingPage = fs.readFileSync(new URL('../../landing.html', import.meta.url), 'utf8');
-assert.match(landingPage, /data-service="source-5"/);
-assert.match(landingPage, /data-service="source-2"/);
-assert.match(landingPage, /Qualified on live movie\/TV identity and full-relay media bytes/);
-assert.match(landingPage, /data-service="source-2">QUALIFIED/);
-assert.match(landingPage, /data-service="source-8">CHECKING/);
-assert.match(landingPage, /language tracks require manifest verification/);
+assert.match(landingPage, /data-service="source-3"/);
+assert.match(landingPage, /data-service="source-9"/);
+assert.match(landingPage, /TMDB-addressed native HLS\/MP4 candidates/);
+assert.doesNotMatch(landingPage, /data-service="source-[1245678]"/);
 const landingScript = fs.readFileSync(new URL('../../src/landing.ts', import.meta.url), 'utf8');
-assert.match(landingScript, /isQualifiedSource2 = id === 'source-2'/,
-  'the public status panel must distinguish Source 2 qualification from a raw adapter count');
+assert.match(landingScript, /const sourceIds = \['source-3', 'source-9'\]/);
 for (const auditPath of ['../../backend/test/live-sources.mjs', '../../backend/test/live-site-probe.mjs']) {
   const auditSource = fs.readFileSync(new URL(auditPath, import.meta.url), 'utf8');
   assert.match(auditSource,
-    /const QUALIFIED_SOURCE_IDS = \['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7'\]/,
-    `${auditPath} must include every qualified source in its default coverage`);
+    /const QUALIFIED_SOURCE_IDS = \['source-3', 'source-9'\]/,
+    `${auditPath} must include only the maintained Nxsha and VidRift lanes`);
 }
 
 // Removing a source must not relax provider-name filtering for the adapters

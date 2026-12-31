@@ -49,13 +49,8 @@ const fetchImpl = async (input, init = {}) => {
   throw new Error(`unexpected Castle request ${url.pathname}`);
 };
 
-const source8 = APPROVED_SOURCES.find(source => source.id === 'source-8');
-assert(source8, 'Castle is registered as Source 8');
-assert.deepEqual(approvedSourceIds(), [
-  'source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8',
-]);
-assert.equal(source8.envFlag, 'ELFURA_CASTLE_ENABLED');
-assert.equal(source8.healthVersion, 'castle-tmdb-hls-v1');
+assert.equal(APPROVED_SOURCES.some(source => source.id === 'source-8'), false, 'inactive Castle code is not registered in production');
+assert.deepEqual(approvedSourceIds(), ['source-3', 'source-9']);
 
 const adapter = createCastleAdapter({ fetchImpl, enabled: () => true });
 const diagnostics = [];

@@ -6,14 +6,10 @@
  *   - Zero local disk paths / cache directories
  *   - All secrets & upstream base URLs driven by environment variables
  *
- * The production manifest contains eight registered source IDs —
- *   source-1 (Citadel/RiveStream), source-2 (NAMA MultiMovies; sampled live
- *   movie/TV identity and sealed-relay media-byte gates passed), source-3 (Nxsha),
- *   source-4 (Vidly), source-5 (qualified AnimeSalt episodes), source-6
- *   (measured provider pool behind the RiveStream API), source-7 (AniXo), and
- *   source-8 (Castle; registered but not yet multilingual-qualified).
- * Source 8 is registered; its multilingual behavior remains unqualified until
- * live manifest/audio-track evidence and sustained playback meet the same gates.
+ * The production manifest contains exactly two registered source IDs:
+ *   source-3 (Nxsha) and source-9 (VidRift native/raw stream adapter).
+ * Other adapter modules remain available for offline tests and research, but
+ * are not registered and cannot serve production traffic.
  * Adapters read their own env via sourceEnv() (backend/src/sources/index.ts),
  * so BackendConfig has NO per-source keys — adding a source never touches here.
  */

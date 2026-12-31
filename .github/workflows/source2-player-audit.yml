@@ -1,4 +1,4 @@
-name: source2 player audit
+name: two-source player audit
 
 # End-to-end, in the real browser, under GitHub Actions (datacenter network — same worst case
 # as server-side probing, and the only way to see what the iframe actually renders).
@@ -27,11 +27,11 @@ jobs:
           - path: movie/372058
             label: your-name
           - path: tv/101352/5/1
-            label: panchayat-s5e1-force-source2
-            query: '?source=source-2'
+            label: panchayat-s5e1-force-vidrift
+            query: '?source=source-9'
           - path: tv/101352/5/1
-            label: panchayat-s5e1-force-source4
-            query: '?source=source-4'
+            label: panchayat-s5e1-force-nxsha
+            query: '?source=source-3'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -58,8 +58,8 @@ jobs:
           - path: movie/372058
             label: your-name
           - path: tv/101352/5/1
-            label: panchayat-s5e1-force-source2
-            query: '?source=source-2'
+            label: panchayat-s5e1-force-vidrift
+            query: '?source=source-9'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -22,12 +22,10 @@ import {
 import { loadBackendConfig } from '../../dist/backend/config.js';
 import { fetchTmdbMetadata } from '../../dist/backend/tmdb.js';
 
-const EXPECTED_SOURCE_IDS = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
-assert.deepEqual(approvedSourceIds(), EXPECTED_SOURCE_IDS);
-assert.equal(APPROVED_SOURCES.length, 8);
-const animeSaltEntry = APPROVED_SOURCES.find((source) => source.id === ANIMESALT_SOURCE_ID);
-assert.equal(animeSaltEntry.envFlag, 'ELFURA_ANIMESALT_ENABLED');
-assert.equal(animeSaltEntry.website.name, 'AnimeSalt', 'the name is operator-only website metadata');
+assert.deepEqual(approvedSourceIds(), ['source-3', 'source-9']);
+assert.equal(APPROVED_SOURCES.length, 2);
+assert.equal(APPROVED_SOURCES.some(source => source.id === ANIMESALT_SOURCE_ID), false,
+  'inactive AnimeSalt code is not registered in the production manifest');
 
 const originalFlag = process.env.ELFURA_ANIMESALT_ENABLED;
 try {
@@ -569,4 +567,4 @@ const unsafeManifest = await unsafeManifestAdapter.resolve({
 });
 assert.deepEqual(unsafeManifest.candidates, [], 'private-network manifest targets must be rejected');
 
-console.log('✓ Source 5 contract: active-source manifest, exact-title/mapped-route episode identity, strict player validation, SSRF rejection, and sealed generic playback output');
+console.log('✓ inactive AnimeSalt adapter: exact-title/mapped-route identity, strict player validation, SSRF rejection, and sealed generic playback output');

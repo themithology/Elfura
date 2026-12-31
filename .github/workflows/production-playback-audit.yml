@@ -16,9 +16,9 @@ jobs:
           - path: movie/807
             query: ''
           - path: movie/807
-            query: '?source=source-4'
-          - path: movie/807
             query: '?source=source-3'
+          - path: movie/807
+            query: '?source=source-9'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -11,14 +11,10 @@ import {
   mergeMissingKnownExtractors,
 } from '../../dist/backend/sources/multimovies-provider.js';
 
-const expectedIds = ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8'];
-assert.deepEqual(approvedSourceIds(), expectedIds);
-assert.deepEqual(APPROVED_SOURCES.map(source => source.id), expectedIds);
-assert.equal(MULTIMOVIES_SOURCE_ID, 'source-2');
-assert.equal(APPROVED_SOURCES[1].envFlag, 'ELFURA_MULTIMOVIES_ENABLED');
-assert.equal(APPROVED_SOURCES[1].website.name, 'MultiMovies (NAMA)');
-assert.equal(APPROVED_SOURCES[1].website.url, 'https://multimovies.wtf');
-assert.deepEqual(APPROVED_SOURCES.slice(2).map(source => source.id), ['source-3', 'source-4', 'source-5', 'source-6', 'source-7', 'source-8']);
+assert.deepEqual(approvedSourceIds(), ['source-3', 'source-9']);
+assert.deepEqual(APPROVED_SOURCES.map(source => source.id), ['source-3', 'source-9']);
+assert.equal(APPROVED_SOURCES.some(source => source.id === MULTIMOVIES_SOURCE_ID), false,
+  'inactive MultiMovies code cannot enter the production registry');
 
 const partialExactServerList = [
   { name: 'Nexus', url: 'https://www.moviesnexus.fun/movie/27205' },
@@ -362,6 +358,7 @@ assert.equal(invalidQueryProviderCalls, 0, 'invalid identities never reach upstr
 const originalTitle = await import('node:fs/promises').then(module => module.readFile(
   new URL('../../README.md', import.meta.url), 'utf8',
 ));
-assert.match(originalTitle, /Source 2[\s\S]*passed the sampled live movie\/TV identity and full-relay media-byte gates/i);
+assert.match(originalTitle, /only two adapters: `source-3` \(Nxsha\) and `source-9` \(VidRift\)/i);
+assert.equal(APPROVED_SOURCES.some(source => source.id === MULTIMOVIES_SOURCE_ID), false);
 
-console.log('✓ Source 2 manifest, attribution, metadata handoff, candidate safety, and default/kill-switch contracts');
+console.log('✓ inactive MultiMovies adapter parsing, candidate safety, and production-registry exclusion contracts');

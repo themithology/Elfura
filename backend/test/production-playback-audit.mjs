@@ -142,7 +142,7 @@ async function browserSnapshot() {
       pendingSourceIds: Array.isArray(p.pendingSourceGroups) ? [...p.pendingSourceGroups] : [],
       failedSourceIds: p.failedSourceIds instanceof Set ? [...p.failedSourceIds].slice(0, 16) : [],
     };
-  }, ['source-1', 'source-2', 'source-3', 'source-4', 'source-5', 'source-6']);
+  }, ['source-3', 'source-9']);
 }
 
 let step = 'open';
