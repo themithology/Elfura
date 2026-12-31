@@ -699,6 +699,33 @@ async function collectSourceDiagnostic(sourceId) {
   }
 }
 
+function safeDiagnosticSummary(diagnostic) {
+  return {
+    adapters: diagnostic.adapters?.map((row) => ({
+      id: row.id, ms: row.ms, raw: row.raw, retained: row.retained,
+      manifestReachable: row.manifestReachable, manifestMultiAudio: row.manifestMultiAudio,
+      types: row.types, error: row.error,
+      options: row.options?.map((option) => ({
+        fingerprint: option.fingerprint, type: option.type,
+        claimedAudio: option.claimedAudio, claimedMultiAudio: option.claimedMultiAudio,
+        manifestStatus: option.manifestStatus, claimedQuality: option.claimedQuality,
+        probe: option.probe,
+      })),
+    })),
+    lanes: diagnostic.lanes?.map((row) => ({
+      lane: row.lane, ok: row.ok, ms: row.ms, status: row.status,
+      candidateCount: row.candidateCount, manifestReachable: row.manifestReachable,
+      manifestFailed: row.manifestFailed, manifestUnknown: row.manifestUnknown,
+      manifestMultiAudio: row.manifestMultiAudio,
+      retainedAfterManifestCheck: row.retainedAfterManifestCheck,
+      selectedCandidateCount: row.selectedCandidateCount, exclusions: row.exclusions,
+    })),
+    selected: diagnostic.selected,
+    playbackChecks: diagnostic.playbackChecks,
+    error: diagnostic.error,
+  };
+}
+
 annotate('notice', 'ElfuraAudit', `${TITLE_LABEL}: sources=${AUDIT_SOURCES.join(',')} lang=${AUDIT_LANG || '(none)'} requireAllOptions=${REQUIRE_ALL_OPTIONS}`);
 
 async function resolveSource(sourceId) {
@@ -960,13 +987,7 @@ try {
       const diagnostic = await collectSourceDiagnostic(sourceId);
       const resolutionSummary = resolutionSummaries.find((row) => row.request === sourceId);
       if (resolutionSummary) resolutionSummary.diagnostic = diagnostic;
-      annotate('notice', 'ElfuraRawDiagnostic', `${TITLE_LABEL} ${sourceId}: ${JSON.stringify({
-        adapters: diagnostic.adapters?.map((row) => ({ id: row.id, raw: row.raw, retained: row.retained, manifestReachable: row.manifestReachable, types: row.types, error: row.error })),
-        lanes: diagnostic.lanes?.map((row) => ({ lane: row.lane, ok: row.ok, ms: row.ms, status: row.status, candidateCount: row.candidateCount, manifestReachable: row.manifestReachable, manifestFailed: row.manifestFailed, manifestUnknown: row.manifestUnknown, retainedAfterManifestCheck: row.retainedAfterManifestCheck, exclusions: row.exclusions })),
-        selected: diagnostic.selected,
-        playbackChecks: diagnostic.playbackChecks,
-        error: diagnostic.error,
-      })}`);
+      annotate('notice', 'ElfuraRawDiagnostic', `${TITLE_LABEL} ${sourceId}: ${JSON.stringify(safeDiagnosticSummary(diagnostic))}`);
       console.log(`[audit] ${sourceId}: ${options.length} advertised option(s)`);
       if (EXPECT_LANG && !options.some(o => o.audioLang === EXPECT_LANG || o.availableAudioLangs?.includes(EXPECT_LANG))) throw new Error(`expected ${EXPECT_LANG} option missing`);
       let manifestAudioTracks = 0;
@@ -1037,13 +1058,7 @@ try {
       const priorSummary = resolutionSummaries.find((row) => row.request === sourceId);
       if (priorSummary) priorSummary.diagnostic = diagnostic;
       else resolutionSummaries.push({ request: sourceId, status: 'error', error: message, diagnostic });
-      annotate('notice', 'ElfuraRawDiagnostic', `${TITLE_LABEL} ${sourceId}: ${JSON.stringify({
-        adapters: diagnostic.adapters?.map((row) => ({ id: row.id, raw: row.raw, retained: row.retained, manifestReachable: row.manifestReachable, types: row.types, error: row.error })),
-        lanes: diagnostic.lanes?.map((row) => ({ lane: row.lane, ok: row.ok, ms: row.ms, status: row.status, candidateCount: row.candidateCount, manifestReachable: row.manifestReachable, manifestFailed: row.manifestFailed, manifestUnknown: row.manifestUnknown, retainedAfterManifestCheck: row.retainedAfterManifestCheck, exclusions: row.exclusions })),
-        selected: diagnostic.selected,
-        playbackChecks: diagnostic.playbackChecks,
-        error: diagnostic.error,
-      })}`);
+      annotate('notice', 'ElfuraRawDiagnostic', `${TITLE_LABEL} ${sourceId}: ${JSON.stringify(safeDiagnosticSummary(diagnostic))}`);
       console.error(`[fail] ${message}`);
       annotate('error', 'ElfuraVerify', `${TITLE_LABEL} ${sourceId}: ${message}`);
     }
